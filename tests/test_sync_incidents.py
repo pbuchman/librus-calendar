@@ -214,6 +214,52 @@ class IncidentReports(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeFailure,'unexpected_tool_arguments'):
             replay.read_events(dict.fromkeys(comparison['expected'],{}))
 
+    def test_full_controller_persists_calendar_lifecycle_failure_after_success(self):
+        from app.codex_runtime import CodexRuntime
+        from app.sync import SyncController
+        from test_core import NOW
+        from test_sync import FakeClient, FakeRuntime
+
+        self.store.set_writes_paused(False)
+        requests = []
+
+        def runner(args, prompt, timeout):
+            request = json.loads(prompt.splitlines()[-1])
+            requests.append(request)
+            item = dict(type='mcp_tool_call', id='private-fixture-call', tool='google_calendar.list_calendars',
+                        arguments=request['arguments'])
+            complete = dict(item, status='failed', error={
+                'http_status': 503, 'code': 451, 'message': 'private-fixture quota HTTP 508',
+            }, result={'isError': True, 'structured_content': {
+                'error': {'httpStatus': 429, 'url': 'https://example.invalid/private-fixture'},
+            }})
+            records = [dict(type='item.started', item=item), dict(type='item.completed', item=complete)]
+            return 0, '\n'.join(map(json.dumps, records)), ''
+
+        runtime = CodexRuntime(TEST_CONFIG, run_process=runner, read_only=True)
+        with patch('app.codex_runtime.time.sleep') as sleep:
+            failed = SyncController(self.store, FakeClient(count=0), runtime).run(current=NOW)
+        self.assertEqual((failed['status'], failed['error_code']), ('failed', 'calendar_tool_failed'))
+        sleep.assert_not_called()
+        self.assertEqual(requests, [{'tool': 'list_calendars', 'arguments': {'max_results': 100}}])
+        attempt, = runtime.last_probe_attempts
+        self.assertEqual((attempt['started_count'], attempt['completed_count'], attempt['parse_error_count'],
+                          attempt['process_code']), (1, 1, 0, 0))
+
+        success = SyncController(self.store, FakeClient(count=0), FakeRuntime(propose=False)).run(current=NOW)
+        self.assertEqual(success['status'], 'ok')
+        report = self.run_report('--run', failed['run_id'])
+        self.assertEqual(report['next_success']['id'], success['run_id'])
+        rejected, = [row for row in report['report']['events'] if row['reason'] == 'tool_result_rejected']
+        self.assertEqual(rejected['evidence'], {'shape': 'lifecycle_error', 'code': 'calendar_tool_failed',
+            'lifecycle_failures': {'completed': {
+                'signals': ['item_error', 'result_isError', 'status_failed', 'structured_error'],
+                'http_statuses': [429, 503],
+            }}})
+        invocation, = [row for row in report['report']['events'] if row['reason'] == 'invocation']
+        self.assertEqual((invocation['decision'], invocation['evidence']['possible_write']), ('not_eligible', False))
+        self.assertNotIn('private-fixture', json.dumps(report))
+
     def test_source_json_fragment_retrievable_after_recovery(self):
         from types import SimpleNamespace
         from app.librus_client import LibrusClient, DiscoveryParsingError

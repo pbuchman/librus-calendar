@@ -91,6 +91,83 @@ class CalendarIncidentTests(TestCase):
         self.assertEqual(self.evidence('tool_result_rejected')[0]['shape'], 'text_invalid_json')
         self.assert_private()
 
+    def test_lifecycle_failure_records_all_signals_and_excludes_successful_values(self):
+        method, arguments = 'google_calendar.list_calendars', {'max_results': 100}
+        started = record('started', method, arguments)
+        started['item'].update(error='', status='cancelled')
+        updated = record('updated', method, arguments)
+        updated['item']['result'] = {
+            'isError': 'PRIVATE-TRUTHY-ERROR', 'is_error': True, 'http_status_code': 500,
+            'structuredContent': {
+                'error': {'http_status': True, 'code': 451, 'data': {'http_status': 508}},
+                'errors': [{'httpStatusCode': 599}, {'http_status': '418'}, {'http_status': 600},
+                           {'http_status': 399}, {'http_status': 430.0}, 'HTTP 504 PRIVATE-TEXT'],
+            },
+        }
+        completed = record('completed', method, arguments, {'http_status': 511,
+            'calendars': [{'id': TEST_CONFIG.calendar_id, 'access_role': 'owner', 'http_status': 510}]})
+        completed['item']['result']['http_status'] = 509
+        runtime = CodexRuntime(TEST_CONFIG, run_process=lambda *args: output(started, updated, completed))
+        with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_failed'):
+            runtime.probe()
+        sleep.assert_not_called()
+        rejected, = self.evidence('tool_result_rejected')
+        self.assertEqual(rejected.get('lifecycle_failures'), {
+            'started': {'signals': ['item_error', 'status_cancelled']},
+            'updated': {'signals': ['result_isError', 'result_is_error', 'structured_error', 'structured_errors'],
+                        'http_statuses': [500, 599]},
+        })
+        self.assert_private()
+
+    def test_lifecycle_evidence_keeps_one_bounded_row_for_repeated_failures(self):
+        method, arguments = 'google_calendar.list_calendars', {'max_results': 100}
+        failures = [record('updated', method, arguments) for _ in range(LIMIT + 1)]
+        for index, failure in enumerate(failures):
+            failure['item']['error'] = {'http_status': 400 + index}
+        completed = record('completed', method, arguments, {'calendars': []})
+        completed['item']['status'] = 'failed'
+        runtime = CodexRuntime(TEST_CONFIG, run_process=lambda *args: output(*failures, completed))
+        with self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_failed'):
+            runtime.probe()
+        rejected, = self.evidence('tool_result_rejected')
+        self.assertEqual(rejected.get('lifecycle_failures'), {
+            'updated': {'signals': ['item_error'], 'http_statuses': list(range(400, 400 + LIMIT)),
+                        'http_statuses_truncated': True},
+            'completed': {'signals': ['status_failed']},
+        })
+        self.assert_private()
+
+    def test_lifecycle_evidence_schema_accepts_old_rows_and_rejects_unbounded_or_untrusted_values(self):
+        base = {'shape': 'lifecycle_error', 'code': 'calendar_tool_failed'}
+        validate_event('list_calendars', 'tool_result_rejected', 'rejected', base)
+        valid = {'signals': ['item_error'], 'http_statuses': [404]}
+        invalid = [{}, {'PRIVATE-STAGE': valid}, {'updated': dict(valid, signals=['PRIVATE-SIGNAL'])},
+                   {'updated': dict(valid, signals=['item_error'] * (LIMIT + 1))},
+                   {'updated': dict(valid, extra='PRIVATE-VALUE')},
+                   {'updated': dict(valid, http_statuses=[403] * (LIMIT + 1))}]
+        invalid.extend({'updated': dict(valid, http_statuses=[status])} for status in (True, '429', 200, 600))
+        for evidence in invalid:
+            with self.subTest(evidence=evidence), self.assertRaises(ValueError):
+                validate_event('list_calendars', 'tool_result_rejected', 'rejected',
+                               dict(base, lifecycle_failures=evidence))
+        with self.assertRaises(ValueError):
+            validate_event('list_calendars', 'tool_result_rejected', 'rejected',
+                           dict(base, shape='result_object', lifecycle_failures={'updated': valid}))
+
+    def test_lifecycle_signals_preserve_protocol_process_and_request_priority(self):
+        method, arguments = 'google_calendar.list_calendars', {'max_results': 100}
+        for changes, stderr, code in (({'error': True}, '', 'codex_protocol_invalid'),
+                                      ({}, 'configuration error', 'codex_configuration_failed'),
+                                      ({'arguments': {}}, '', 'unexpected_tool_arguments')):
+            with self.subTest(code=code):
+                completed = record('completed', method, arguments)
+                completed['item'].update(status='failed', **changes)
+                _, stdout, _ = output(completed)
+                runtime = CodexRuntime(TEST_CONFIG, run_process=lambda *args: (0, stdout, stderr))
+                with self.assertRaisesRegex(RuntimeFailure, code):
+                    runtime.probe()
+        self.assertEqual(self.evidence('tool_result_rejected'), [])
+
     def test_mixed_batch_rejection_records_anonymous_status_and_positional_dto(self):
         requested = {eid: event(eid) for eid in ('PRIVATE-A', 'PRIVATE-B', 'PRIVATE-C')}
         response = [

@@ -391,6 +391,7 @@ class CodexRuntime:
         aliases = {}
         problems = set()
         unexpected_activity = set()
+        lifecycle_failures = {}
         mismatches = 0
         last_mismatch = None
         updated = 0
@@ -495,23 +496,33 @@ class CodexRuntime:
                 continue
             metadata['expected_tool_name'] &= name_ok
             metadata['expected_tool_arguments'] &= args_ok
-            if item.get('error') is not None and not isinstance(item['error'], (dict, str)):
+            error = item.get('error')
+            if error is not None and not isinstance(error, (dict, str)):
                 problems.add('error_shape')
                 metadata['parse_error_count'] += 1
                 protocol_invalid = True
-            if item.get('error') is not None or item.get('status') in {'failed', 'cancelled'}:
-                tool_failed = True
             lifecycle_result = item.get('result')
             if lifecycle_result is not None and not isinstance(lifecycle_result, dict):
                 problems.add('result_shape')
                 metadata['parse_error_count'] += 1
                 protocol_invalid = True
-            if isinstance(lifecycle_result, dict) and (lifecycle_result.get('isError') or lifecycle_result.get('is_error')):
+            result = lifecycle_result if isinstance(lifecycle_result, dict) else {}
+            payload = result.get('structured_content', result.get('structuredContent'))
+            structured = payload if isinstance(payload, dict) else {}
+            failure_signals = {
+                'item_error': error is not None,
+                'status_failed': status == 'failed',
+                'status_cancelled': status == 'cancelled',
+                'result_isError': bool(result.get('isError')),
+                'result_is_error': bool(result.get('is_error')),
+                'structured_error': bool(structured.get('error')),
+                'structured_errors': bool(structured.get('errors')),
+            }
+            if any(failure_signals.values()):
                 tool_failed = True
-            if isinstance(lifecycle_result, dict):
-                payload = lifecycle_result.get('structured_content', lifecycle_result.get('structuredContent'))
-                if isinstance(payload, dict) and (payload.get('error') or payload.get('errors')):
-                    tool_failed = True
+                if diagnosing:
+                    incident.collect_lifecycle_failure(lifecycle_failures, kind.removeprefix('item.'),
+                                                       failure_signals, error, result, structured)
             identity = item.get('id')
             if isinstance(identity, str) and identity:
                 observed_ids.add(identity)
@@ -536,14 +547,10 @@ class CodexRuntime:
                 calls.append(item)
                 if item.get('status') in {'in_progress', 'running', 'pending'}:
                     metadata['incomplete_count'] += 1
-                if item.get('error') or item.get('status') in {'failed', 'cancelled'}:
-                    tool_failed = True
                 raw = item.get('result')
                 if raw is not None and not isinstance(raw, dict):
                     metadata['parse_error_count'] += 1
                     protocol_invalid = True
-                if isinstance(raw, dict) and (raw.get('isError') or raw.get('is_error')):
-                    tool_failed = True
                 if raw is None and not item.get('error'):
                     # A completion without its result is not sufficient evidence.
                     metadata['incomplete_count'] += 1
@@ -578,7 +585,8 @@ class CodexRuntime:
             hint = json.dumps([item.get('error') or item.get('result') for item in calls
                 if item.get('error') or isinstance(item.get('result'), dict) and (item['result'].get('isError') or item['result'].get('is_error'))]).lower()
             code = 'calendar_event_not_found' if expected_tool in {'fetch', 'read_event'} and any(x in hint for x in ('not found', '404', '410', 'gone')) else 'calendar_tool_failed'
-            self._report_tool_result_failure(operation, 'lifecycle_error', code)
+            details = {'lifecycle_failures': incident.lifecycle_failure_evidence(lifecycle_failures)} if diagnosing else {}
+            self._report_tool_result_failure(operation, 'lifecycle_error', code, **details)
             raise RuntimeFailure(code, possible_write=write or observed_write)
         if metadata['incomplete_count']:
             if expected_tool is not None:

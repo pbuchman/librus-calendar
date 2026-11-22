@@ -29,6 +29,8 @@ SCHEMA_RULES = frozenset({'type', 'required', 'additionalProperties', 'enum', 'p
                          'maxItems', 'minimum', 'maximum', 'minLength', 'maxLength'})
 LIFECYCLES = frozenset({'started', 'updated', 'completed'})
 STATUSES = frozenset({'in_progress', 'running', 'pending', 'completed', 'failed', 'cancelled'})
+LIFECYCLE_FAILURE_SIGNALS = frozenset({'item_error', 'status_failed', 'status_cancelled',
+                                       'result_isError', 'result_is_error', 'structured_error', 'structured_errors'})
 PROBLEMS = frozenset({'record_json', 'record_shape', 'unknown_event', 'item_shape', 'unknown_item',
                       'tool_record', 'error_shape', 'result_shape', 'identity_shape', 'duplicate_lifecycle_id'})
 RETRY_TRIGGERS = frozenset({'app_timeout', 'probe_tool_count', 'clean_batch_zero_calls',
@@ -178,6 +180,48 @@ def schema_error(error):
                 fields=field_types(error.instance, SCHEMA_FIELDS))
 
 
+def _http_error_status(value):
+    return type(value) is int and 400 <= value <= 599
+
+
+def _explicit_http_statuses(envelope):
+    if isinstance(envelope, dict):
+        for field in ('http_status', 'httpStatus', 'http_status_code', 'httpStatusCode'):
+            status = envelope.get(field)
+            if _http_error_status(status):
+                yield status
+
+
+def collect_lifecycle_failure(failures, stage, signals, error, result, structured):
+    observed, statuses = failures.setdefault(stage, (set(), set()))
+    observed.update(signal for signal, present in signals.items() if present)
+    statuses.update(_explicit_http_statuses(error))
+    if signals['result_isError'] or signals['result_is_error']:
+        statuses.update(_explicit_http_statuses(result))
+    if signals['structured_error'] or signals['structured_errors']:
+        statuses.update(_explicit_http_statuses(structured))
+        statuses.update(_explicit_http_statuses(structured.get('error')))
+        errors = structured.get('errors')
+        if isinstance(errors, list):
+            for entry in errors:
+                statuses.update(_explicit_http_statuses(entry))
+        else:
+            statuses.update(_explicit_http_statuses(errors))
+
+
+def lifecycle_failure_evidence(failures):
+    """Summarize the predicates and explicit HTTP statuses observed per stage."""
+    evidence = {}
+    for stage, (signals, statuses) in failures.items():
+        stage_evidence = {'signals': sorted(signals)}
+        if statuses:
+            stage_evidence['http_statuses'] = sorted(statuses)[:LIMIT]
+            if len(statuses) > LIMIT:
+                stage_evidence['http_statuses_truncated'] = True
+        evidence[stage] = stage_evidence
+    return evidence
+
+
 def _enum(values):
     return lambda value: type(value) is str and value in values
 
@@ -214,6 +258,10 @@ _IDS = _shape({
     'extra_count': _number, 'duplicate_count': _number, 'observed_type': _enum(TYPES),
     'order': _enum({'exact', 'permuted', 'different', 'truncated'}),
 })
+_FAILURE_SIGNALS = _list(_enum(LIFECYCLE_FAILURE_SIGNALS), len(LIFECYCLE_FAILURE_SIGNALS))
+_LIFECYCLE_FAILURE = _shape({'signals': lambda value: bool(value) and _FAILURE_SIGNALS(value)},
+                            http_statuses=_list(_http_error_status), http_statuses_truncated=_boolean)
+_LIFECYCLE_FAILURES = _shape({}, **dict.fromkeys(LIFECYCLES, _LIFECYCLE_FAILURE))
 
 _CONTRACTS = {
     'request_mismatch': ({'rejected'}, _shape({
@@ -239,7 +287,8 @@ _CONTRACTS = {
                         'text_status_error', 'structured_error', 'calendar_list_shape', 'access_missing',
                         'read_identity', 'read_dto', 'search_event_shape', 'search_page_unproven', 'search_token_invalid'}),
         'code': _enum(FAILURE_CODES),
-    }, fields=_field_types(RESPONSE_FIELDS), event_ids=_IDS, payload_type=_enum(TYPES))),
+    }, fields=_field_types(RESPONSE_FIELDS), event_ids=_IDS, payload_type=_enum(TYPES),
+        lifecycle_failures=lambda value: bool(value) and _LIFECYCLE_FAILURES(value))),
     'batch_rejected': ({'rejected'}, _shape({
         'rule': _enum({'response_count', 'id_shape', 'unknown_id', 'duplicate_id', 'anonymous_order',
                        'unreadable_dto', 'coverage'}),
@@ -286,3 +335,5 @@ def validate_event(operation, reason, decision, evidence):
         raise ValueError('Invalid write incident operation')
     if reason == 'batch_rejected' and operation != 'batch_read_event':
         raise ValueError('Invalid batch incident operation')
+    if reason == 'tool_result_rejected' and 'lifecycle_failures' in evidence and evidence['shape'] != 'lifecycle_error':
+        raise ValueError('Invalid Calendar lifecycle evidence')
