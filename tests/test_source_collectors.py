@@ -64,6 +64,11 @@ def detail(published='2028-05-01 10:20:30'):
             ('Data dodania', published)]) + '</table>')
 
 
+def detail_with_time_range(value, *, day='2028-05-16'):
+    return detail().replace('2028-05-16', day).replace(
+        '</table>', f'<tr><th>Przedział czasu</th><td>{value}</td></tr></table>')
+
+
 class FakeClient:
     def __init__(self):
         self.year, self.month, self.version = 2028, 5, 1
@@ -292,9 +297,61 @@ class CalendarParserTests(unittest.TestCase):
         self.assertEqual(result['zakres'], 'School')
         with self.assertRaises(SourceCollectionError):
             parse_calendar_detail(html)
+        for value_cell in ('<td>08:05 - 13:40</td>', ''):
+            with self.subTest(value_cell=value_cell):
+                with self.assertRaisesRegex(SourceCollectionError, 'calendar_detail_markup_invalid'):
+                    parse_calendar_detail(html.replace('</table>',
+                        f'<tr><th>Przedział czasu</th>{value_cell}</tr></table>'), holiday=True)
+
+    def test_calendar_detail_rejects_invalid_or_ambiguous_time_ranges(self):
+        for day, value in (('2028-05-16', ''), ('2028-05-16', '8:05'), ('2028-05-16', '8:05 - 13:60'),
+                           ('2028-05-16', '24:00 - 24:10'), ('2028-05-16', '16:30 - 14:15'),
+                           ('2028-05-16', '08:05 - 08:05'), ('2028-05-16', '08:05 - 13:40 - 15:10'),
+                           ('2028-03-26', '02:30 - 03:30'), ('2028-10-29', '01:30 - 02:30')):
+            with self.subTest(day=day, value=value):
+                with self.assertRaisesRegex(SourceCollectionError, 'calendar_detail_markup_invalid'):
+                    parse_calendar_detail(detail_with_time_range(value, day=day))
+
+    def test_calendar_detail_requires_one_plain_time_range_row_and_known_fields(self):
+        html = detail_with_time_range('08:05 - 13:40')
+        for variant in (html.replace('Przedział czasu', 'Other field'),
+                        html.replace('</table>', '<tr><th>Other field</th><td>Value</td></tr></table>'),
+                        html.replace('</table>', '<tr><th>Przedział czasu</th></tr></table>'),
+                        html.replace('<th>Przedział czasu</th>', '<td>Przedział czasu</td>'),
+                        html.replace('13:40', '<b>13:40</b>')):
+            with self.subTest(variant=variant):
+                with self.assertRaisesRegex(SourceCollectionError, 'calendar_detail_markup_invalid'):
+                    parse_calendar_detail(variant)
+        with self.assertRaisesRegex(SourceCollectionError, 'source_fields_ambiguous'):
+            parse_calendar_detail(html.replace('</table>',
+                '<tr><th>Przedział czasu</th><td>08:05 - 13:40</td></tr></table>'))
 
 
 class SourceCollectionTests(unittest.TestCase):
+    def test_calendar_detail_time_range_preserves_both_times_for_the_planner(self):
+        for markup, value in (('08:05&nbsp;-&nbsp;13:40', '08:05\u00a0-\u00a013:40'),
+                              ('8:05 – 13:40', '8:05 – 13:40')):
+            with self.subTest(value=value):
+                client = FakeClient()
+                client.details['/terminarz/szczegoly/87001'] = detail_with_time_range(markup)
+                batch = collect_sources(client, current=CURRENT)
+                self.assertEqual(batch['errors'], [])
+                self.assertIn('school_event', batch['complete_kinds'])
+                source, = [source for source in batch['sources'] if source['kind'] == 'school_event']
+                self.assertIn('data: 2028-05-16', source['text'])
+                self.assertIn(f'przedział czasu: {value}', source['text'])
+                self.assertEqual(source['metadata']['event_start'], '2028-05-16T08:05:00+02:00')
+                self.assertEqual(source['metadata']['event_end'], '2028-05-16T13:40:00+02:00')
+                self.assertEqual(source['metadata']['event_precision'], 'minute')
+
+    def test_calendar_detail_time_range_requires_agreement_with_calendar_day(self):
+        client = FakeClient()
+        client.details['/terminarz/szczegoly/87001'] = detail_with_time_range('8:05 - 13:40', day='2028-05-17')
+        batch = collect_sources(client, current=CURRENT)
+        self.assertEqual(batch['kind_errors']['school_event'], 'calendar_detail_markup_invalid')
+        self.assertNotIn('school_event', batch['complete_kinds'])
+        self.assertFalse(any(source['kind'] == 'school_event' for source in batch['sources']))
+
     def test_cancellation_collection_retains_text_and_ambiguous_metadata_identity(self):
         client = FakeClient()
         client.events = {(2028, 5): {16: cancellation_row()}}

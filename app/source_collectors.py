@@ -18,6 +18,7 @@ import re
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
+from .core import as_datetime
 from .librus_client import MAX_BODY, PocError, TextOnly, clean_text, html_to_text
 from .source_incidents import classified, note_http_request, note_http_response, shape, source_step
 
@@ -558,28 +559,52 @@ def parse_calendar_month(html, *, start, end, private_form_sink=None):
     return form, entries
 
 
+def _calendar_detail_time_range(day, rows):
+    error = _structural_error('calendar_detail_markup_invalid', 'valid_time_range', 'invalid_time_range',
+                              observed_fields=['detail_time_range'])
+    if len(rows) != 1 or [cell.tag for cell in rows[0]] != ['th', 'td'] or any(rows[0][1].walk()):
+        raise error
+    match = re.fullmatch(r'([0-9]{1,2}:[0-9]{2})\s*[-–]\s*([0-9]{1,2}:[0-9]{2})', rows[0][1].text())
+    if not match:
+        raise error
+    day = _date(day)
+    try:
+        start, end = (as_datetime(f'{day}T{clock.zfill(5)}') for clock in match.groups())
+    except ValueError:
+        raise error from None
+    if start >= end:
+        raise error
+    return start.isoformat(), end.isoformat()
+
+
 def parse_calendar_detail(html, *, holiday=False):
     doc = Document(html)
     roles = {'data': 'detail_date', 'data dodania': 'detail_publication', 'nauczyciel': 'detail_teacher',
              'nr lekcji': 'detail_lesson', 'opis': 'detail_description', 'przedmiot': 'detail_subject',
              'rodzaj': 'detail_type', 'zakres': 'detail_scope'}
+    time_label = 'przedział czasu'
+    if not holiday:
+        roles[time_label] = 'detail_time_range'
     candidates = []
     for table in doc.root.walk('table'):
         fields = _fields(table)
         recognized = ({'zakres', 'data dodania'} <= fields.keys()) if holiday else ('data' in fields and ('rodzaj' in fields or 'opis' in fields))
         if recognized:
-            candidates.append(fields)
+            candidates.append((table, fields))
     if len(candidates) != 1:
         raise classified(SourceCollectionError('calendar_detail_markup_invalid'), 'calendar_detail_markup_invalid',
                          expected='one_detail_table', expected_count=1, observed_count=len(candidates))
-    fields = candidates[0]
-    if not fields.keys() <= roles.keys():
+    table, fields = candidates[0]
+    time_rows = [cells for cells in _rows(table) if _label(cells[0].text()) == time_label]
+    if not fields.keys() <= roles.keys() or (holiday and time_rows):
         raise _structural_error('calendar_detail_markup_invalid', 'one_detail_table', 'unknown_fields',
                                 observed_fields=sorted(roles[key] for key in fields if key in roles))
     result = {key: node.text() for key, node in fields.items()}
     if not holiday and not result['data']:
         raise _structural_error('calendar_detail_markup_invalid', 'one_detail_table', 'empty',
                                 missing_fields=['detail_date'])
+    if time_rows:
+        result['event_range'] = _calendar_detail_time_range(result['data'], time_rows)
     if 'data dodania' in result:
         result['published_at'] = _date(result['data dodania'], with_time=True)
     return result
@@ -706,14 +731,18 @@ def collect_calendar(client, *, learner_id, fetched_at, start, end, learner=None
                             detail = parse_calendar_detail(_read(client, entry['detail_path']), holiday=holiday)
                             if detail.get('published_at') and entry['published_at'] and detail['published_at'] != entry['published_at']:
                                 raise _structural_error('calendar_publication_ambiguous', 'matching_publication', 'different_publication')
+                            if 'event_range' in detail and detail['event_range'][0][:10] != entry['event_start']:
+                                raise _structural_error('calendar_detail_markup_invalid', 'matching_event_date', 'different_event_date')
                     publication = detail.get('published_at') or entry['published_at']
-                    body = '\n'.join(f'{key}: {value}' for key, value in detail.items() if key != 'published_at') or entry['tooltip'] or entry['title']
+                    fields = {key: value for key, value in detail.items() if key not in {'published_at', 'event_range'}}
+                    event_start, event_end = detail.get('event_range', (entry['event_start'], None))
+                    body = '\n'.join(f'{key}: {value}' for key, value in fields.items()) or entry['tooltip'] or entry['title']
                     metadata = {'identity_basis': 'provider_id' if entry['detail_path'] else 'metadata_key',
                                 'identity_ambiguous': not bool(entry['detail_path']),
-                                'event_start': entry['event_start'], 'event_end': None, 'event_precision': 'date',
+                                'event_start': event_start, 'event_end': event_end, 'event_precision': 'minute' if event_end else 'date',
                                 'publication_precision': 'second' if publication and 'T' in publication else 'date' if publication else 'unknown',
                                 'window_start': start.isoformat(), 'window_end': end.isoformat(),
-                                'scope': 'event_date_window', 'fields': {key: value for key, value in detail.items() if key != 'published_at'},
+                                'scope': 'event_date_window', 'fields': fields,
                                 'content_hash': _digest([entry['title'], body, publication])}
                     source = {'id': identity, 'kind': entry['kind'], 'upstream_id': entry['upstream_id'],
                                    'learner_id': learner_id, 'title': entry['title'], 'sender': detail.get('nauczyciel', ''),

@@ -54,6 +54,7 @@ _FRAGMENTS = {
     'full_month', 'incomplete_month', 'unique_calendar_day', 'duplicate_calendar_day',
     'selected_month', 'different_selection', 'available_selection', 'unsupported_selection',
     'matching_publication', 'different_publication', 'valid_calendar_day',
+    'matching_event_date', 'different_event_date', 'valid_time_range', 'invalid_time_range',
     'announcement_table', 'one_title', 'title_and_sender',
     'valid_date', 'invalid_date', 'single_field_value', 'unpaginated_view', 'pagination_detected',
     'calendar_event_cell', 'unknown_event_cell', 'calendar_detail_action', 'unexpected_detail_action',
@@ -64,7 +65,7 @@ _FIELDS = {
     'learner_name', 'learner_class', 'learner_school', 'learner_identity', 'learner_identity_basis',
     'announcement_sender', 'announcement_publication', 'announcement_body',
     'detail_date', 'detail_publication', 'detail_teacher', 'detail_lesson', 'detail_description',
-    'detail_subject', 'detail_type', 'detail_scope',
+    'detail_subject', 'detail_type', 'detail_scope', 'detail_time_range',
 }
 _STEPS = {'open_view', 'read_profile', 'read_announcement', 'read_calendar', 'select_month',
           'read_detail', 'verify_learner', 'restore_view'}
