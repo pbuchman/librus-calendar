@@ -496,15 +496,19 @@ class SyncController:
             result['read_marking_observation'] = 'unverified_no_unread_message_observed'
         stamp = utcnow()
         retry_pending = bool(self.store.retry_message_ids(1))
+        list_complete = finished and not list_failed
         with self.store.lock, self.store.db:
-            if finished and not list_failed:
+            if list_complete:
                 self.store.db.execute("INSERT OR REPLACE INTO settings VALUES ('discovery_initialized_at',?)", (stamp,))
             elif result['changed'] or retry_pending:
                 self.store.db.execute("DELETE FROM settings WHERE key='discovery_initialized_at'")
             discovery_incomplete = not self.store._setting('discovery_initialized_at')
             message_fetch_complete = not (list_failed or result['fetch_failures'] or message_partial or retry_pending or discovery_incomplete)
             if not message_fetch_complete and not result.get('error_code'):
-                result.update(error_code='discovery_incomplete', error_stage='discovery')
+                if message_partial and list_complete and not retry_pending:
+                    result.update(error_code='agenda_collection_incomplete', error_stage='fetch')
+                else:
+                    result.update(error_code='discovery_incomplete', error_stage='discovery')
             self.store.db.execute('INSERT INTO source_health VALUES (?,?,?,?,?,?) ON CONFLICT(kind) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,last_successful_fetch=COALESCE(excluded.last_successful_fetch,source_health.last_successful_fetch),last_result=excluded.last_result,last_error=excluded.last_error,learner_verified=excluded.learner_verified',
                 ('message',stamp,stamp if message_fetch_complete else None,'ok' if message_fetch_complete else 'partial',None if message_fetch_complete else 'source_collection_incomplete',int(self.store._setting('source_learner_verified')=='true')))
             if not message_fetch_complete and not list_failed and not self.message_gaps:
@@ -518,7 +522,7 @@ class SyncController:
                 'gap_proofs': [*sources.get('gap_proofs', []), *message_proofs],
                 'coverage': {**sources.get('coverage', {}), 'message': {
                     'complete': result['fetched'] - message_partial, 'partial': message_partial, 'skipped': result['fetch_failures'],
-                    'list_complete': finished and not list_failed}},
+                    'list_complete': list_complete}},
             }
             record_collection(self.store.db, self.run_id, self.collection, current=current)
         if not message_fetch_complete or sources['status'] != 'ok':

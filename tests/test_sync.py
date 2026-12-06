@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from app.core import AppStore, WARSAW
+from app.incidents import read_incident
 from app.sync import SyncController, SyncInterrupted
 from test_core import NOW, QUOTE, proposal
 import test_runtime as runtime_fixtures
@@ -301,6 +302,7 @@ class SyncTests(unittest.TestCase):
         self.store.set_writes_paused(False)
         first = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(first['fetch_failures'], 1)
+        self.assertEqual((first['error_code'], first['state']['last_stage']), ('fetch_failed', 'fetch'))
         self.assertEqual(self.store.get_message('1')['status'], 'fetch_failed')
         self.assertEqual(sorted(runtime.analyzed), ['0', '2'])
         self.assertEqual({op['message_id'] for op in runtime.executed}, {'0', '2'})
@@ -498,6 +500,39 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(second['status'], 'ok')
         third = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(third['status'], 'ok')
+
+    def test_optional_message_field_reports_fetch_gap_after_discovery_completes(self):
+        self.store.set_writes_paused(False)
+        client = FakeClient(count=0)
+        controller = SyncController(self.store, client, FakeRuntime(propose=False), max_messages=1)
+        sources = client.collect_sources()
+        sources['coverage'] = {kind: dict(complete=0, partial=0, skipped=0, list_complete=True)
+                               for kind in sources['complete_kinds']}
+        fetch = client.message
+
+        def missing_title(message_id):
+            return dict(fetch(message_id), subject='', partial_fields=['title'])
+
+        with patch.object(client, 'collect_sources', return_value=sources), patch.object(client, 'message', missing_title):
+            full = controller.run(current=NOW)
+            client.count = 2
+            incomplete = controller.run(current=NOW)
+            settled = controller.run(current=NOW)
+
+        self.assertEqual(full['status'], 'ok')
+        self.assertEqual((incomplete['status'], incomplete['error_code'], incomplete['state']['last_stage']),
+                         ('partial', 'discovery_incomplete', 'discovery'))
+        self.assertEqual(incomplete['state']['collection']['coverage']['message'],
+                         dict(complete=0, partial=1, skipped=0, list_complete=False))
+        self.assertEqual((settled['status'], settled['error_code'], settled['state']['last_stage']),
+                         ('partial', 'agenda_collection_incomplete', 'fetch'))
+        self.assertEqual(settled['state']['last_successful_sync'], full['state']['last_successful_sync'])
+        collection = settled['state']['collection']
+        self.assertEqual((collection['blocking'], collection['alerting']), (0, 0))
+        self.assertEqual(collection['coverage']['message'], dict(complete=0, partial=1, skipped=0, list_complete=True))
+        incident = read_incident(self.store.path, run=settled['run_id'])
+        self.assertEqual({(gap['kind'], gap['code'], tuple(gap['fields'])) for gap in incident['collection']['gaps']},
+                         {('message', 'source_fields_ambiguous', ('title',))})
 
     def test_full_snapshot_replaces_per_message_analysis_budget(self):
         self.store.set_writes_paused(False)
