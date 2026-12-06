@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=%h/.local/lib/librus-calendar/current
-ExecStart=%h/.local/lib/librus-calendar/current/.venv/bin/python -I -m app.cli sync
+ExecStart=%h/.local/lib/librus-calendar/current/.venv/bin/python -I -m app.cli sync --scheduled
 TimeoutStartSec=45min
 UMask=0077
 NoNewPrivileges=true

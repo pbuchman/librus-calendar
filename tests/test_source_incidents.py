@@ -157,6 +157,19 @@ class SourceIncidentTests(unittest.TestCase):
             with self.assertRaisesRegex(MessageParsingError, 'base64'):
                 client.message(fixture['message_id'])
 
+    def test_valid_message_body_survives_malformed_ancillary_fields(self):
+        client = object.__new__(LibrusClient)
+        payload = {'data': {'messageId': 'fictional-message', 'Message': 'RXhhbXBsZQ==',
+                            'topic': 'Fictional subject', 'senderName': {'value': PRIVATE},
+                            'sendDate': 'invalid', 'attachments': False}}
+        with patch.object(client, 'request', return_value=response(payload)):
+            data = client.message('fictional-message')
+        self.assertEqual(data['text'], 'Example')
+        self.assertEqual(data['subject'], 'Fictional subject')
+        self.assertEqual(data['partial_fields'], ['attachment_count', 'published_at', 'sender'])
+        self.assertIsNone(data['attachment_count'])
+        self.assertNotIn(PRIVATE, json.dumps(data))
+
     def test_learner_diagnostic_exposes_roles_only(self):
         client = FakeClient()
         client.profiles = [profile(name=PRIVATE, class_name='', school=PRIVATE)]

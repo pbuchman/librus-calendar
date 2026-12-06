@@ -14,6 +14,9 @@ class SourceStore(FakeStore):
             title=f'Źródło {i}', sender='Nauczyciel demo', text='<script>private</script>',
             published_at='2030-03-06T09:00:00+01:00', metadata={'attachment_count': 1},
             content_hash='current-hash', status='analyzed', outcome='linked', reason='Powiązano ten sam obowiązek.', action_ids=['a1']) for i in range(102)]
+    def collection_gap_history(self):
+        return {'open': [], 'recovered': []}
+
     def list_sources(self, limit=100, offset=0, kind=None, status=None):
         rows = [i for i in self.items if (kind is None or i['kind'] == kind) and (status is None or i['status'] == status)]
         return rows[offset:offset+limit]
@@ -58,6 +61,29 @@ class SourcesWebTests(unittest.TestCase):
         self.app = create_app(self.store, lambda:None, config=TEST_CONFIG, owner='owner@example.test',hosts={'home.test:8445'})
         self.client = TestClient(self.app,base_url='https://home.test:8445',client=('127.0.0.1',1234))
         self.client.headers['Tailscale-User-Login']='owner@example.test'
+    def test_missing_time_shows_its_last_confirmed_range_as_historical(self):
+        self.store.items[0]['metadata']['last_confirmed'] = {'event_range': {
+            'value': ['2031-02-04T10:00:00+01:00','2031-02-04T11:00:00+01:00'],
+            'observed_at': '2031-02-02T10:00:00+01:00'}}
+        page = self.client.get('/sources/s0').text
+        self.assertIn('Ostatnie potwierdzone godziny', page)
+        self.assertIn('Obecny odczyt nie potwierdził tych godzin', page)
+
+    def test_partial_coverage_and_scoped_recovery_are_visible(self):
+        status = self.store.status()
+        status['collection'] = {'open': 1, 'coverage': {'school_event': {
+            'complete': 9, 'partial': 1, 'skipped': 0, 'list_complete': False}}}
+        self.store.status = lambda: status
+        observed = dict(kind='school_event', source_id='s0', code='calendar_detail_markup_invalid',
+                        fields=['time'], attempts=5, blocking=True, alerting=True,
+                        first_at='2031-02-04T05:00:00+00:00', last_at='2031-02-04T09:00:00+00:00')
+        self.store.collection_gap_history = lambda: {
+            'open': [observed], 'recovered': [dict(observed, recovered_at='2031-02-05T05:00:00+00:00')]}
+        page = self.client.get('/sources').text
+        for visible in ('Pełne: 9', 'Częściowe: 1', 'Liczba pozostałych pozycji nieznana',
+                        'Liczba prób: 5', 'Otwórz źródło', 'Ostatnio odzyskane', 'calendar_detail_markup_invalid'):
+            self.assertIn(visible, page)
+
     def test_source_pagination_and_filters_are_bounded(self):
         result = self.client.get('/api/sources?limit=100').json()
         self.assertEqual(len(result['items']),100)

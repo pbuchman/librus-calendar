@@ -123,6 +123,103 @@ class AgendaIntegrationTests(AgendaTests):
                                      agenda_calendar=planner.calendar, current=NOW)
         return queued
 
+    def test_missing_event_time_defers_only_its_action_and_keeps_good_message(self):
+        from app.source_store import source_identity
+        school_id = source_identity('school_event', 'fictional-school_event', 'fictional-child')
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET payload=json_set(payload,'$.metadata.partial_fields',json('[\"event_range\"]')) WHERE id=?", (school_id,))
+            self.store.db.execute("UPDATE source_health SET last_result='partial' WHERE kind='school_event'")
+        self.store.set_writes_paused(False)
+
+        def select(snapshot):
+            refs = {row['kind']: {'source_id': row['id'], 'source_hash': row['content_hash']}
+                    for row in snapshot['sources']}
+            return [item(snapshot, sources=[refs['message']]),
+                    item(snapshot, sources=[refs['school_event']], action=dict(action(), start='2030-03-13')),
+                    item(snapshot, 'ignore', action=None, sources=[refs['announcement']])]
+
+        runtime = Calendar(select)
+        planner = AgendaPlanner(self.store, runtime)
+        result = planner.run(NOW)
+        self.assertEqual(result['model_calls'], 1)
+        self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
+        self.assertEqual(len(runtime.writes), 1)
+        self.assertEqual(runtime.writes[0]['message_id'], 'fictional-message')
+
+    def test_partial_calendar_visible_date_only_duty_can_execute(self):
+        from app.source_audience import AUDIENCE_KEY, mint_calendar_audience
+        from app.source_store import source_identity
+        from test_agenda import LEARNER
+        visible = 'Klasa 1x przynosi papier 12 marca.'
+        source = {'kind': 'school_event', 'upstream_id': 'fictional-new-deadline', 'learner_id': LEARNER['id'],
+                  'title': 'Materiały', 'sender': '', 'published_at': None, 'updated_at': None, 'text': '',
+                  'metadata': {'event_start': '2030-03-12', 'event_precision': 'date', 'visible_text': visible,
+                               'visible_text_changed': True,
+                               'partial_fields': ['event_range', 'fields', 'text']}, 'deleted': False}
+        source['metadata'][AUDIENCE_KEY] = mint_calendar_audience(source, LEARNER)
+        self.store.ingest_sources({'learner': LEARNER, 'sources': [source], 'complete_kinds': [], 'status': 'partial'}, NOW)
+        self.store.set_writes_paused(False)
+
+        def select(snapshot):
+            refs = [{'source_id': row['id'], 'source_hash': row['content_hash']} for row in snapshot['sources']]
+            cited = next(ref for ref in refs if ref['source_id'] == source_identity('school_event', source['upstream_id'], LEARNER['id']))
+            return [item(snapshot, sources=[cited], day_evidence={'source_id': cited['source_id'], 'quote': visible}),
+                    item(snapshot, 'ignore', action=None, sources=[ref for ref in refs if ref != cited])]
+
+        runtime = Calendar(select)
+        planner = AgendaPlanner(self.store, runtime)
+        planner.run(NOW)
+        self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
+        self.assertEqual(runtime.writes[0]['event']['start'], {'date': '2030-03-12'})
+        source.update(text=visible, metadata={'event_start': '2030-03-12', 'event_precision': 'date'})
+        source['metadata'][AUDIENCE_KEY] = mint_calendar_audience(source, LEARNER)
+        self.store.ingest_sources({'learner': LEARNER, 'sources': [source], 'complete_kinds': [], 'status': 'ok'}, NOW)
+        runtime.select = lambda snapshot: [item(snapshot)]
+        self.assertEqual(planner.run(NOW)['items'][0]['operation'], 'link')
+        self.assertEqual(self.execute_pending(runtime, planner), [])
+        self.assertEqual(len(runtime.writes), 1)
+
+    def test_exact_complete_recovery_does_not_replay_ignored_body(self):
+        self.ready()
+        self.store.set_writes_paused(False)
+
+        def initial(snapshot):
+            rows = {source['kind']: {'source_id': source['id'], 'source_hash': source['content_hash']}
+                    for source in snapshot['sources']}
+            return [item(snapshot, sources=[rows.pop('message')]),
+                    item(snapshot, 'ignore', action=None, sources=list(rows.values()))]
+
+        runtime = Calendar(initial)
+        planner = AgendaPlanner(self.store, runtime)
+        planner.run(NOW)
+        self.execute_pending(runtime, planner)
+        source = self.store.db.execute("SELECT id,content_hash,payload FROM sources WHERE kind='school_event'").fetchone()
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash='another-partial-version',status='pending', "
+                                  "payload=json_set(payload,'$.metadata.partial_fields',json('[\"event_range\"]')) WHERE id=?",
+                                  (source['id'],))
+        runtime.select = lambda snapshot: [item(snapshot, 'ignore', action=None)]
+        self.assertEqual(planner.run(NOW)['model_calls'], 1)
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash=?,payload=?,status='pending' WHERE id=?",
+                                  (source['content_hash'], source['payload'], source['id']))
+        self.assertEqual(planner.run(NOW)['model_calls'], 0)
+        self.assertEqual(self.store.get_source(source['id'])['status'], 'analyzed')
+        self.assertEqual(len(runtime.writes), 1)
+
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash='deferred-partial-version',status='pending', "
+                                  "payload=json_set(payload,'$.metadata.partial_fields',json('[\"event_range\"]')) WHERE id=?",
+                                  (source['id'],))
+        runtime.select = lambda snapshot: [item(snapshot)]
+        self.assertEqual(planner.run(NOW)['items'][0]['operation'], 'ignore')
+        self.assertEqual(self.store.get_source(source['id'])['status'], 'pending')
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash=?,payload=?,status='pending' WHERE id=?",
+                                  (source['content_hash'], source['payload'], source['id']))
+        self.assertEqual(planner.run(NOW)['model_calls'], 0)
+        self.assertEqual(self.store.get_source(source['id'])['status'], 'analyzed')
+
     def rejected_trip(self):
         result, runtime, planner = self.apply(lambda snapshot: [item(snapshot, 'review', review_change='create',
             action=dict(action(), title='Wycieczka klasy 1x', temporal_kind='event', activity_scope='unknown'))])

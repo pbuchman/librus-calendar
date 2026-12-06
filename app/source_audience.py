@@ -29,7 +29,8 @@ def audience_source_fingerprint(source):
     for key in ('title','sender','text','url'):value[key]=str(value.get(key)or'')
     value['deleted']=source.get('deleted')is True
     value['metadata']={key:item for key,item in(source.get('metadata')or{}).items()
-                       if key not in {AUDIENCE_KEY,'fetched_at','page','window_start','window_end'}}
+                       if key not in {AUDIENCE_KEY, 'fetched_at', 'page', 'window_start', 'window_end',
+                                      'last_confirmed', 'visible_text_changed', 'partial_text_changed'}}
     return _digest(value)
 
 

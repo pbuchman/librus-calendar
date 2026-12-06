@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from app.librus_client import LibrusClient
 from app.source_collectors import (ORIGIN, SourceCollectionError, collect_sources,
-    parse_announcements, parse_calendar_detail, parse_calendar_month, parse_learner_context)
+    parse_announcements, parse_calendar_detail, parse_calendar_month, parse_learner_context, _read)
 
 
 CURRENT = datetime(2028, 5, 15, 12, tzinfo=timezone.utc)
@@ -131,6 +131,11 @@ class AnnouncementParserTests(unittest.TestCase):
         self.assertEqual(item['metadata']['link_count'], 2)
         self.assertEqual(item['metadata']['attachment_count'], 1)
 
+    def test_malformed_inert_link_does_not_invalidate_announcement_text(self):
+        item = self.parse(page(announcement(body='<a href="https://[">Fictional details</a><a href>More</a>')))[0]
+        self.assertIn('Fictional details', item['text'])
+        self.assertEqual(item['metadata']['link_count'], 2)
+
     def test_all_current_announcements_including_old_dates_are_retained(self):
         items = self.parse(page(announcement() + announcement('Old current notice', published='2027-01-01')))
         self.assertEqual(len(items), 2)
@@ -245,7 +250,8 @@ class CalendarParserTests(unittest.TestCase):
         client.events = {(2028, 5): {16: cancellation_row() * 2}}
         batch = collect_sources(client, current=CURRENT)
         self.assertEqual(batch['errors'], ['calendar_identity_ambiguous'])
-        self.assertEqual(batch['complete_kinds'], ['announcement'])
+        self.assertEqual(batch['complete_kinds'], ['announcement', 'school_event'])
+        self.assertFalse(any(source['kind'] == 'substitution' for source in batch['sources']))
 
     def test_event_window_is_distinct_from_publication_window(self):
         html = calendar_page(events={1: calendar_cell(), 16: calendar_cell('Zastępstwo', None, 'old notice')})
@@ -328,6 +334,83 @@ class CalendarParserTests(unittest.TestCase):
 
 
 class SourceCollectionTests(unittest.TestCase):
+    def test_bad_announcement_identity_preserves_neighbor_and_refuses_list_coverage(self):
+        client = FakeClient()
+        client.announcements = page(announcement(published='unknown') + announcement('Fictional second notice'))
+        batch = collect_sources(client, current=CURRENT)
+        self.assertIn('Fictional second notice', [item['title'] for item in batch['sources']])
+        self.assertEqual(batch['coverage']['announcement'],
+                         {'complete': 1, 'partial': 0, 'skipped': 1, 'list_complete': False})
+        self.assertIn({'kind': 'announcement', 'source_id': '', 'code': 'source_date_invalid',
+                       'fields': ['published_at'], 'blocking': True}, batch['gaps'])
+
+    def test_paginated_announcement_view_retains_proven_current_page_without_following_next(self):
+        client = FakeClient()
+        client.announcements = page(announcement() + '<a href="/ogloszenia?page=2" rel="next">Next page</a>')
+        batch = collect_sources(client, current=CURRENT)
+        source, = [item for item in batch['sources'] if item['kind'] == 'announcement']
+        self.assertEqual(source['title'], 'Synthetic field trip')
+        self.assertFalse(batch['coverage']['announcement']['list_complete'])
+        self.assertIn('source_pagination_unsupported', batch['errors'])
+        self.assertFalse(any('page=2' in url for _, url in client.calls))
+
+    def test_malformed_calendar_time_preserves_current_description_and_neighbor(self):
+        client = FakeClient()
+        client.events[(2028, 5)][16] += calendar_cell('Fictional math lesson', '/terminarz/szczegoly/87002')
+        client.details['/terminarz/szczegoly/87001'] = detail_with_time_range('08:05 - 13:60')
+        client.details['/terminarz/szczegoly/87002'] = detail()
+        batch = collect_sources(client, current=CURRENT)
+        partial = next(item for item in batch['sources'] if item['upstream_id'] == 'detail:87001')
+        full = next(item for item in batch['sources'] if item['upstream_id'] == 'detail:87002')
+        self.assertIn('Bring a notebook.', partial['text'])
+        self.assertNotIn('13:60', partial['text'])
+        self.assertEqual(partial['metadata']['partial_fields'], ['event_range'])
+        self.assertNotIn('partial_fields', full['metadata'])
+        self.assertEqual(batch['coverage']['school_event'],
+                         {'complete': 1, 'partial': 1, 'skipped': 0, 'list_complete': True})
+
+    def test_unknown_calendar_route_preserves_neighbors_without_fetching_it(self):
+        rows = (calendar_cell('Fictional unknown route', 'https://external.example/event'),
+                '<tr><td onclick>Fictional malformed action</td></tr>')
+        for row in rows:
+            with self.subTest(row=row):
+                client = FakeClient()
+                client.events[(2028, 5)][16] += row
+                batch = collect_sources(client, current=CURRENT)
+                self.assertIn('Synthetic science lesson', [item['title'] for item in batch['sources']])
+                self.assertFalse(batch['coverage']['school_event']['list_complete'])
+                self.assertIn('calendar_detail_route_invalid', batch['errors'])
+                self.assertFalse(any('external.example' in url for _, url in client.calls))
+
+    def test_detail_timeout_preserves_calendar_listing_and_restores_month(self):
+        client = FakeClient()
+        client.events[(2028, 5)][16] = calendar_cell('Fictional materials for Wednesday', tooltip='Data dodania: 2028-05-01 10:20:30\nBring fictional paper.')
+        original = client.follow
+        def follow(url):
+            if url.endswith('/szczegoly/87001'):
+                raise TimeoutError('Fictional provider delay')
+            return original(url)
+        client.follow = follow
+        batch = collect_sources(client, current=CURRENT)
+        source = next(item for item in batch['sources'] if item['upstream_id'] == 'detail:87001')
+        self.assertIn('text', source['metadata']['partial_fields'])
+        self.assertEqual(source['metadata']['event_start'], '2028-05-16')
+        self.assertEqual(source['metadata']['visible_text'], 'Fictional materials for Wednesday\nBring fictional paper.')
+        self.assertTrue(batch['coverage']['school_event']['list_complete'])
+        self.assertEqual((client.year, client.month), (2028, 5))
+
+    def test_complete_row_with_descriptive_tooltip_keeps_legacy_source_proof(self):
+        from app.source_audience import AUDIENCE_KEY, mint_calendar_audience
+        client = FakeClient()
+        baseline = collect_sources(client, current=CURRENT)
+        client.events[(2028, 5)][16] = calendar_cell(tooltip='Data dodania: 2028-05-01 10:20:30\nFictional details in listing.')
+        changed_tooltip_only = collect_sources(client, current=CURRENT)
+        current = next(source for source in changed_tooltip_only['sources'] if source['kind'] == 'school_event')
+        original = next(source for source in baseline['sources'] if source['kind'] == 'school_event')
+        self.assertEqual(current['text'], original['text'])
+        self.assertEqual(current['metadata'], original['metadata'])
+        self.assertEqual(current['metadata'][AUDIENCE_KEY], mint_calendar_audience(original, baseline['learner']))
+
     def test_calendar_detail_time_range_preserves_both_times_for_the_planner(self):
         for markup, value in (('08:05&nbsp;-&nbsp;13:40', '08:05\u00a0-\u00a013:40'),
                               ('8:05 – 13:40', '8:05 – 13:40')):
@@ -350,7 +433,10 @@ class SourceCollectionTests(unittest.TestCase):
         batch = collect_sources(client, current=CURRENT)
         self.assertEqual(batch['kind_errors']['school_event'], 'calendar_detail_markup_invalid')
         self.assertNotIn('school_event', batch['complete_kinds'])
-        self.assertFalse(any(source['kind'] == 'school_event' for source in batch['sources']))
+        source, = [source for source in batch['sources'] if source['kind'] == 'school_event']
+        self.assertEqual(source['metadata']['partial_fields'], ['event_range', 'event_start'])
+        self.assertEqual(source['metadata']['event_start'], '2028-05-16')
+        self.assertNotIn('2028-05-17', source['text'])
 
     def test_cancellation_collection_retains_text_and_ambiguous_metadata_identity(self):
         client = FakeClient()
@@ -460,6 +546,24 @@ class SourceCollectionTests(unittest.TestCase):
         self.assertEqual(result['errors'], ['school_event_collection_failed'])
         self.assertNotIn('private', str(result))
 
+    def test_failed_later_month_retains_already_verified_months(self):
+        client = FakeClient()
+        client.fail_month = 6
+        batch = collect_sources(client, current=CURRENT)
+        self.assertIn('Synthetic science lesson', [item['title'] for item in batch['sources']])
+        self.assertFalse(batch['coverage']['school_event']['list_complete'])
+        self.assertEqual(batch['coverage']['school_event']['complete'], 1)
+        self.assertEqual((client.year, client.month), (2028, 5))
+
+    def test_learner_mismatch_during_restoration_disqualifies_earlier_verified_rows(self):
+        client = FakeClient()
+        client.fail_month = 6
+        client.profiles = [profile(), profile(), profile(), profile(name='Another Fictional Learner'), profile()]
+        batch = collect_sources(client, current=CURRENT)
+        self.assertIsNone(batch['learner'])
+        self.assertEqual(batch['sources'], [])
+        self.assertIn('learner_context_changed', batch['errors'])
+
     def test_failed_restore_is_not_reported_as_calendar_complete(self):
         client = FakeClient()
         original = client.request
@@ -477,8 +581,9 @@ class SourceCollectionTests(unittest.TestCase):
         client = FakeClient()
         client.events[(2028, 5)][16] += calendar_cell()
         result = collect_sources(client, current=CURRENT)
-        self.assertEqual(result['complete_kinds'], ['announcement'])
+        self.assertEqual(result['complete_kinds'], ['announcement', 'substitution'])
         self.assertIn('calendar_identity_ambiguous', result['errors'])
+        self.assertFalse(any(source['kind'] == 'school_event' for source in result['sources']))
 
     def test_switched_learner_discards_whole_snapshot(self):
         client = FakeClient()
@@ -508,6 +613,19 @@ class SourceCollectionTests(unittest.TestCase):
         result = collect_sources(client, current=CURRENT)
         self.assertIn('source_session_invalid', result['errors'])
         self.assertNotIn('announcement', result['complete_kinds'])
+
+    def test_real_client_never_follows_a_source_redirect_to_another_route(self):
+        client = object.__new__(LibrusClient)
+        expected = ORIGIN + '/ogloszenia'
+        html = page(announcement())
+        redirect = SimpleNamespace(status_code=302, is_redirect=True, url=expected,
+                                   headers={'Location': '/unexpected/resource'})
+        accepted = SimpleNamespace(status_code=200, is_redirect=False, url=expected, headers={}, text=html)
+        with patch.object(client, 'request', side_effect=[redirect, accepted]) as request:
+            with self.assertRaisesRegex(SourceCollectionError, 'source_session_invalid'):
+                _read(client, '/ogloszenia')
+            self.assertEqual(_read(client, '/ogloszenia'), html)
+        self.assertEqual([call.args for call in request.call_args_list], [('GET', expected), ('GET', expected)])
 
     def test_client_entrypoint_delegates_without_new_login(self):
         client = object.__new__(LibrusClient)

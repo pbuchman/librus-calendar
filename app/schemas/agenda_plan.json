@@ -34,7 +34,8 @@
           "review_change",
           "offer_group_id",
           "new_offer_key",
-          "preference_basis"
+          "preference_basis",
+          "day_evidence"
         ],
         "properties": {
           "operation": {
@@ -187,6 +188,15 @@
               "null"
             ],
             "maxLength": 100
+          },
+          "day_evidence": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["source_id", "quote"],
+            "properties": {
+              "source_id": {"type": "string", "minLength": 1, "maxLength": 256},
+              "quote": {"type": "string", "minLength": 5, "maxLength": 1000}
+            }
           },
           "preference_basis": {
             "type": [

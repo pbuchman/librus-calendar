@@ -13,10 +13,11 @@ import json
 from datetime import datetime
 from contextlib import nullcontext
 
-from .agenda import assemble_agenda_snapshot, agenda_prompt, reject_stale_agenda
+from .agenda import CATALOG_COLUMNS, assemble_agenda_snapshot, agenda_prompt, reject_stale_agenda
 from .core import digest
+from .source_store import available_source_text
 
-INCREMENTAL_VERSION = 'simple-agenda-v9-school-reconfirmation'
+INCREMENTAL_VERSION = 'simple-agenda-v10-partial-collection'
 COMPATIBLE_FULL_VERSIONS = frozenset({'simple-agenda-v4-shared-learner'})
 LEDGER_TABLE = 'agenda_processed_sources'
 LEDGER_SCHEMA = '''CREATE TABLE IF NOT EXISTS agenda_processed_sources(
@@ -27,9 +28,17 @@ LEDGER_SCHEMA = '''CREATE TABLE IF NOT EXISTS agenda_processed_sources(
 def source_version(source):
     """Retention/deletion are changes even if a provider keeps content_hash."""
     retained = source['status'] == 'retained' or bool(source.get('metadata', {}).get('retained'))
-    return {'source_id': source['id'], 'content_hash': source['content_hash'],
-            'deleted': bool(source['deleted']), 'retained': retained,
-            'body_available': not retained and not source['deleted'] and bool(source.get('text'))}
+    result = {'source_id': source['id'], 'content_hash': source['content_hash'],
+              'deleted': bool(source['deleted']), 'retained': retained,
+              'body_available': not retained and not source['deleted'] and bool(available_source_text(source))}
+    partial_fields = source.get('metadata', {}).get('partial_fields', [])
+    if partial_fields:
+        result['partial_fields'] = sorted(set(partial_fields))
+    return result
+
+
+def processed_version(row):
+    return {key: value for key, value in json.loads(row['version']).items() if key != 'last_complete'}
 
 
 def _rows(db, statement):
@@ -82,7 +91,9 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
                                             owner_email=owner_email, enforce_budget=False)
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             ledger = {row['source_id']: row for row in _rows(db, 'SELECT * FROM ' + LEDGER_TABLE)} if LEDGER_TABLE in names else {}
-            authority_baseline = json.loads(dict(db.execute('SELECT key,value FROM settings')).get('agenda_authority_baseline', '{}'))
+            settings = dict(db.execute('SELECT key,value FROM settings'))
+            authority_baseline = json.loads(settings.get('agenda_authority_baseline', '{}'))
+            deferred_versions = json.loads(settings.get('agenda_deferred_source_versions', '[]'))
             source_rows = _rows(db, 'SELECT id,upstream_id,analyzed_at FROM sources')
             analyzed = {row['id']: row['analyzed_at'] for row in source_rows}
             bootstrap = _bootstrap_versions(db, full['sources'], analyzed)
@@ -93,9 +104,10 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
             local_state = {'snapshot': {key: value for key, value in full.items()
                                         if key not in ('observation', 'snapshot_hash')},
                            'ledger': ledger, 'bootstrap': bootstrap, 'operations': operations,
-                           'incremental_version': INCREMENTAL_VERSION, 'authority_baseline': authority_baseline}
+                           'incremental_version': INCREMENTAL_VERSION, 'authority_baseline': authority_baseline,
+                           'deferred_versions': deferred_versions}
             local_hash = digest(local_state)
-            selected, reasons = [], {}
+            selected, reasons, restorations = [], {}, {}
             affected, authority_versions = set(), {}
             compatible_times = [row['created_at'] for row in _rows(db, "SELECT metadata,created_at FROM agenda_plans WHERE status='applied'")
                 if _compatible_full_plan(json.loads(row['metadata']))]
@@ -134,13 +146,24 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
             for source in full['sources']:
                 sid, version = source['id'], versions[source['id']]
                 prior = ledger.get(sid)
-                prior_version = json.loads(prior['version']) if prior else bootstrap.get(sid, {}).get('version')
+                prior_version = processed_version(prior) if prior else bootstrap.get(sid, {}).get('version')
+                last_complete = json.loads(prior['version']).get('last_complete') if prior else None
+                available = not source.get('observation_unavailable')
+                if last_complete and last_complete['version'] == version and available:
+                    # A transient partial observation does not revoke exact prior
+                    # processing. New human/Calendar context can still select it.
+                    restorations[sid], prior_version = last_complete, version
+                elif (prior and prior_version == version and available and version['body_available']
+                      and source['status'] in ('pending', 'failed')):
+                    # The partial variant was deferred and left the prior
+                    # processed version in place. Restore its analyzed flag.
+                    restorations[sid] = {'version': version, 'plan_id': prior['plan_id']}
                 why = []
                 if prior_version != version:
                     why.append('new_or_changed')
                 if sid in affected and version['body_available']:
                     why.append('human_or_calendar_context')
-                if why:
+                if why and not source.get('observation_unavailable'):
                     selected.append({**copy.deepcopy(source), 'body_available': version['body_available'],
                                      'source_role': 'changed' if 'new_or_changed' in why else 'context'})
                     reasons[sid] = why
@@ -148,13 +171,22 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
                          if key not in ('sources', 'snapshot_hash')}
             projected.update(planner_version=INCREMENTAL_VERSION, snapshot_hash=local_hash,
                 sources=selected, source_catalog=[{'id': source['id'], 'kind': source['kind'],
-                    **{key: value for key, value in versions[source['id']].items() if key != 'source_id'}}
+                    **{key: versions[source['id']][key] for key in CATALOG_COLUMNS[2:]}}
                     for source in full['sources']], unsettled_operations=operations)
+            unavailable = {source['id'] for source in full['sources'] if source.get('observation_unavailable')}
+            if unavailable:
+                projected['unavailable_source_ids'] = sorted(unavailable)
+                for source in projected['source_catalog']:
+                    if source['id'] in unavailable:
+                        source['body_available'] = False
             # request_hash hashes the ACTUAL serialized request, not local bodies.
             prompt = agenda_prompt(projected) if enforce_budget else None
-            contract = {'local_state_hash': local_hash, 'full_snapshot_hash': content_baseline_hash(full), 'request_hash': hashlib.sha256(prompt.encode('utf-8')).hexdigest() if prompt else None,
+            contract = {'local_state_hash': local_hash, 'full_snapshot_hash': content_baseline_hash(full),
+                'agenda_context_hash': agenda_context_hash(full),
+                'request_hash': hashlib.sha256(prompt.encode('utf-8')).hexdigest() if prompt else None,
                 'processed_versions': [versions[source['id']] for source in selected],
                 'bootstrap_versions': bootstrap, 'selection_reasons': reasons, 'authority_versions': authority_versions,
+                'deferred_versions': deferred_versions, 'restorations': restorations,
                 'message_versions': {row['id']: row['upstream_id'] for row in source_rows},
                 'catalog_count': len(versions), 'source_count': len(selected),
                 'input_bytes': len(prompt.encode('utf-8')) if prompt else None}
@@ -174,7 +206,13 @@ def content_baseline_hash(snapshot):
     return digest(content)
 
 
-def commit_processed_sources(store, snapshot, contract, plan_id, stamp):
+def agenda_context_hash(snapshot):
+    """The non-source context may change even with no bodies to select."""
+    return digest({key: value for key, value in snapshot.items() if key not in
+                   ('observation', 'snapshot_hash', 'as_of_date', 'sources', 'collection_health')})
+
+
+def commit_processed_sources(store, snapshot, contract, plan_id, stamp, *, deferred_ids=()):
     """Called only inside materialization's checked write transaction."""
     versions = {source['source_id']: source for source in contract['processed_versions']}
     selected = {source['id']: source_version(source) for source in snapshot['sources']}
@@ -185,16 +223,30 @@ def commit_processed_sources(store, snapshot, contract, plan_id, stamp):
         failed.append('ledger_contract_hash')
     if failed:
         reject_stale_agenda(*failed)
-    records = {sid: {'version': version, 'plan_id': plan_id} for sid, version in versions.items()}
-    records.update({sid: value for sid, value in contract['bootstrap_versions'].items() if sid not in records})
+    records = {sid: {'version': version, 'plan_id': plan_id} for sid, version in versions.items() if sid not in deferred_ids}
+    records.update({sid: value for sid, value in contract['bootstrap_versions'].items()
+                    if sid not in records and sid not in deferred_ids})
+    for sid, value in contract['restorations'].items():
+        if sid not in records and sid not in deferred_ids:
+            records[sid] = value
     for position, (sid, record) in enumerate(records.items(), 1):
         source = store.get_source(sid)
         if not source or source_version(source) != record['version']:
             reject_stale_agenda('ledger_source_version' if source else 'ledger_source_present', source_position=position)
         version = record['version']
+        saved = version
+        if version.get('partial_fields') and not version['deleted'] and not version['retained']:
+            prior = store.db.execute('SELECT plan_id,version FROM agenda_processed_sources WHERE source_id=?', (sid,)).fetchone()
+            if prior:
+                prior_version = processed_version(prior)
+                last_complete = json.loads(prior['version']).get('last_complete')
+                if not prior_version.get('partial_fields') and prior_version['body_available']:
+                    last_complete = {'version': prior_version, 'plan_id': prior['plan_id']}
+                if last_complete:
+                    saved = dict(version, last_complete=last_complete)
         store.db.execute('INSERT OR REPLACE INTO agenda_processed_sources VALUES (?,?,?,?,?)',
-            (sid, digest(version), json.dumps(version, sort_keys=True), record['plan_id'], stamp))
-        if sid not in versions:
+            (sid, digest(version), json.dumps(saved, sort_keys=True), record['plan_id'], stamp))
+        if sid not in versions and sid not in contract['restorations']:
             continue  # Bootstrap records prior proof without rewriting history.
         store.db.execute("UPDATE sources SET status=CASE WHEN status='retained' THEN status WHEN deleted=1 THEN 'deleted' ELSE 'analyzed' END,analyzed_at=?,last_error=NULL WHERE id=? AND content_hash=?",
                          (stamp, sid, version['content_hash']))

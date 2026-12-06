@@ -284,6 +284,6 @@ class IncidentReports(unittest.TestCase):
         self.assertEqual(example['format'],'json')
         self.assertNotIn('fixture-canary',json.dumps(report))
         synthetic = example['observed']
-        with patch.object(client,'request', return_value=SimpleNamespace(json=lambda:synthetic, is_redirect=False)), \
+        with patch.object(client,'request', return_value=SimpleNamespace(json=lambda:synthetic, is_redirect=False, status_code=200)), \
              self.assertRaises(DiscoveryParsingError):
             client.messages()

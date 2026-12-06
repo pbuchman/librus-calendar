@@ -96,6 +96,18 @@ def sanitize_state(state, now):
             raise ValueError('invalid optional count')
         clean[name] = value
     clean['sources'] = sanitize_source_health(state.get('sources'), now)
+    collection = state.get('collection')
+    if collection is not None:
+        if not isinstance(collection, dict):
+            raise ValueError('invalid collection health')
+        counts = {key: collection.get(key) for key in ('open', 'blocking', 'alerting')}
+        if (any(type(count) is not int for count in counts.values())
+                or not 0 <= counts['alerting'] <= counts['blocking'] <= counts['open'] <= 10**12):
+            raise ValueError('invalid gap counts')
+        oldest = timestamp(collection.get('oldest_open_at'), now)
+        if bool(counts['open']) != bool(oldest):
+            raise ValueError('invalid gap age')
+        clean['collection'] = {**counts, 'oldest_open_at': oldest}
     clean['agenda'] = sanitize_agenda_health(state.get('agenda'), now)
     return clean
 

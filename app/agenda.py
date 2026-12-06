@@ -18,8 +18,10 @@ from .codex_runtime import SCHEMAS, CodexRuntime, RuntimeFailure, normalize_even
 from .core import REVIEWED_CREATE_WITH_TARGET, WARSAW, digest, normalize_proposal, utcnow
 from .incidents import active as incidents_active, checkpoint as incident_checkpoint, emit, observe
 from .planner_incidents import CAS_SECTIONS, INPUT_SECTIONS, SCHEMA_PATH_FIELDS, SCHEMA_VALIDATORS, json_type
+from .source_store import (authority_links, available_source_text, collection_authority, missing_write_fields,
+                           observation_unavailable, supports_partial_day)
 
-AGENDA_VERSION = 'simple-agenda-v9-school-reconfirmation'
+AGENDA_VERSION = 'simple-agenda-v10-partial-collection'
 AGENDA_MODEL = 'gpt-6.1-sol'
 AGENDA_EFFORT = 'high'
 # Operational limit for the complete UTF-8 request, not a provider token estimate.
@@ -38,7 +40,8 @@ ACTION_FIELDS = ('kind', 'title', 'description', 'start', 'end', 'all_day', 'tem
                  'blocked_by_group_decision', 'blocked_by_offer_group', 'alternative_group_id', 'preference_decision')
 SOURCE_METADATA = ('identity_basis', 'identity_ambiguous', 'event_start', 'event_end', 'event_precision', 'event_dates', 'event_periods', 'window_start', 'window_end',
                    'publication_precision', 'scope', 'served_class_calendar', 'retained',
-                   'image_count', 'document_link_count', 'link_count', 'attachment_count')
+                   'image_count', 'document_link_count', 'link_count', 'attachment_count', 'partial_fields',
+                   'visible_text', 'visible_text_changed', 'partial_text_changed')
 
 
 class AgendaContextOverflow(RuntimeFailure):
@@ -202,6 +205,7 @@ def assemble_agenda_snapshot(database, calendar_events, *, current=None, owner_e
                      learner_present=bool(context.get('id')), pin_matches=context.get('id') == context['pinned_id'])
                 raise RuntimeFailure('agenda_learner_unverified')
             sources = []
+            authority = collection_authority(db)
             for position, row in enumerate(rows('sources'), 1):
                 if row['learner_id'] != context['id']:
                     emit('planner', 'snapshot', 'learner_mismatch', 'blocked', source_position=position)
@@ -212,6 +216,8 @@ def assemble_agenda_snapshot(database, calendar_events, *, current=None, owner_e
                 source = {key: row[key] for key in ('id', 'kind', 'content_hash', 'status', 'deleted', 'published_at', 'updated_at')}
                 source.update({key: payload.get(key, '') for key in ('title', 'sender', 'text')})
                 source['metadata'] = {key: value for key, value in (payload.get('metadata') or {}).items() if key in SOURCE_METADATA}
+                if observation_unavailable(row, authority):
+                    source['observation_unavailable'] = True
                 if row['kind'] == 'message':
                     message = db.execute('SELECT payload FROM messages WHERE id=?', (row['upstream_id'],)).fetchone()
                     count = json.loads(message[0]).get('attachment_count', 0) if message else 0
@@ -381,6 +387,8 @@ def validate_agenda_plan(plan, snapshot):
     supplied_bodies = {source['id'] for source in snapshot['sources']
                        if source.get('body_available', not source.get('deleted') and source.get('status') != 'retained')
                        and source.get('source_role', 'changed') == 'changed'}
+    collection_gaps = set(snapshot.get('unavailable_source_ids', [])) | {
+        source['id'] for source in snapshot['sources'] if missing_write_fields(source)}
     actions = {action['id']: action for action in snapshot['agenda']}
     groups = {group['id'] for group in snapshot['offer_groups']}
     targets = {}
@@ -421,7 +429,8 @@ def validate_agenda_plan(plan, snapshot):
                 invalid('agenda_source_reference_invalid', 'source_version_mismatch', ref_position=ref_position)
             seen_sources.add(ref_id)
         if operation == 'create':
-            if 'source_catalog' in snapshot and not any(ref['source_id'] in supplied_bodies for ref in refs):
+            if ('source_catalog' in snapshot and not seen_sources & supplied_bodies
+                    and not seen_sources & collection_gaps):
                 invalid('agenda_source_body_required', 'available_changed_body_required', ref_count=len(refs))
             identity = digest([item['action'], sorted(refs, key=lambda ref: ref['source_id'])])
             if identity in creates:
@@ -693,6 +702,29 @@ def _prepare_item(store, snapshot, item, plan_id, index, current):
                             proposal_id=existing['proposal_id'],
                             reason='Identical prior creation retained; reconcile its existing journal. ' + reason)
                 return item, None
+        # A recovered source can provide a new version while confirming the
+        # same exact action. Protect recorded decisions and already owned or
+        # pending creates even if the model failed to name the existing ID.
+        matches = []
+        defaults = {'description': '', 'optional': False}
+        for existing in entries.values():
+            prior = existing['action']
+            status = existing['status']
+            if (status not in ('pending', 'review', 'ignored', 'applied') or prior.get('kind') not in ('create', 'update')
+                    or (status == 'ignored' and not _rejected(existing))):
+                continue
+            prior_refs = {ref['source_id'] for ref in authority_links(existing['links'])}
+            if ref_ids & prior_refs and all(proposal.get(field, defaults.get(field)) == prior.get(field, defaults.get(field))
+                                            for field in fields):
+                matches.append(existing)
+        if matches:
+            existing = matches[0] if len(matches) == 1 else None
+            operation = 'link' if existing and not _rejected(existing) else 'ignore'
+            item.update(operation=operation, action=None, review_change=None, preference_basis=None,
+                        day_evidence=None, action_id=existing['id'] if existing else None,
+                        proposal_id=existing['proposal_id'] if existing else None,
+                        reason='An identical action from this source already exists; its saved decision is retained.')
+            return item, None
     aid = item['action_id'] or digest(['agenda-action', plan_id, index])[:32]
     pid = digest(['agenda-proposal', plan_id, index])[:32]
     message = _message(store, sources[0])
@@ -742,6 +774,19 @@ def reject_stale_agenda(*failed_checks, before=None, after=None, source_position
     raise RuntimeFailure('agenda_plan_stale')
 
 
+def _partial_factual_review(item, sources):
+    """Keep a concrete uncertain activity visible without inventing time or a choice."""
+    if (item['operation'] != 'review' or item['review_change'] != 'create' or item['action_id'] is not None
+            or item['new_offer_key'] or item['offer_group_id']):
+        return False
+    action = item['action']
+    if action is None:
+        return True
+    return (action['all_day'] and action['end'] is None and action['due_at'] is None
+            and any('event_start' not in missing_write_fields(source)
+                    and source['metadata'].get('event_start') == action['start'] for source in sources))
+
+
 def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False, metadata=None, checkpoint=None):
     """Persist plan + local materialization atomically, before existing queue code."""
     validate_agenda_plan(plan, snapshot)
@@ -756,7 +801,7 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
             from .agenda_incremental import assemble_incremental_snapshot
             live, live_checkpoint = assemble_incremental_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
             bound_fields = ('local_state_hash', 'processed_versions', 'bootstrap_versions', 'authority_versions',
-                            'message_versions', 'catalog_count', 'source_count')
+                            'message_versions', 'catalog_count', 'source_count', 'restorations')
             if checkpoint is None:
                 reject_stale_agenda('checkpoint_present')
             failed = [key for key in bound_fields if checkpoint.get(key) != live_checkpoint.get(key)]
@@ -775,7 +820,46 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
             store.db.execute('INSERT INTO agenda_plans VALUES (?,?,?,?,?,?,NULL)',
                              (pid, snapshot['snapshot_hash'], json.dumps(payload, ensure_ascii=False), json.dumps(metadata or {}), 'preview', stamp))
             return {'status': 'preview', 'plan_id': pid, 'items': payload['items'], 'reused': False}
-        prepared = [_prepare_item(store, snapshot, item, pid, index, current) for index, item in enumerate(plan['items'])]
+        from .agenda_incremental import source_version
+        source_ids = {ref['source_id'] for item in plan['items'] for ref in item['sources']}
+        source_rows = {sid: store.get_source(sid) for sid in source_ids}
+        authority = collection_authority(store.db)
+        unavailable = {sid for sid, source in source_rows.items() if observation_unavailable(source, authority)}
+        incomplete = {sid for sid, source in source_rows.items() if missing_write_fields(source)}
+        changed_bodies = {source['id'] for source in snapshot['sources']
+                          if source.get('source_role', 'changed') == 'changed' and available_source_text(source)
+                          and not source.get('deleted') and source['status'] != 'retained'}
+        new_duty_bodies = {sid for sid in changed_bodies
+                           if (source_rows.get(sid, {}).get('metadata') or {}).get('partial_text_changed') is not False}
+
+        def deferred(item):
+            if item['operation'] == 'ignore' and item['preference_basis'] is None:
+                return False
+            refs = {ref['source_id'] for ref in item['sources']}
+            if refs & unavailable:
+                return True
+            partial_refs = refs & incomplete
+            if item['operation'] == 'create' and 'source_catalog' in snapshot and not (
+                    refs & new_duty_bodies or any(sid in changed_bodies and supports_partial_day(
+                        source_rows[sid], item, snapshot['learner']) for sid in partial_refs)):
+                return True
+            if not partial_refs:
+                return False
+            if _partial_factual_review(item, [source_rows[sid] for sid in partial_refs]):
+                return False
+            return not all(sid in changed_bodies and supports_partial_day(source_rows[sid], item, snapshot['learner'])
+                           for sid in partial_refs)
+
+        blocked_offers = {item['new_offer_key'] for item in plan['items'] if item['new_offer_key'] and deferred(item)}
+        deferred_ids, prepared = set(), []
+        for index, item in enumerate(plan['items']):
+            if deferred(item) or item['new_offer_key'] in blocked_offers:
+                deferred_ids.update(ref['source_id'] for ref in item['sources'])
+                prepared.append((dict(item, operation='ignore', action=None, review_change=None, preference_basis=None,
+                                      day_evidence=None, proposal_id=None,
+                                      reason='Current supporting facts are incomplete; action deferred.'), None))
+            else:
+                prepared.append(_prepare_item(store, snapshot, item, pid, index, current))
         # An exact unknown-intent retention can resolve a model create to an
         # existing ID. Recheck targets after that application-side resolution.
         targets = {}
@@ -793,7 +877,8 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
                          (pid, snapshot['snapshot_hash'], json.dumps(payload, ensure_ascii=False), json.dumps(metadata or {}), 'applied', stamp))
         groups = {}
         body_versions = {(source['id'], source['content_hash']) for source in snapshot['sources']
-                         if source.get('text') and not source.get('deleted') and source.get('status') != 'retained'}
+                         if source.get('text') and not source.get('deleted') and source.get('status') != 'retained'
+                         and not source.get('observation_unavailable') and not missing_write_fields(source)}
         for item, proposal in prepared:
             aid = item['action_id']
             if item['operation'] == 'ignore':
@@ -809,6 +894,7 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
                     # Fresh validated corroboration admits the same unwritten
                     # intent; retain consent, content, IDs and historical links.
                     admission = {'agenda_plan_id': pid, 'agenda_sources': item['sources'],
+                                 'agenda_source_versions': [source_version(source_rows[ref['source_id']]) for ref in item['sources']],
                                  'agenda_learner': {'id': snapshot['learner']['id'], 'class_id': snapshot['learner'].get('class_id')}}
                     updated = {**json.loads(row['payload']), **admission}
                     store.db.execute('UPDATE proposals SET payload=?,updated_at=? WHERE id=?', (json.dumps(updated, ensure_ascii=False), stamp, row['id']))
@@ -816,6 +902,7 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
                     store.db.execute('UPDATE canonical_actions SET payload=?,updated_at=? WHERE id=?',
                                      (json.dumps({**json.loads(canonical['payload']), **admission}, ensure_ascii=False), stamp, aid))
             if proposal is not None:
+                proposal['agenda_source_versions'] = [source_version(source_rows[ref['source_id']]) for ref in item['sources']]
                 if item['offer_group_id'] and not proposal.get('alternative_group_id'):
                     # Do not mutate membership of an existing complete group.
                     proposal['blocked_by_offer_group'] = item['offer_group_id']
@@ -846,10 +933,12 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
                              (gid, first['message_id'], first['agenda_message_hash'], key, members[0][0]['reason'], stamp, stamp))
             for position, (item, proposal) in enumerate(members):
                 store.db.execute('INSERT INTO proposal_group_members VALUES (?,?,?)', (gid, proposal['id'], position))
-        from .agenda_incremental import (assemble_incremental_snapshot, commit_processed_sources,
-                                         content_baseline_hash)
+        from .agenda_incremental import (agenda_context_hash, assemble_incremental_snapshot,
+                                         commit_processed_sources, content_baseline_hash)
         if incremental:
-            commit_processed_sources(store, snapshot, checkpoint, pid, stamp)
+            commit_processed_sources(store, snapshot, checkpoint, pid, stamp, deferred_ids=deferred_ids)
+            store.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_deferred_source_versions',?)",
+                (json.dumps([version for version in checkpoint['processed_versions'] if version['source_id'] in deferred_ids], sort_keys=True),))
             _, baseline_contract = assemble_incremental_snapshot(store, calendar, current=current,
                 owner_email=store.config.calendar_owner, enforce_budget=False)
             store.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_authority_baseline',?)",
@@ -858,12 +947,15 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
             # Compatibility for explicit full-snapshot local callers. Scope
             # status updates to the supplied source versions here as well.
             for source in snapshot['sources']:
+                if source['id'] in deferred_ids or source.get('observation_unavailable'):
+                    continue
                 store.db.execute("UPDATE sources SET status=CASE WHEN status='retained' THEN status WHEN deleted=1 THEN 'deleted' ELSE 'analyzed' END,analyzed_at=?,last_error=NULL WHERE id=? AND content_hash=?", (stamp, source['id'], source['content_hash']))
                 row = store.get_source(source['id'])
                 if row['kind'] == 'message':
                     store.db.execute("UPDATE messages SET analyzed_hash=payload_hash,status='analyzed',last_error=NULL,pending_since=NULL,analyzed_at=? WHERE id=? AND payload_hash=? AND status<>'retained'", (stamp, row['upstream_id'], source['content_hash']))
         baseline = assemble_agenda_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
-        store.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_baseline_hash',?)", (content_baseline_hash(baseline),))
+        store.db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',
+            (('agenda_baseline_hash', content_baseline_hash(baseline)), ('agenda_context_baseline', agenda_context_hash(baseline))))
         return {'status': 'applied', 'plan_id': pid, 'items': payload['items'], 'reused': False}
 
 
@@ -871,22 +963,14 @@ class AgendaPlanner:
     def __init__(self, store, runtime):
         self.store, self.runtime = store, runtime
         self.calendar = {}
+        self.phase = None
 
     def run(self, current=None, *, preview=False):
         current = current or datetime.now(WARSAW)
         mode = 'preview' if preview else 'apply'
-        phase = 'collection_gate'
+        phase = 'configuration_gate'
         incident_checkpoint('planner', phase)
         try:
-            health = {row['kind']: row['last_result'] for row in self.store.db.execute('SELECT * FROM source_health')}
-            from .source_store import KINDS
-            collection_ok = self.store._setting('source_last_collection_result') == 'ok'
-            incomplete_kinds = sorted(kind for kind in KINDS if health.get(kind) != 'ok')
-            if not collection_ok or incomplete_kinds:
-                emit('planner', phase, 'source_health', 'blocked', collection_ok=collection_ok,
-                     incomplete_kinds=incomplete_kinds)
-                raise RuntimeFailure('agenda_collection_incomplete')
-            phase = 'configuration_gate'
             model_matches = self.store.config.analysis_model == AGENDA_MODEL
             effort_matches = self.store.config.analysis_effort == AGENDA_EFFORT
             if not (model_matches and effort_matches):
@@ -898,7 +982,8 @@ class AgendaPlanner:
             incident_checkpoint('planner', phase)
             from .agenda_incremental import assemble_incremental_snapshot
             snapshot, checkpoint = assemble_incremental_snapshot(self.store, self.calendar, current=current, owner_email=self.store.config.calendar_owner, enforce_budget=False)
-            if not preview and not snapshot['sources'] and checkpoint['full_snapshot_hash'] == self.store._setting('agenda_baseline_hash'):
+            if (not preview and checkpoint['full_snapshot_hash'] == self.store._setting('agenda_baseline_hash')
+                    and checkpoint['processed_versions'] == checkpoint['deferred_versions']):
                 observe('planner', 'model', 'input_unchanged', 'skipped',
                         catalog_count=checkpoint['catalog_count'], agenda_count=len(snapshot['agenda']))
                 return {'status': 'unchanged', 'items': [], 'reused': True, 'model_calls': 0}
@@ -914,8 +999,9 @@ class AgendaPlanner:
                 plan, metadata = json.loads(cached['payload']), json.loads(cached['metadata'])
                 observe('planner', phase, 'preview_reused', 'skipped', item_count=_plan_item_count(plan))
                 fresh, calls = self.calendar, 0
-            elif not snapshot['sources'] and not snapshot['agenda']:
-                plan = {'snapshot_hash': snapshot['snapshot_hash'], 'decision_reason': 'Empty verified school agenda.', 'items': []}
+            elif not snapshot['sources'] and (not snapshot['agenda'] or (not preview and checkpoint['restorations']
+                    and checkpoint['agenda_context_hash'] == self.store._setting('agenda_context_baseline'))):
+                plan = {'snapshot_hash': snapshot['snapshot_hash'], 'decision_reason': 'No new source body needs planning.', 'items': []}
                 metadata, fresh, calls = {}, self.calendar, 0
                 observe('planner', phase, 'empty_agenda', 'skipped')
             else:
@@ -940,6 +1026,7 @@ class AgendaPlanner:
             return {**result, 'reused': result['reused'] or bool(cached), 'model_calls': calls,
                     'source_count': checkpoint['source_count'], 'input_bytes': metadata['input_bytes']}
         except Exception as error:
+            self.phase = phase
             from .health_state import error_code
             code = error_code(error, 'analysis')
             emit('planner', 'run', 'phase_failed', 'failed', phase=phase, error_code=code, mode=mode)
@@ -971,7 +1058,12 @@ def agenda_summary(result):
 def checkpoint_before_result(store, calendar, current):
     if calendar is None:
         return False
-    snapshot = assemble_agenda_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
+    try:
+        snapshot = assemble_agenda_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
+    except RuntimeFailure as error:
+        if error.code not in ('agenda_learner_unverified', 'agenda_learner_mismatch'):
+            raise
+        return False  # Calendar reconciliation does not need a source baseline.
     from .agenda_incremental import content_baseline_hash
     return content_baseline_hash(snapshot) == store._setting('agenda_baseline_hash')
 
@@ -987,7 +1079,8 @@ def checkpoint_after_result(store, calendar, current, advance, result):
         calendar[result['event_id']] = result['snapshot']
     if advance:
         snapshot = assemble_agenda_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
-        from .agenda_incremental import assemble_incremental_snapshot, content_baseline_hash
+        from .agenda_incremental import agenda_context_hash, assemble_incremental_snapshot, content_baseline_hash
         _, checkpoint = assemble_incremental_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
         store.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_authority_baseline',?)", (json.dumps(checkpoint['authority_versions'], sort_keys=True),))
-        store.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_baseline_hash',?)", (content_baseline_hash(snapshot),))
+        store.db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',
+            (('agenda_baseline_hash', content_baseline_hash(snapshot)), ('agenda_context_baseline', agenda_context_hash(snapshot))))

@@ -3,7 +3,6 @@ from test_support import TEST_CONFIG
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 import importlib.util
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -294,7 +293,7 @@ class CollectorTests(unittest.TestCase):
         self.assertIn('agenda_context_overflow', service.diagnostics['sync_completed_cause'])
         self.assertEqual(COLLECTOR.HealthMetrics().calculate(value, self.now), baseline)
         rules = (ROOT/'deploy/netdata/librus_local-health.conf').read_text()
-        block = next(block for block in rules.split('template: ') if block.startswith('librus_sync_failures'))
+        block = next(block for block in rules.split('template: ') if block.startswith('librus_delivery_blocked'))
         info = next(line.strip()[6:] for line in block.splitlines() if line.strip().startswith('info: '))
         self.assertIn('Librus synchronization diagnostics chart', info)
         self.assertNotIn('${label:', info)
@@ -435,7 +434,7 @@ class CollectorTests(unittest.TestCase):
         rules = (ROOT/'deploy/netdata/librus_local-health.conf').read_text()
         self.assertNotIn('on: librus_local.diagnostics', rules)
         self.assertNotIn('${label:', rules)
-        self.assertEqual(rules.count('Librus synchronization diagnostics chart'), 6)
+        self.assertEqual(rules.count('Librus synchronization diagnostics chart'), 4)
         self.assertEqual(COLLECTOR.CHARTS['diagnostics']['lines'][0],
                          ['failures', 'consecutive failures', 'absolute', 1, COLLECTOR.WIRE_SCALE])
 
@@ -688,17 +687,41 @@ class CollectorTests(unittest.TestCase):
             self.assertIs(type(value), int)
             self.assertEqual(dimensions[name][2:], ['absolute', 1, 1000])
 
+    def test_only_persistent_impact_triggers_the_new_alarm_on_current_data(self):
+        value = snapshot()
+        value['state'].update(consecutive_failures=5, last_successful_sync=stamp(310),
+                              oldest_pending_at=stamp(200), operations_pending=2)
+        legacy = self.metrics.calculate(value, self.now)
+        self.assertEqual(legacy['impact_blocked'], 1)
+        for alerting in (0, 1):
+            value['state']['collection'] = dict(open=3, blocking=1, alerting=alerting,
+                                                oldest_open_at=stamp(120), private_body='private')
+            exported = monitoring.sanitize_state(value['state'], NOW)
+            self.assertNotIn('private_body', exported['collection'])
+            data = self.metrics.calculate(dict(value, state=exported), self.now)
+            self.assertEqual(data['impact_blocked'], alerting)
+            self.assertEqual(data['open_gaps'], 3)
+            self.assertEqual(data['oldest_gap_minutes'], 120)
+
+    def test_missing_scheduled_worker_with_enabled_timer_is_visible(self):
+        value = snapshot()
+        value['state'].update(collection=dict(open=0, blocking=0, alerting=0, oldest_open_at=None),
+                              last_attempt_at=stamp(200))
+        self.assertEqual(self.metrics.calculate(value, self.now)['impact_blocked'], 1)
+
+    def test_invalid_impact_counts_cannot_clear_an_alarm(self):
+        for invalid in [dict(open=1, blocking=0, alerting=1), dict(open=True, blocking=0, alerting=0)]:
+            sample = state()
+            sample['collection'] = dict(invalid, oldest_open_at=stamp())
+            with self.assertRaises(ValueError):
+                monitoring.sanitize_state(sample, NOW)
+            with self.assertRaises(ValueError):
+                COLLECTOR.validate_snapshot(dict(snapshot(), state=sample), self.now)
+
     def test_native_wire_rejects_nonfinite_or_unbounded_metrics(self):
         for value in (float('nan'), float('inf'), -1, True, 10**12 + 1):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 COLLECTOR.encode_metrics({'bad': value})
-
-    def test_diagnostics_preserve_every_original_health_setting_except_info(self):
-        rules = (ROOT/'deploy/netdata/librus_local-health.conf').read_text()
-        settings = '\n'.join(line for line in rules.splitlines() if not line.lstrip().startswith('info:'))
-        # Exact original owned rule settings before diagnostic info was added.
-        self.assertEqual(hashlib.sha256(settings.encode()).hexdigest(),
-                         '479b12107d91ef5e4502187890b919683b95cd2728308d5ca9b257449642cab1')
 
     def test_thresholds_and_collector_missing_rule_are_explicit(self):
         content=(ROOT/'deploy/netdata/librus_local-health.conf').read_text()
@@ -706,10 +729,7 @@ class CollectorTests(unittest.TestCase):
         blocks={}
         for block in content.split('template: ')[1:]:
             lines=block.splitlines(); blocks[lines[0]]=dict(line.strip().split(': ',1) for line in lines[1:] if ': ' in line)
-        expected={'librus_full_sync_stale':('$this > 90','$this > 150'),
-            'librus_sync_failures':('$this >= 1','$this >= 2'),
-            'librus_sync_runtime':('$this > 30','$this >= 45'),
-            'librus_automatic_queue_stale':('$this > 90','$this > 150'),
+        expected={'librus_sync_runtime':('$this > 30','$this >= 45'),
             'librus_sync_timer_down':('$this >= 2','$this >= 5'),
             'librus_backup_timer_down':('$this >= 2','$this >= 5'),
             'librus_web_down':('$this >= 2','$this >= 5'),
@@ -721,9 +741,14 @@ class CollectorTests(unittest.TestCase):
         self.assertIn('$last_collected_t',blocks['librus_collector_missing']['calc'])
         self.assertEqual(blocks['librus_unknown_calendar_write']['crit'],'$this > 0')
         self.assertEqual(blocks['librus_writes_left_paused']['warn'],'$this > 90')
-        for block in blocks.values():
+        self.assertTrue({'librus_sync_failures','librus_automatic_queue_stale','librus_full_sync_stale'}.isdisjoint(blocks))
+        impact = blocks['librus_delivery_blocked']
+        self.assertEqual((impact['calc'], impact['warn'], impact['options']),
+                         ('$impact_blocked', '$this > 0', 'no-clear-notification'))
+        for name, block in blocks.items():
             self.assertEqual(block['every'],'60s'); self.assertEqual(block['repeat'],'off')
-            self.assertNotIn('no-clear-notification',block.get('options',''))
+            if name != 'librus_delivery_blocked':
+                self.assertNotIn('no-clear-notification',block.get('options',''))
 
 
 if __name__ == '__main__':

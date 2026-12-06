@@ -466,6 +466,8 @@ def _read_timeout_counts(db, now, *, has_evidence):
 
 def read_connection_state(db, now=None):
     """Read aggregate columns only, on the caller's existing consistent snapshot."""
+    from .collection_gaps import read_collection_health
+
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {'settings', 'messages', 'proposals', 'operations'}.issubset(tables):
         raise ValueError('Unusable application health database.')
@@ -560,7 +562,8 @@ def read_connection_state(db, now=None):
                 item = max(latest, key=lambda value: value['attempt_number'])
                 probe.update(calendar_probe_result=item['result'], calendar_probe_attempts=len(latest),
                     calendar_probe_recovered=None if item['result'] == 'running' else item['result'] == 'ok' and item['attempt_number'] == 2)
-    return dict(schema_version=1, sources=read_source_health(db, tables), agenda=read_agenda_health(db, tables), **probe, **completed, **timeout_counts,
+    return dict(schema_version=1, sources=read_source_health(db, tables), agenda=read_agenda_health(db, tables),
+        collection=read_collection_health(db, tables), **probe, **completed, **timeout_counts,
         initialized_at=timestamp(settings.get('health_initialized_at')),
         last_attempt_at=timestamp(last['started_at'] if last else settings.get('last_sync')),
         last_successful_sync=timestamp(settings.get('last_successful_sync')),

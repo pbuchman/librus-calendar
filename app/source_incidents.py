@@ -20,11 +20,11 @@ _DECISIONS = {
     'message_discovery': {'abort_page', 'skip_row'},
     'learner_profile': {'abort_collection'},
     'learner_recheck': {'discard_batch'},
-    'announcement': {'skip_kind'},
+    'announcement': {'skip_kind', 'skip_row', 'continue_fetch'},
     'calendar_initial': {'skip_kind'},
-    'calendar_select': {'skip_kind'},
-    'calendar_scan': {'skip_kind'},
-    'calendar_detail': {'skip_kind'},
+    'calendar_select': {'skip_kind', 'skip_row', 'continue_fetch'},
+    'calendar_scan': {'skip_kind', 'skip_row', 'continue_fetch'},
+    'calendar_detail': {'skip_kind', 'continue_fetch'},
     'calendar_restore': {'restore_failed'},
     'source_ingest': {'reject_batch'},
 }
@@ -47,7 +47,7 @@ _FRAGMENTS = {
     'json_object', 'invalid_json', 'array', 'object', 'string', 'number', 'boolean', 'null',
     'array_of_objects', 'not_array', 'item_not_object', 'above_limit',
     'requested_identity', 'other_identity', 'missing_identity', 'stable_identity', 'duplicate_identity',
-    'strict_base64', 'invalid_base64', 'wrong_type',
+    'strict_base64', 'invalid_base64', 'invalid_utf8', 'wrong_type',
     'learner_profile', 'single_profile_value', 'valid_provider_identity',
     'bound_learner', 'bound_class', 'other_learner', 'other_class', 'context_changed',
     'complete_html_document', 'calendar_form', 'one_calendar_table', 'one_detail_table',
@@ -236,7 +236,7 @@ def note_http_response(response, method):
 @contextmanager
 def source_step(operation, decision, **context):
     """Report the innermost source failure without changing normal error handling."""
-    from .incidents import active, checkpoint, emit
+    from .incidents import active, checkpoint
 
     if not active():
         yield
@@ -247,24 +247,36 @@ def source_step(operation, decision, **context):
         return
     reported = current[1] if current is not None else []
     transport = {}
-    token = _current_source.set((operation, reported, transport))
+    token = _current_source.set((operation, reported, transport, decision, context))
     try:
         checkpoint('source', operation)
         yield
     except Exception as error:
-        if not any(previous is error for previous in reported):
-            try:
-                reason, evidence = _failure(error)
-                response = getattr(error, 'response', None)
-                if response is not None:
-                    note_http_response(response, 'OTHER')
-                emit('source', operation, reason, decision, **(context | transport | evidence))
-            except Exception:
-                pass
-            reported.append(error)
+        observe_source_failure(error)
         raise
     finally:
         _current_source.reset(token)
+
+
+def observe_source_failure(error, *, decision=None):
+    """Record an isolated fault with the current request context."""
+    from .incidents import emit
+
+    current = _current_source.get()
+    if current is None:
+        return
+    operation, reported, transport, default, context = current
+    if any(previous is error for previous in reported):
+        return
+    try:
+        reason, evidence = _failure(error)
+        response = getattr(error, 'response', None)
+        if response is not None:
+            note_http_response(response, 'OTHER')
+        emit('source', operation, reason, decision or default, **(context | transport | evidence))
+    except Exception:
+        pass
+    reported.append(error)
 
 
 def _example_document(content):

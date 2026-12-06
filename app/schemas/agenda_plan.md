@@ -18,6 +18,22 @@ context-only history cannot revive an old ignored obligation. Do not reanalyze
 previously processed ignored history. Reference every selected sources ID in at
 least one plan item. A grouped ignore may acknowledge multiple irrelevant or
 unavailable sources without an action_id; catalog-only IDs need no acknowledgment.
+Collection may be incomplete while individual sources retain verified evidence.
+`unavailable_source_ids` lists cached identities without a current observation. Do not
+use them as new support. Metadata.partial_fields lists facts missing or unverified
+in the current version. Never replace a confirmed time with an inferred time or
+an all-day event when hours become unavailable. Review a concrete activity with
+unresolved participation or time; use a date-only review only if its day is
+confirmed. Ignore gaps without a concrete school activity or deliverable.
+
+For a new ordinary school deadline where a changed partial Calendar row gives
+its confirmed day and served class, a literal quote from the available body
+can support an all-day create with no due_at. If the detail body is missing,
+the quote must come from metadata.visible_text. The quote must independently
+state the class's concrete deliverable for the observed day. Use
+day_evidence={source_id,quote} for this case. Set day_evidence=null otherwise.
+This does not authorize an event with missing hours, a new offer, a
+participation decision, a time change or a cancellation.
 Read ordinary messages, announcements and school-calendar text together. Decide
 new obligations AND matches to existing actions in this single task. Do not
 produce one duplicate action for each source. One obligation has all supporting

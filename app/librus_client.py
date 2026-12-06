@@ -150,7 +150,7 @@ class LibrusClient:
         try:
             parsed = urlparse(url)
             trusted = (parsed.scheme == 'https' and parsed.hostname in ALLOWED_HOSTS
-                       and parsed.port in (None, 443) and not parsed.username)
+                       and parsed.port in (None, 443) and parsed.username is None and parsed.password is None)
         except ValueError as error:
             raise classified(error, 'unexpected_destination', expected='trusted_endpoint', actual='unexpected_destination')
         if not trusted:
@@ -179,6 +179,14 @@ class LibrusClient:
                 url = urlunparse(target._replace(scheme='https', netloc='wiadomosci.librus.pl'))
         raise classified(PocError('Authentication redirect limit exceeded.'), 'redirect_limit', actual='above_limit', limit=11)
 
+    def read_source(self, path):
+        """Use a single authenticated read of a known source route."""
+        if path not in {'/rodzic/index', '/informacja', '/ogloszenia', '/terminarz'} and not re.fullmatch(
+                r'/terminarz/(?:szczegoly|szczegoly_wolne)/[0-9]+', path):
+            raise classified(PocError('Refused an unexpected source route.'), 'unexpected_destination',
+                             expected='trusted_endpoint', actual='unexpected_destination')
+        return self.request('GET', urljoin(LOGIN_URL, path))
+
     @staticmethod
     def json(response):
         try:
@@ -196,6 +204,9 @@ class LibrusClient:
         if response.is_redirect:
             raise classified(PocError('Librus API session expired.'), 'source_session_invalid',
                              expected='nonredirect_response', actual='redirect_response')
+        if response.status_code != 200:
+            raise classified(PocError('Librus API session could not be verified.'), 'source_session_invalid',
+                             expected='trusted_response', actual='unexpected_status')
 
     def messages(self, limit=10, page=1):
         with source_step('message_list', 'abort_page'):
@@ -234,16 +245,34 @@ class LibrusClient:
                                  'message_identity_mismatch', expected='requested_identity',
                                  actual='missing_identity' if data.get('messageId') is None else 'other_identity')
             try:
-                html = base64.b64decode(data['Message'], validate=True).decode('utf-8', errors='replace')
+                html = base64.b64decode(data['Message'], validate=True).decode('utf-8')
             except (KeyError, ValueError, TypeError) as error:
-                actual = 'missing' if isinstance(error, KeyError) else 'wrong_type' if isinstance(error, TypeError) else 'invalid_base64'
+                reason = {KeyError: 'missing', TypeError: 'wrong_type', UnicodeDecodeError: 'invalid_utf8'}
+                actual = reason.get(type(error), 'invalid_base64')
                 raise classified(MessageParsingError('Message body is not the expected base64 content.'),
                                  'message_body_encoding', expected='strict_base64', actual=actual) from None
-            return {'message_id': message_id, 'subject': clean_text(data.get('topic', '')),
-                    'sender': clean_text(data.get('senderName') or ' '.join(str(data.get(k) or '') for k in ('senderFirstName', 'senderLastName'))).strip(),
-                    'sent_at': clean_text(data.get('sendDate', '')), 'text': html_to_text(html),
-                    'read_date_returned': clean_text(data.get('readDate') or ''),
-                    'attachment_count': len(data.get('attachments') or [])}
+            def observed_text(field):
+                value = data.get(field)
+                return clean_text(value).strip() if isinstance(value, str) else ''
+
+            subject = observed_text('topic')
+            sender = observed_text('senderName') or ' '.join(filter(None, (observed_text('senderFirstName'),
+                                                                          observed_text('senderLastName'))))
+            sent_at = observed_text('sendDate')
+            try:
+                datetime.fromisoformat(sent_at.replace('Z', '+00:00'))
+            except ValueError:
+                sent_at = None
+            attachments = data.get('attachments')
+            attachment_count = 0 if attachments is None else len(attachments) if isinstance(attachments, list) else None
+            partial = sorted(field for field, value in {'title': subject, 'sender': sender, 'published_at': sent_at,
+                                                         'attachment_count': attachment_count}.items() if value is None or value == '')
+            result = {'message_id': message_id, 'subject': subject, 'sender': sender, 'sent_at': sent_at,
+                      'text': html_to_text(html), 'read_date_returned': observed_text('readDate'),
+                      'attachment_count': attachment_count}
+            if partial:
+                result['partial_fields'] = partial
+            return result
 
     def collect_sources(self, *, current=None, past_days=30, future_days=60):
         """Read the selected learner's text sources using this authenticated session."""

@@ -97,7 +97,7 @@ class DemoTests(unittest.TestCase):
                     self.assertNotIn('/actions/demo-virtual-optional',preview)
                     self.assertNotIn('<form',preview)
                     self.assertEqual(client.get('/api/agenda').json()['preview']['status'],'preview')
-                    self.assertIn('Ostatnie pełne zebranie źródeł',preview)
+                    self.assertIn('Ostatnie pobranie źródeł',preview)
                     self.assertNotIn('Proponowana zmiana wobec obecnego działania',preview)
                     item=next(i for i in store.list_sources() if i['outcome']=='linked')
                     self.assertEqual(client.get('/sources/'+item['id']).status_code,200)

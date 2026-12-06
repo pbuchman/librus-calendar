@@ -124,7 +124,7 @@ class HolidayCollectionTests(TestCase):
                 store.ingest_sources(batch)
                 codes = dict(store.db.execute('SELECT kind,last_error FROM source_health'))
                 self.assertEqual(codes['school_event'],'calendar_identity_ambiguous')
-                self.assertEqual(codes['substitution'],'calendar_identity_ambiguous')
+                self.assertIsNone(codes['substitution'])
                 self.assertIsNone(codes['announcement'])
                 # Failed learner collection takes the controller fallback path.
                 client.profiles=[page('<p>Unavailable profile</p>')]

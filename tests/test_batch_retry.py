@@ -226,14 +226,16 @@ class BatchRetryTests(TestCase):
                     runtime = self.runtime(['empty','success','empty','success'])
                     runtime.probe = lambda: {'calendar_id': TEST_CONFIG.calendar_id, 'access_role':'owner'}
                     controller = SyncController(store,FakeClient(count=0),runtime)
-                    def run(dry_run,current):
+                    def run(dry_run,current,result):
                         controller._stage('reconcile')
                         runtime.read_events(events())
                         self.assertEqual(store.status()['last_successful_sync'],baseline)
                         self.assertEqual(store.status()['consecutive_failures'],1)
                         if outcome == 'failed':
                             raise RuntimeFailure('codex_failed')
-                        return {'status':outcome, **({'error_code':'discovery_timeout'} if outcome == 'partial' else {})}
+                        result.update(status=outcome)
+                        if outcome == 'partial':
+                            result['error_code'] = 'discovery_timeout'
                     controller._run = run
                     result = controller.run(current=NOW)
                     self.assertEqual(result['status'],outcome)
@@ -242,11 +244,15 @@ class BatchRetryTests(TestCase):
                         self.assertNotEqual(result['state']['last_successful_sync'],baseline)
                     else:
                         self.assertEqual(result['state']['last_successful_sync'],baseline)
-                    diagnostics=result['state']['sync_diagnostics']['invocations']
+                    diagnostics = [item for item in result['state']['sync_diagnostics']['invocations']
+                                   if 'attempt_number' in item]
                     self.assertEqual([item['attempt_number'] for item in diagnostics],[1,2])
                     self.assertTrue(diagnostics[-1]['recovered'])
                     # Reuse the same runtime for another sync, proving reset at start.
-                    controller._run = lambda dry,current: (runtime.read_events(events()) and {'status':'ok'})
+                    def run_again(dry_run, current, result):
+                        runtime.read_events(events())
+                        result.update(status='ok')
+                    controller._run = run_again
                     result = controller.run(current=NOW)
                     self.assertEqual(result['status'],'ok')
                     self.assertEqual(len(self.calls),4)

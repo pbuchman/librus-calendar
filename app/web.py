@@ -331,6 +331,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         visible = items[:50]
         return page(request, section='sources', extra={
             'source_items': visible, 'source_kind': kind, 'source_offset': offset,
+            'gap_history': store.collection_gap_history(),
             'source_more': len(items) > 50, 'selected_source': selected_source,
             'selected_action': selected_action,
             'source_actions': [store.get_action(key) for key in (selected_source or {}).get('action_ids', [])]})

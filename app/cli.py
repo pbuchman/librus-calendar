@@ -37,6 +37,7 @@ def main(argv=None, *, config=None):
     prune.add_argument('--apply', action='store_true')
     run = sub.add_parser('sync')
     run.add_argument('--dry-run', action='store_true')
+    run.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
     run.add_argument('--limit', type=int, default=100, choices=range(1, 101))
     run.add_argument('--credentials', type=Path)
     reanalysis = sub.add_parser('reanalyze', help='Preview selected cached messages; --apply supersedes only untouched local proposals.')
@@ -179,8 +180,10 @@ def main(argv=None, *, config=None):
                 result = RebuildController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                            days=args.days).run()
             else:
+                scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') == 'librus-sync.timer'
                 result = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
-                                        max_messages=getattr(args, 'limit', 100)).run(dry_run=args.command == 'agenda-preview' or args.dry_run)
+                                        max_messages=getattr(args, 'limit', 100)).run(
+                                            dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 1 if result.get('status') in ('partial', 'failed', 'interrupted', 'review', 'already_running') else 0
     except ConfigurationError:

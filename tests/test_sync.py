@@ -302,12 +302,32 @@ class SyncTests(unittest.TestCase):
         first = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(first['fetch_failures'], 1)
         self.assertEqual(self.store.get_message('1')['status'], 'fetch_failed')
+        self.assertEqual(sorted(runtime.analyzed), ['0', '2'])
+        self.assertEqual({op['message_id'] for op in runtime.executed}, {'0', '2'})
         client.fail_ids.clear()
         second = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(second['fetch_failures'], 0)
         self.assertEqual(sorted(runtime.analyzed), ['0','1','2'])
         self.assertEqual(len(runtime.executed), 3)
         self.assertEqual(self.store.status()['events'], 3)
+
+    def test_bad_inbox_row_keeps_verified_neighbors(self):
+        client, runtime = FakeClient(count=2), FakeRuntime()
+        list_page = client.messages
+
+        def malformed(*args, **kwargs):
+            rows, _ = list_page(*args, **kwargs)
+            return [rows[0], 'opaque invalid record', rows[1]], 3
+
+        client.messages = malformed
+        self.store.set_writes_paused(False)
+        result = SyncController(self.store, client, runtime).run(current=NOW)
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['fetched'], 2)
+        self.assertEqual(sorted(runtime.analyzed), ['0', '1'])
+        self.assertEqual(result['calendar_writes'], 2)
+        coverage = self.store.db.execute('SELECT coverage FROM collection_gap_runs WHERE run_id=?', (result['run_id'],)).fetchone()
+        self.assertEqual(json.loads(coverage[0])['message'], dict(complete=2, partial=0, skipped=1, list_complete=False))
 
     def test_analysis_failure_retries_from_durable_queue(self):
         client, runtime = FakeClient(), FakeRuntime(fail_analysis=True)
@@ -368,6 +388,27 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(failed['error_code'], 'calendar_write_access_missing')
         self.assertEqual(failed['state']['last_stage'], 'calendar_probe')
         self.assertEqual(failed['state']['last_successful_sync'], success)
+
+    def test_wrong_calendar_keeps_verified_source_text_pending_until_recovery(self):
+        self.store.set_writes_paused(False)
+        client, runtime = FakeClient(), FakeRuntime()
+        probe = runtime.probe
+        runtime.probe = lambda: {'calendar_id': 'other@example.test', 'access_role': 'owner'}
+        original_read = runtime.read_events
+        runtime.read_events = lambda _: self.fail('Unverified Calendar must not be read.')
+        controller = SyncController(self.store, client, runtime)
+        failed = controller.run(current=NOW)
+        self.assertEqual(failed['error_code'], 'calendar_write_access_missing')
+        self.assertEqual(failed['fetched'], 1)
+        self.assertEqual(self.store.get_source('message:0')['text'], QUOTE)
+        self.assertEqual(self.store.get_message('0')['status'], 'analysis_pending')
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM agenda_processed_sources').fetchone()[0], 0)
+        self.assertEqual(runtime.executed, [])
+        runtime.probe, runtime.read_events = probe, original_read
+        recovered = controller.run(current=NOW)
+        self.assertEqual((recovered['status'], recovered['calendar_writes']), ('ok', 1))
+        self.assertEqual(self.store.get_message('0')['status'], 'analyzed')
+        self.assertEqual(controller.run(current=NOW)['calendar_writes'], 0)
 
     def test_review_queue_does_not_prevent_full_success(self):
         self.store.set_writes_paused(False)
@@ -546,15 +587,16 @@ class ProbeAuditSyncTests(unittest.TestCase):
             return next(remaining)
         return CodexRuntime(TEST_CONFIG, run_process=process)
 
-    def test_probe_recovery_is_persisted_before_discovery_and_full_success(self):
+    def test_probe_recovery_is_persisted_before_calendar_read_and_full_success(self):
         runtime = self.runtime([runtime_fixtures.CalendarProbeTests.output(), runtime_fixtures.CalendarProbeTests.output(runtime_fixtures.CalendarProbeTests.call())])
         client = FakeClient(count=0)
-        original = client.messages
-        def messages(*args, **kwargs):
+        original = runtime.read_events
+        def read_events(*args, **kwargs):
+            self.assertEqual(client.pages, [1])
             rows = self.store.db.execute('SELECT result,attempt_number FROM calendar_probe_attempts ORDER BY attempt_number').fetchall()
             self.assertEqual([tuple(row) for row in rows], [('failed', 1), ('ok', 2)])
             return original(*args, **kwargs)
-        client.messages = messages
+        runtime.read_events = read_events
         with patch('app.codex_runtime.time.sleep') as sleep:
             result = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(result['status'], 'ok')
@@ -566,7 +608,7 @@ class ProbeAuditSyncTests(unittest.TestCase):
         sleep.assert_called_once_with(5)
         self.assertEqual(len(self.process_calls), 2)
 
-    def test_recovered_probe_followed_by_discovery_failure_is_not_full_success(self):
+    def test_recovered_probe_with_discovery_failure_is_not_full_success(self):
         import requests
         previous = self.store.start_sync_run()
         self.store.finish_sync_run(previous, 'ok')
@@ -584,7 +626,7 @@ class ProbeAuditSyncTests(unittest.TestCase):
         self.assertEqual(result['state']['calendar_probe_recoveries_24h'], 1)
         self.assertTrue(result['state']['calendar_probe_recovered'])
 
-    def test_failed_probe_and_audit_failure_block_all_discovery_and_writes(self):
+    def test_failed_probe_and_audit_failure_keep_discovery_and_block_writes(self):
         previous = self.store.start_sync_run()
         self.store.finish_sync_run(previous, 'ok')
         last_success = self.store.status()['last_successful_sync']
@@ -604,8 +646,9 @@ class ProbeAuditSyncTests(unittest.TestCase):
             self.assertEqual(result['status'], 'failed')
             self.assertEqual(result['error_code'], 'unexpected_tool_count' if variant == 'count' else 'calendar_probe_audit_failed')
             self.assertEqual(result['state']['last_successful_sync'], last_success)
-            self.assertEqual(client.pages, [])
-            self.assertEqual(client.details, [])
+            self.assertEqual(client.pages, [1])
+            self.assertEqual(client.details, ['0'])
+            self.assertEqual(self.store.get_message('0')['status'], 'analysis_pending')
             self.assertFalse(any('.tools.create_event.' in arg for args in self.process_calls for arg in args))
             rows = self.store.db.execute('SELECT * FROM calendar_probe_attempts').fetchall()
             self.assertNotIn('PRIVATE', json.dumps([dict(row) for row in rows]))
@@ -617,12 +660,13 @@ class ProbeAuditSyncTests(unittest.TestCase):
         def interrupted(*_):
             raise SyncInterrupted('sync_timeout')
         runtime = CodexRuntime(TEST_CONFIG, run_process=interrupted)
-        client = FakeClient(count=0)
+        client = FakeClient()
         result = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual((result['status'], result['error_code']), ('interrupted', 'sync_timeout'))
         self.assertEqual(result['state']['calendar_probe_result'], 'interrupted')
         self.assertEqual(result['state']['last_successful_sync'], last_success)
-        self.assertEqual(client.pages, [])
+        self.assertEqual(client.pages, [1])
+        self.assertEqual(self.store.get_message('0')['status'], 'analysis_pending')
 
     def test_discovery_error_categories_have_no_retry_and_no_false_success(self):
         import requests
@@ -649,9 +693,9 @@ class ProbeAuditSyncTests(unittest.TestCase):
     def test_actual_discovery_json_and_schema_failures_have_safe_parsing_code(self):
         from app.librus_client import LibrusClient, DiscoveryParsingError
         from unittest.mock import Mock
-        for response in (Mock(is_redirect=False, json=Mock(side_effect=ValueError('PRIVATE'))),
-                         Mock(is_redirect=False, json=Mock(return_value={'data': 'PRIVATE'})),
-                         Mock(is_redirect=False, json=Mock(return_value=['PRIVATE']))):
+        for response in (Mock(is_redirect=False, status_code=200, json=Mock(side_effect=ValueError('PRIVATE'))),
+                         Mock(is_redirect=False, status_code=200, json=Mock(return_value={'data': 'PRIVATE'})),
+                         Mock(is_redirect=False, status_code=200, json=Mock(return_value=['PRIVATE']))):
             client = object.__new__(LibrusClient)
             client.request = Mock(return_value=response)
             with self.assertRaises(DiscoveryParsingError) as caught:

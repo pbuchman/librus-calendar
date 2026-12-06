@@ -12,6 +12,7 @@ import sys
 
 from .health_state import (ERROR_CODES, FORM_DIAGNOSTIC_CODES, MESSAGE_DIAGNOSTIC_CODES,
                            RESULTS, SOURCE_ERROR_CODES, STAGES)
+from .collection_gaps import TABLES as COLLECTION_TABLES, read_run_collection
 
 LIMIT = 32768
 FORMAT = 1
@@ -287,6 +288,10 @@ def read_incident(path, *, run=None, at=None):
         else:
             query = f'SELECT {columns},NULL AS report FROM sync_runs r'
             instant = failure
+        if COLLECTION_TABLES.issubset(tables):
+            gap_instant = ("(SELECT MIN(e.at) FROM collection_gap_events e JOIN collection_gap_runs c "
+                           "ON c.run_id=e.run_id WHERE e.run_id=r.id AND e.event='observed' AND c.finished=1)")
+            instant = f'COALESCE({instant},{gap_instant})'
         if run is not None:
             row = db.execute(query+' WHERE r.id=?', (run,)).fetchone()
         else:
@@ -302,5 +307,9 @@ def read_incident(path, *, run=None, at=None):
         report = _validated_report(row['report']) if row['report'] else None
         if report is not None:
             _include_source_fixtures(report)
-        return dict(status='found', run=selected, detail_status='available' if report else 'unavailable',
-                    report=report, next_success=_run_summary(later) if later else None)
+        result = dict(status='found', run=selected, detail_status='available' if report else 'unavailable',
+                      report=report, next_success=_run_summary(later) if later else None)
+        collection = read_run_collection(db, tables, row['id'])
+        if collection is not None:
+            result['collection'] = collection
+        return result

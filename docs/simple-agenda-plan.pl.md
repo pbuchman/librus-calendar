@@ -17,8 +17,10 @@ Istniejące wpisy i decyzje rodzica są stanem wejściowym, który trzeba zachow
 
 ## Docelowy przepływ
 
-1. Worker pod obecną blokadą odzyskuje przerwane operacje i rozlicza nieznane wyniki
-   wyłącznie przez odczyt. Obsługuje zapisane decyzje użytkownika i zbiera źródła.
+1. Worker pod obecną blokadą odzyskuje przerwane operacje i zbiera zweryfikowane dane Librusa
+   przed sprawdzeniem Google Calendar. Odróżnia kompletność listy od brakujących pól wpisu.
+   Utrwala częściowe obserwacje i osobno ostatnie potwierdzone wartości. W kolejnych etapach
+   rozlicza nieznane wyniki wyłącznie przez odczyt przed przygotowaniem nowych zapisów.
 2. Odczytuje aktualne zarządzane wpisy Calendar. Buduje spójny snapshot: pełna aktualna
    agenda, pełne nowe lub zmienione teksty, teksty potrzebne po zmianie decyzji lub Calendar, zwarty katalog wszystkich źródeł, zachowane fakty przyszłych wpisów,
    powiązania źródeł, decyzje, wybory ofert oraz zweryfikowany kontekst ucznia.

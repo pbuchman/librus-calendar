@@ -11,6 +11,7 @@ import requests
 from app.codex_runtime import CodexRuntime, RuntimeFailure
 from app.core import AppStore
 from app.health_state import failure_diagnostic, sync_diagnostics
+from app.incidents import capture
 from app.librus_client import LibrusClient
 from app.source_collectors import Document, SourceCollectionError, _calendar_form, collect_sources
 from app.sync import SyncController, SyncInterrupted
@@ -119,10 +120,10 @@ class FormDiagnosticsTests(unittest.TestCase):
             self.assertEqual(len(evidence['forms']), count)
             self.assertEqual(evidence['omitted_form_count'], 0)
 
-    def test_cell_structure_is_safe_and_primary_survives_restore_failure(self):
-        for failure_step in ('calendar_initial', 'calendar_select', 'both'):
+    def test_cell_structure_is_safe_when_collection_continues_or_restore_fails(self):
+        for failure_step in ('original_month', 'other_month', 'both'):
             client = SchoolClient()
-            records = []
+            records, events = [], []
             client.collection_diagnostic_sink = lambda item: records.append(dict(item))
             original_calendar, original_request = client.calendar, client.request
             # Unknown names/values and private text must collapse to enum evidence.
@@ -130,38 +131,41 @@ class FormDiagnosticsTests(unittest.TestCase):
             bad = lambda text: text.replace('<table></table>', '<table><tbody>' + row + '</tbody></table>', 1)
             def calendar():
                 text = original_calendar()
-                return bad(text) if failure_step == 'calendar_initial' else text
+                return bad(text) if failure_step == 'original_month' and client.month == 5 else text
             def request(method, url, *, data):
                 previous = client.month
                 response = original_request(method, url, data=data)
-                if data['miesiac'] == '5' and previous == 4 and failure_step == 'both':
+                if data['miesiac'] == '5' and previous == 7 and failure_step == 'both':
                     response.text = response.text.replace('</body>', '<form></form></body>')
                 return response
             client.calendar, client.request = calendar, request
             # Put bad rows on an in-window date even in the earlier month.
-            if failure_step in ('calendar_select', 'both'):
+            if failure_step in ('other_month', 'both'):
                 client.events[(2028, 4)] = {16: row}
-            batch = collect_sources(client, current=CURRENT)
+            with capture(events.append):
+                batch = collect_sources(client, current=CURRENT)
             failures = [entry for entry in records if entry['state'] == 'failed']
             with self.subTest(step=failure_step):
-                self.assertTrue(failures)
-                expected = 'calendar_select' if failure_step == 'both' else failure_step
-                self.assertEqual(failures[0]['collection_step'], expected)
-                self.assertEqual(failures[0]['error_code'], 'calendar_identity_unverified')
-                evidence = failures[0]['evidence']
+                fault, = [event for event in events if event['reason'] == 'calendar_identity_unverified']
+                self.assertEqual(fault['decision'], 'skip_row')
+                evidence = fault['evidence']['structure']
                 self.assertEqual(evidence['provider_type'], 'cancelled_lessons')
                 self.assertEqual(evidence['child_tags'], ['br', 'other'])
-                self.assertEqual(evidence['tag_path'], ['div', 'table', 'tbody', 'tr', 'td'] if failure_step == 'calendar_initial' else ['div', 'table', 'tr', 'td'])
+                self.assertEqual(evidence['tag_path'], ['div', 'table', 'tbody', 'tr', 'td'] if failure_step == 'original_month' else ['div', 'table', 'tr', 'td'])
                 self.assertEqual(evidence['attribute_categories'], ['other', 'style'])
                 self.assertEqual(evidence['row_cell_count'], 1)
                 self.assertEqual(evidence['child_count'], 2)
-                self.assertEqual(batch['errors'], ['calendar_identity_unverified'])
                 if failure_step == 'both':
-                    self.assertEqual(failures[-1]['collection_step'], 'calendar_restore')
-                    self.assertEqual(failures[-1]['evidence']['form_count'], 2)
-                    self.assertEqual(len(failures[-1]['evidence']['forms']), 2)
+                    restore, = failures
+                    self.assertEqual(restore['collection_step'], 'calendar_restore')
+                    self.assertEqual(restore['evidence']['form_count'], 2)
+                    self.assertEqual(batch['errors'], ['calendar_identity_unverified', 'calendar_restore_failed'])
+                else:
+                    self.assertEqual(failures, [])
+                    self.assertIn('Synthetic science lesson', [source['title'] for source in batch['sources']])
+                    self.assertEqual(batch['errors'], ['calendar_identity_unverified'])
                 for private in ('PRIVATE', 'private-tag', 'private-attribute', 'color', 'Example Teacher'):
-                    self.assertNotIn(private, json.dumps(records))
+                    self.assertNotIn(private, json.dumps([records, events]))
 
     def test_restore_form_evidence_survives_wrapping_without_primary_error(self):
         client = SchoolClient()
@@ -331,7 +335,7 @@ class MessageDiagnosticsTests(unittest.TestCase):
     def test_real_message_parser_has_structured_failure_evidence(self):
         client = object.__new__(LibrusClient)
         for payload in ([], None, {'data': []}, {'data': {'messageId': 'fictional', 'Message': '!'}}):
-            client.request = Mock(return_value=Mock(is_redirect=False, json=lambda: payload))
+            client.request = Mock(return_value=Mock(is_redirect=False, status_code=200, json=lambda: payload))
             with self.assertRaises(Exception) as caught:
                 client.message('fictional')
             self.assertEqual(getattr(caught.exception, 'diagnostic_code', None), 'message_fetch_parsing')

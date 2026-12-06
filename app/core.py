@@ -224,7 +224,7 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
                     temporal_kind=temporal_kind, due_at=data.get('due_at'), activity_scope=activity_scope,
                     deletion_approved=data.get('deletion_approved') is True, user_approved=data.get('user_approved') is True,
                     user_edited=data.get('user_edited') is True)
-    for key in ('agenda_plan_id','agenda_sources','agenda_learner','canonical_action_id','source_id','source_hash','source_kind','provenance','recipient','recipient_basis','optional','date_certainty','action_identity','match_evidence','source_version_at','offer_identity','informational','alternative_group','alternative_group_id','alternative_group_evidence','user_rejected','deferred_unknown_operation','blocked_by_offer_group','blocked_by_group_decision','preference_decision'):
+    for key in ('agenda_plan_id','agenda_sources','agenda_source_versions','agenda_learner','canonical_action_id','source_id','source_hash','source_kind','provenance','recipient','recipient_basis','optional','date_certainty','action_identity','match_evidence','source_version_at','offer_identity','informational','alternative_group','alternative_group_id','alternative_group_evidence','user_rejected','deferred_unknown_operation','blocked_by_offer_group','blocked_by_group_decision','preference_decision'):
         if key in data:
             proposal[key] = data[key]
     if proposal.get('optional') is True:
@@ -417,6 +417,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     self.db.execute('UPDATE operations SET payload=? WHERE id=?', (json.dumps(payload, ensure_ascii=False), row['id']))
 
             self._initialize_sources()
+            from .collection_gaps import ensure_schema
+            ensure_schema(self.db)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_engine','simple-agenda')")
             # Retained transport enum means always-active; it cannot select an
             # engine. Deprecated config.multi_source_mode is intentionally inert.
@@ -465,6 +467,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             failures = int(self._setting('consecutive_sync_failures', '0')) + len(abandoned)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('consecutive_sync_failures',?)", (str(failures),))
             cutoff = (datetime.fromisoformat(stamp) - timedelta(days=90)).isoformat()
+            from .collection_gaps import prune_history
+            prune_history(self.db, stamp)
             self.db.execute('DELETE FROM sync_incidents WHERE run_id IN (SELECT id FROM sync_runs WHERE started_at<? AND finished_at IS NOT NULL)', (cutoff,))
             self.db.execute('DELETE FROM calendar_probe_attempts WHERE sync_run_id IN (SELECT id FROM sync_runs WHERE started_at<? AND finished_at IS NOT NULL)', (cutoff,))
             self.db.execute('DELETE FROM sync_runs WHERE started_at<? AND finished_at IS NOT NULL', (cutoff,))
@@ -568,7 +572,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 self._bound_sync_diagnostics(value)
                 self.db.execute('UPDATE sync_runs SET diagnostics=? WHERE id=?', (json.dumps(value), run_id))
 
-    def finish_sync_run(self, run_id, result, error_code=None, duration_seconds=None):
+    def finish_sync_run(self, run_id, result, error_code=None, duration_seconds=None, *, collection_close=None):
         if result not in RESULTS - {'idle', 'running'} or (error_code is not None and error_code not in ERROR_CODES):
             raise ValueError('Invalid technical sync result.')
         stamp = utcnow()
@@ -591,6 +595,10 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 failures += 1
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('consecutive_sync_failures',?)", (str(failures),))
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('last_error',?)", (error_code or '',))
+            if collection_close is not None:
+                from .collection_gaps import finish_run
+                stage = self.db.execute('SELECT stage FROM sync_runs WHERE id=?', (run_id,)).fetchone()[0]
+                finish_run(self.db, run_id, result=result, stage=stage, error_code=error_code, **collection_close)
 
     def _message(self, row):
         if row is None:
@@ -624,15 +632,24 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         if not message_id:
             raise ValueError('Message has no stable ID.')
         clean = {'id': message_id, 'subject': str(data.get('subject') or ''), 'sender': str(data.get('sender') or ''), 'sent_at': data.get('sent_at'), 'text': str(data.get('text') or ''), 'attachment_count': data.get('attachment_count', 0)}
+        from .source_store import MESSAGE_FIELDS
+        fields = data.get('partial_fields', [])
+        if not isinstance(fields, list) or not all(isinstance(field, str) and field in MESSAGE_FIELDS for field in fields):
+            raise ValueError('Invalid unavailable message fields.')
+        if fields:
+            clean['partial_fields'] = sorted(set(fields))
+            for field in fields:
+                key = {'title': 'subject', 'published_at': 'sent_at'}.get(field, field)
+                clean[key] = None if key in {'sent_at', 'attachment_count'} else ''
         hashed = digest(clean)
         with self.lock, self.db:
-            row = self.db.execute('SELECT payload_hash,analyzed_hash,status,pending_since FROM messages WHERE id=?', (message_id,)).fetchone()
+            row = self.db.execute('SELECT payload,payload_hash,analyzed_hash,status,pending_since FROM messages WHERE id=?', (message_id,)).fetchone()
             changed = not row or row['payload_hash'] != hashed
             state = 'analysis_pending' if changed or not row or row['analyzed_hash'] != hashed else 'analyzed'
             pending_since = (row['pending_since'] if row and row['status'] in ('fetch_pending','fetch_failed','analysis_pending','analysis_failed') else None) or utcnow()
             self.db.execute('INSERT INTO messages(id,payload,payload_hash,status,sent_at,fetched_at,last_error,pending_since) VALUES (?,?,?,?,?,?,NULL,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,payload_hash=excluded.payload_hash,status=excluded.status,sent_at=excluded.sent_at,fetched_at=excluded.fetched_at,last_error=NULL,pending_since=excluded.pending_since',
                             (message_id, json.dumps(clean, ensure_ascii=False), hashed, state, clean['sent_at'], utcnow(), pending_since if state == 'analysis_pending' else None))
-            if changed and row and row['payload_hash']:
+            if changed and row and row['payload_hash'] and not (fields or json.loads(row['payload']).get('partial_fields')):
                 for proposal in self.db.execute("SELECT * FROM proposals WHERE message_id=? AND status IN ('pending','review')", (message_id,)).fetchall():
                     if not self._can_relink_pending_approval(self._proposal(proposal)):
                         self.db.execute("UPDATE proposals SET status='ignored',updated_at=?,pending_since=NULL WHERE id=?", (utcnow(), proposal['id']))
@@ -1359,6 +1376,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                position=incident_position, prior_status=prior if prior in ('pending', 'inflight', 'unknown', 'applied', 'review', 'superseded') else 'other',
                runtime_status=runtime_status, runtime_code=runtime_code, result_status=status, journal_status=state,
                journal_checks=failed_checks, baseline_advanced=bool(advance_agenda and status == 'applied'))
+        return status
 
     def backup(self, destination=None):
         self.set_setting('last_backup_attempt_at', utcnow())

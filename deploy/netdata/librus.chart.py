@@ -21,12 +21,16 @@ CODEX_TIMEOUT_COUNTS = {
     'codex_timeout_retry_failures_24h': 'Codex timeout retries failed (24h)',
 }
 
-ORDER = ['sync', 'diagnostics', 'queue', 'services', 'monitoring', 'backup', 'pause', 'calendar_probe']
+ORDER = ['sync', 'diagnostics', 'queue', 'services', 'monitoring', 'backup', 'pause', 'calendar_probe', 'collection']
 CHARTS = {
     'sync': {'options': [None, 'Librus synchronization', 'minutes / count', 'sync', 'librus_local.sync', 'line'],
         'lines': [['success_age', 'last full success age'], ['success_alert_age', 'unpaused full success age'], ['success_missing', 'no full success'],
                   ['failures', 'consecutive failures'], ['running_minutes', 'running minutes'],
                   ['interrupted', 'interrupted or timed out'], ['unknown', 'unknown writes after run']]},
+    'collection': {'options': [None, 'Librus data gaps and delivery', 'count / minutes', 'sources',
+                               'librus_local.collection', 'line'],
+        'lines': [['impact_blocked', 'persistent service impact'], ['open_gaps', 'open problems'],
+                  ['blocking_gaps', 'blocking problems'], ['oldest_gap_minutes', 'oldest open problem age']]},
     'queue': {'options': [None, 'Librus automatic queue', 'minutes / count', 'sync', 'librus_local.queue', 'line'],
         'lines': [['pending_age', 'oldest automatic work age'], ['pending_alert_age', 'unpaused automatic work age'], ['messages', 'pending messages'],
                   ['operations', 'pending operations'], ['review', 'awaiting owner decision']]},
@@ -46,7 +50,7 @@ CHARTS = {
     'calendar_probe': {'options': [None, 'Librus calendar probe (rolling 24 hours)', 'count', 'sync', 'librus_local.calendar_probe', 'line'],
         'lines': [['probe_retries_24h', 'read probe retries'], ['probe_recoveries_24h', 'read probe recoveries']]},
 }
-OPTIONAL_METRICS = {'probe_retries_24h', 'probe_recoveries_24h', *CODEX_TIMEOUT_COUNTS}
+OPTIONAL_METRICS = {'impact_blocked', 'open_gaps', 'blocking_gaps', 'oldest_gap_minutes', 'probe_retries_24h', 'probe_recoveries_24h', *CODEX_TIMEOUT_COUNTS}
 
 SOURCE_KINDS = ('message', 'announcement', 'school_event', 'substitution')
 SOURCE_MODES = ('off', 'preview', 'active')
@@ -240,6 +244,17 @@ def validate_snapshot(snapshot, now):
             value = state.get(name)
             if value is not None and (type(value) is not int or not 0 <= value <= MAX_METRIC_VALUE):
                 raise ValueError('invalid optional count')
+        collection = state.get('collection')
+        if collection is not None:
+            if not isinstance(collection, dict):
+                raise ValueError('invalid collection health')
+            counts = [collection.get(key) for key in ('alerting', 'blocking', 'open')]
+            if (any(type(count) is not int for count in counts)
+                    or not 0 <= counts[0] <= counts[1] <= counts[2] <= MAX_METRIC_VALUE):
+                raise ValueError('invalid gap counts')
+            parsed['oldest_open_at'] = parsed_time(collection.get('oldest_open_at'), now)
+            if bool(counts[2]) != bool(parsed['oldest_open_at']):
+                raise ValueError('invalid gap age')
         # These timestamps are required to age nonempty queues/runs without hiding outages.
         if (state['messages_pending'] or state['operations_pending']) and parsed['oldest_pending_at'] is None:
             raise ValueError('pending age unavailable')
@@ -395,6 +410,18 @@ class HealthMetrics:
             backup_failed=int(snapshot['backup_enabled'] and (snapshot['backup_failed'] or state['last_backup_result'] == 'failed')),
             backup_missing=int(snapshot['backup_enabled'] and times['last_backup_success_at'] is None),
             pause_minutes=age('writes_paused_since') if paused else 0, paused=int(paused))
+        if not data['invalid']:
+            collection = state.get('collection')
+            if collection is None:
+                # Cover the installed exporter until the new worker records its first observation.
+                data['impact_blocked'] = int(data['failures'] >= 1 or data['success_alert_age'] > 90
+                                             or data['pending_alert_age'] > 90)
+            else:
+                last_attempt = times['last_attempt_at'] or times['initialized_at']
+                missed_runs = snapshot['sync_timer_ok'] and now - last_attempt > 195 * 60
+                data.update(impact_blocked=int(bool(collection['alerting']) or missed_runs),
+                            open_gaps=collection['open'], blocking_gaps=collection['blocking'],
+                            oldest_gap_minutes=age('oldest_open_at'))
         return data
 
 
