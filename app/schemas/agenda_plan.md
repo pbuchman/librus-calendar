@@ -22,9 +22,10 @@ Collection may be incomplete while individual sources retain verified evidence.
 `unavailable_source_ids` lists cached identities without a current observation. Do not
 use them as new support. Metadata.partial_fields lists facts missing or unverified
 in the current version. Never replace a confirmed time with an inferred time or
-an all-day event when hours become unavailable. Review a concrete activity with
-unresolved participation or time; use a date-only review only if its day is
-confirmed. Ignore gaps without a concrete school activity or deliverable.
+an all-day event when hours become unavailable. Review a concrete activity when
+scheduling or attendance depends on missing hours or unresolved participation.
+Use a date-only review only if its day is confirmed. Ignore gaps without a
+concrete school activity or deliverable.
 
 For a new ordinary school deadline where a changed partial Calendar row gives
 its confirmed day and served class, a literal quote from the available body
@@ -167,6 +168,12 @@ participation belongs in review.
 Keep school tasks (including optional classroom crafts) automatic when clear;
 mark optional=true when appropriate. Past facts can match existing entries but
 must not create new expired obligations. as_of_date is in Europe/Warsaw.
+
+A confirmed classwide assessment on a known day, such as a test the learner's
+whole class will take, uses create with temporal_kind=reminder when no hour is
+stated. Carry the confirmed day into the reminder with no inferred hour or
+duration. Apply the existing safeguards for timed entries, saved decisions,
+and optional or unconfirmed participation.
 
 Date-only deadlines/reminders use all_day=true, start=YYYY-MM-DD, end=null.
 Only deadline may carry due_at, and only for an exact stated hour with Warsaw
