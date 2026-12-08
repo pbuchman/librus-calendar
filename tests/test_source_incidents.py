@@ -170,6 +170,17 @@ class SourceIncidentTests(unittest.TestCase):
         self.assertIsNone(data['attachment_count'])
         self.assertNotIn(PRIVATE, json.dumps(data))
 
+    def test_decoded_message_accepts_missing_null_and_blank_topics(self):
+        client = object.__new__(LibrusClient)
+        message = {'messageId': 'fictional-message', 'Message': 'RXhhbXBsZQ==',
+                   'senderName': 'Example Teacher', 'sendDate': '2026-10-08T10:00:00+02:00'}
+        for topic in ({}, {'topic': None}, {'topic': ''}, {'topic': ' \t\n '}):
+            with self.subTest(topic=topic):
+                with patch.object(client, 'request', return_value=response({'data': message | topic})):
+                    data = client.message('fictional-message')
+                self.assertEqual((data['subject'], data['text']), ('', 'Example'))
+                self.assertNotIn('partial_fields', data)
+
     def test_learner_diagnostic_exposes_roles_only(self):
         client = FakeClient()
         client.profiles = [profile(name=PRIVATE, class_name='', school=PRIVATE)]

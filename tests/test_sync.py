@@ -1,11 +1,13 @@
 from test_support import TEST_CONFIG
-from contextlib import closing
+import base64
+from contextlib import closing, redirect_stdout
 from datetime import datetime, timedelta
 import fcntl
 import io
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -501,7 +503,7 @@ class SyncTests(unittest.TestCase):
         third = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(third['status'], 'ok')
 
-    def test_optional_message_field_reports_fetch_gap_after_discovery_completes(self):
+    def test_partial_message_title_reports_fetch_gap_after_discovery_completes(self):
         self.store.set_writes_paused(False)
         client = FakeClient(count=0)
         controller = SyncController(self.store, client, FakeRuntime(propose=False), max_messages=1)
@@ -510,10 +512,10 @@ class SyncTests(unittest.TestCase):
                                for kind in sources['complete_kinds']}
         fetch = client.message
 
-        def missing_title(message_id):
+        def partial_title(message_id):
             return dict(fetch(message_id), subject='', partial_fields=['title'])
 
-        with patch.object(client, 'collect_sources', return_value=sources), patch.object(client, 'message', missing_title):
+        with patch.object(client, 'collect_sources', return_value=sources), patch.object(client, 'message', partial_title):
             full = controller.run(current=NOW)
             client.count = 2
             incomplete = controller.run(current=NOW)
@@ -533,6 +535,48 @@ class SyncTests(unittest.TestCase):
         incident = read_incident(self.store.path, run=settled['run_id'])
         self.assertEqual({(gap['kind'], gap['code'], tuple(gap['fields'])) for gap in incident['collection']['gaps']},
                          {('message', 'source_fields_ambiguous', ('title',))})
+
+    def test_sync_cli_succeeds_when_missing_topic_replaces_malformed_topic(self):
+        from app.cli import main
+        from app.librus_client import LibrusClient
+
+        self.store.set_writes_paused(False)
+        client = FakeClient()
+        detail_client = object.__new__(LibrusClient)
+        client.message = detail_client.message
+        detail = {'messageId': '0', 'Message': base64.b64encode(QUOTE.encode()).decode(), 'topic': False,
+                  'senderName': 'Example Teacher', 'sendDate': '2026-10-08T10:00:00+02:00'}
+        response = SimpleNamespace(headers={}, is_redirect=False, status_code=200, json=lambda: {'data': detail})
+
+        with patch.object(detail_client, 'request', return_value=response):
+            first = SyncController(self.store, client, FakeRuntime(propose=False)).run(current=NOW)
+            self.assertEqual((first['status'], first['error_code'], first['state']['last_stage']),
+                             ('partial', 'agenda_collection_incomplete', 'fetch'))
+            gap, = read_incident(self.store.path, run=first['run_id'])['collection']['gaps']
+            self.assertEqual((gap['kind'], gap['code'], gap['fields']),
+                             ('message', 'source_fields_ambiguous', ['title']))
+            self.assertEqual(self.store.get_message('0')['text'], QUOTE)
+
+            detail.pop('topic')
+            output = io.StringIO()
+            with patch('app.sync.datetime', wraps=datetime) as clock, \
+                    patch('app.librus_client.load_credentials', return_value={'login': 'synthetic-login', 'password': 'dummy-password'}), \
+                    patch('app.librus_client.LibrusClient', return_value=client), \
+                    patch('app.codex_runtime.CodexRuntime', return_value=FakeRuntime(propose=False)), \
+                    redirect_stdout(output):
+                clock.now.return_value = NOW
+                code = main(['--state', str(self.store.path), 'sync'], config=TEST_CONFIG)
+
+        result = json.loads(output.getvalue())
+        self.assertEqual((code, result['status'], result.get('error_code')), (0, 'ok', None))
+        collection = read_incident(self.store.path, run=result['run_id'])['collection']
+        self.assertEqual(collection['coverage']['message'], dict(complete=1, partial=0, skipped=0, list_complete=True))
+        self.assertEqual(collection['open'], 0)
+        recovered, = collection['gaps']
+        self.assertEqual((recovered['fields'], recovered['recovered_run']), (['title'], result['run_id']))
+        source = self.store.get_source('message:0')
+        self.assertEqual((source['title'], source['text']), ('', QUOTE))
+        self.assertNotIn('partial_fields', source['metadata'])
 
     def test_full_snapshot_replaces_per_message_analysis_budget(self):
         self.store.set_writes_paused(False)

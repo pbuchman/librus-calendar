@@ -255,7 +255,7 @@ class LibrusClient:
                 value = data.get(field)
                 return clean_text(value).strip() if isinstance(value, str) else ''
 
-            subject = observed_text('topic')
+            topic = data.get('topic')
             sender = observed_text('senderName') or ' '.join(filter(None, (observed_text('senderFirstName'),
                                                                           observed_text('senderLastName'))))
             sent_at = observed_text('sendDate')
@@ -265,13 +265,15 @@ class LibrusClient:
                 sent_at = None
             attachments = data.get('attachments')
             attachment_count = 0 if attachments is None else len(attachments) if isinstance(attachments, list) else None
-            partial = sorted(field for field, value in {'title': subject, 'sender': sender, 'published_at': sent_at,
-                                                         'attachment_count': attachment_count}.items() if value is None or value == '')
-            result = {'message_id': message_id, 'subject': subject, 'sender': sender, 'sent_at': sent_at,
+            partial = [field for field, value in {'sender': sender, 'published_at': sent_at,
+                                                 'attachment_count': attachment_count}.items() if value is None or value == '']
+            if topic is not None and not isinstance(topic, str):
+                partial.append('title')
+            result = {'message_id': message_id, 'subject': observed_text('topic'), 'sender': sender, 'sent_at': sent_at,
                       'text': html_to_text(html), 'read_date_returned': observed_text('readDate'),
                       'attachment_count': attachment_count}
             if partial:
-                result['partial_fields'] = partial
+                result['partial_fields'] = sorted(partial)
             return result
 
     def collect_sources(self, *, current=None, past_days=30, future_days=60):
