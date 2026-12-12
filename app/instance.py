@@ -140,13 +140,18 @@ class Instance:
             return store.set_writes_paused(False)
 
 
-def load_instance(path=None, *, environ=None, home=None, config=None):
+def instance_directory(path=None, *, environ=None, home=None):
     env = os.environ if environ is None else environ
     root = Path.home() if home is None else Path(home)
+    selected = path if path is not None else env.get('LIBRUS_CONFIG_FILE')
+    return Path(selected).expanduser().absolute().parent if selected is not None else root / DEFAULT_DIRECTORY
+
+
+def load_instance(path=None, *, environ=None, home=None, config=None):
+    env = os.environ if environ is None else environ
     if env.get('LIBRUS_INSTANCE', 'production') != 'production':
         raise ConfigurationError('invalid_instance_mode')
-    selected = path if path is not None else env.get('LIBRUS_CONFIG_FILE')
-    directory = Path(selected).expanduser().absolute().parent if selected is not None else root / DEFAULT_DIRECTORY
+    directory = instance_directory(path, environ=env, home=home)
     app = config or load_config(path, environ=env)
     require_pin = env.get('LIBRUS_REQUIRE_CALENDAR_PIN', '0')
     if require_pin not in {'0', '1'}:
@@ -395,6 +400,7 @@ def _sync_request(socket_path, request_path):
 
 
 def create_instance_web():
+    from .sentrybox import load_reporter
     from .web import create_app
 
     instance = load_instance()
@@ -417,7 +423,8 @@ def create_instance_web():
         resume = (lambda: instance.resume_writes(store, oauth=google)) if google is not None else None
         return create_app(store=store, config=store.config, google_integration=google, allow_write_resume=google is not None,
                           resume_writes=resume, dev_unix_transport=bool(socket), trusted_serve=trusted_serve,
-                          sync_request=_sync_request(socket, os.environ.get('LIBRUS_SYNC_REQUEST_FILE')))
+                          sync_request=_sync_request(socket, os.environ.get('LIBRUS_SYNC_REQUEST_FILE')),
+                          sentrybox=load_reporter(instance.directory))
     except BaseException:
         store.close()
         raise

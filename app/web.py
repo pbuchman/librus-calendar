@@ -15,8 +15,10 @@ from .core import deadline_datetime, without_deadline_title_label
 from .dev_socket import is_unix_request, unix_serve_authority
 from .google_oauth import CALLBACK_PATH, FLOW_LIFETIME, CalendarPanel, GoogleOAuthError
 from .runtime_contract import RuntimeFailure
+from .sentrybox import OAUTH_FAILURES
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -151,8 +153,10 @@ def request_sync():
 
 def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=None,
                allow_local=None, demo_mode=False, now=None, google_integration=None,
-               trusted_serve=None, allow_write_resume=True, resume_writes=None, dev_unix_transport=False):
+               trusted_serve=None, allow_write_resume=True, resume_writes=None, dev_unix_transport=False,
+               sentrybox=None):
     if demo_mode:
+        sentrybox = None
         # A demo may never discover a database or call the real synchronization service.
         if store is None or sync_request is None or config is None:
             raise ConfigurationError('demo_requires_injected_store_config_and_sync')
@@ -305,7 +309,9 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 return google_return('google_failed')
             return google_return()
 
-        @application.post('/integrations/google/confirm')
+        confirm_route = '/integrations/google/confirm'
+
+        @application.post(confirm_route)
         async def google_confirm(request: Request):
             browser = google_browser(request)
             values = (await request.form()).getlist('confirmation')
@@ -314,7 +320,11 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             try:
                 await run_in_threadpool(google_integration.confirm, owner, browser, values[0])
             except GoogleOAuthError as error:
-                return google_return('google_busy' if str(error) == 'google_confirmation_busy' else 'google_failed')
+                code = str(error)
+                if sentrybox is not None and code in OAUTH_FAILURES:
+                    await run_in_threadpool(sentrybox.capture, 'web', code, stage=OAUTH_FAILURES[code],
+                                            route=confirm_route, error=error)
+                return google_return('google_busy' if code == 'google_confirmation_busy' else 'google_failed')
             return google_return('google_connected')
 
         @application.post('/integrations/google/cancel')
@@ -540,13 +550,17 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             except GoogleOAuthError:
                 raise HTTPException(503, 'Najpierw połącz Google i potwierdź kalendarz.') from None
 
-    @application.post('/sync')
+    sync_route = '/sync'
+
+    @application.post(sync_route)
     def sync():
         require_calendar_binding()
         try:
             store.request_sync()
             sync_request()
-        except (subprocess.SubprocessError, OSError, ConfigurationError):
+        except (subprocess.SubprocessError, OSError, ConfigurationError) as error:
+            if sentrybox is not None:
+                sentrybox.capture('web', 'sync_launch_failed', stage='launch', route=sync_route, error=error)
             raise HTTPException(503, 'Nie udało się rozpocząć sprawdzania. Sprawdź stan usługi.') from None
         return RedirectResponse('/?notice=sync', status_code=303)
 
@@ -617,6 +631,24 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         except (ValueError, KeyError, OverflowError):
             raise HTTPException(400, 'Nie można zapisać tej decyzji. Sprawdź daty i stan propozycji.') from None
         return RedirectResponse('/review?notice=resolved', status_code=303)
+
+    if sentrybox is not None:
+        class CaptureUnhandled:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send):
+                try:
+                    await self.app(scope, receive, send)
+                except Exception as error:
+                    route = scope.get('route')
+                    if scope['type'] == 'http' and isinstance(route, APIRoute) and route.endpoint.__module__ == __name__:
+                        component = 'api' if route.path.startswith('/api/') else 'web'
+                        await run_in_threadpool(sentrybox.capture, component, 'unhandled_exception',
+                                                stage='request', route=route.path, error=error)
+                    raise
+
+        application.add_middleware(CaptureUnhandled)
 
     application.state.demo_mode = demo_mode
     application.state.store = store

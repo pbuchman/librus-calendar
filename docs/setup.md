@@ -41,6 +41,18 @@ Create the credentials file in a protected editor, with this JSON shape:
 
 Use the private `credentials_path` and mode 0600. Never put a password in a shell argument, command history, repository or screenshot. `scripts/import_credentials.py` is an optional migration utility for an existing owned temporary `login password` file: it verifies the protected target before deleting the source. It does not log credentials.
 
+### Optional SentryBox error reporting
+
+Save `sentrybox.json` alongside the instance configuration in the owner-only `0700` directory. Use an owned regular file with mode `0600` and enter the assigned HTTPS ingestion DSN in a protected editor. Set `environment` to `staging` or `prod`. This example is fictional.
+
+```json
+{"dsn": "https://FictionalIngress@collector.example.test/1", "environment": "staging"}
+```
+
+Start the web service with this file in place. Each ordinary sync process reads it at startup. Removing the file disables delivery on the next web restart or sync. Unreadable or invalid optional configuration disables delivery and produces a generic local warning.
+
+Reports cover unhandled panel and API errors, sync launch errors, Google OAuth grant persistence failures, and failed, interrupted or technically incomplete syncs. They contain structural error categories and stages, route templates, the installed release, limited application stack frames when available, and the random local sync run ID under `request_id`. Request data, exception messages, school and Calendar content, and credentials are excluded. Backlog alone, dry runs, demos and administrative commands do not report. An unavailable collector produces only a generic warning. Each event gets one short HTTPS delivery attempt with redirects disabled. The sync event is sent after the local worker releases its lock.
+
 ## Validate before enabling writes
 
 After preparing the reviewed package as described below, select its installed interpreter. Use `-I` for every installed runtime command so the current directory, inherited `PYTHONPATH` and user site cannot override release code:

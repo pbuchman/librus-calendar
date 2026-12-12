@@ -33,7 +33,7 @@ CACHE_DIRS = {'.git', '.venv', 'venv', '__pycache__', '.pytest_cache',
 PRIVATE_DIRS = {'private', '.private', 'runtime', 'state', 'backups', 'exports', 'logs', 'secrets', '.secrets'}
 PRIVATE_SUFFIXES = {'.db', '.sqlite', '.sqlite3', '.log', '.jsonl', '.ndjson', '.har', '.ics',
                     '.key', '.pem', '.p12', '.pfx', '.zip', '.gz', '.tar', '.7z', '.pcap', '.bak', '.pyc'}
-PRIVATE_NAMES = {'credentials.json', 'tokens.json', 'cookies.json', 'auth.json',
+PRIVATE_NAMES = {'credentials.json', 'sentrybox.json', 'tokens.json', 'cookies.json', 'auth.json',
                  'private-denylist.json', '.netrc', '.npmrc', 'id_rsa', 'id_ed25519'}
 MAX_BYTES = 8 * 1024 * 1024
 PNG_DIRS = ('docs/screenshots/', 'docs/assets/')
