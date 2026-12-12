@@ -277,6 +277,61 @@ class PublicTreeTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn(f'commit:{invalid[:12]}: commit-identity', output)
 
+    def test_published_merge_exception_does_not_exempt_later_commits(self):
+        self.init_git()
+        self.git('config', 'user.email', PROJECT_COMMIT_EMAIL)
+        self.write('README.md', 'clean')
+        legacy = self.commit()
+        self.git('checkout', '-qb', 'side')
+        self.write('side.md', 'clean')
+        self.commit()
+        self.git('checkout', '-q', 'main')
+        author = 'fixture-author' + '@personal' + '.edu'
+        committer = 'fixture-committer' + '@personal' + '.edu'
+        identities = {**os.environ, 'GIT_AUTHOR_EMAIL': author, 'GIT_COMMITTER_EMAIL': committer}
+        self.git('merge', '-q', '--no-ff', '--no-edit', 'side', env=identities)
+        merge = self.git('rev-parse', 'HEAD')
+        with (patch('scripts.check_public_tree.LEGACY_COMMIT_TIPS', (legacy,)),
+              patch('scripts.check_public_tree.HISTORICAL_IDENTITY_EXCEPTION', merge)):
+            for flags in (('--all-history',), ('--check-commit-identity',)):
+                code, output = self.run_scan(*flags)
+                self.assertEqual(code, 0, output)
+
+            self.git('commit', '-qm', 'New commit with the same addresses', '--allow-empty', env=identities)
+            later = self.git('rev-parse', 'HEAD')
+            code, output = self.run_scan('--check-commit-identity')
+        self.assertEqual(code, 1)
+        self.assertNotIn(f'commit:{merge[:12]}', output)
+        self.assertIn(f'commit:{later[:12]}: commit-identity', output)
+        for line in (3, 4):
+            self.assertIn(f'commit:{later[:12]}:{line}: contact-address', output)
+        for address in (author, committer):
+            self.assertNotIn(address, output)
+
+    def test_published_merge_exception_covers_email_fields_only(self):
+        self.init_git()
+        address = 'fixture-address' + '@personal' + '.edu'
+        self.git('config', 'user.name', address)
+        self.git('config', 'user.email', address)
+        self.write('README.md', address)
+        commit = self.commit(f'author Synthetic Author <{address}> 1234567890 +0000')
+        self.git('branch', address)
+        self.git('config', 'user.name', 'Synthetic Author')
+        self.git('config', 'user.email', PROJECT_COMMIT_EMAIL)
+        self.write('README.md', 'clean')
+        self.commit()
+        self.write('README.md', 'working copy with ' + address)
+        with patch('scripts.check_public_tree.HISTORICAL_IDENTITY_EXCEPTION', commit):
+            code, output = self.run_scan('--all-history')
+        self.assertEqual(code, 1)
+        for line in (2, 3, 5):
+            self.assertIn(f'commit:{commit[:12]}:{line}: contact-address', output)
+        self.assertEqual(sum(f'commit:{commit[:12]}:' in line for line in output.splitlines()), 3)
+        self.assertIn(f'history:{commit[:12]}:README.md:1: contact-address', output)
+        self.assertIn('working-tree:README.md:1: contact-address', output)
+        self.assertIn('[redacted-location:', output)
+        self.assertNotIn(address, output)
+
     def test_annotated_tag_metadata_and_ref_names_are_checked_and_redacted(self):
         self.init_git()
         self.write('README.md', 'clean')
