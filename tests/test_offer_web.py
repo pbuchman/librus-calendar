@@ -4,6 +4,7 @@ from copy import deepcopy
 from fastapi.testclient import TestClient
 from test_support import TEST_CONFIG
 from test_web import FakeStore
+from test_review_forms import ProposalInputs
 from app.web import create_app
 
 
@@ -71,6 +72,7 @@ class OfferWebTests(unittest.TestCase):
         self.assertEqual(self.submit({'decision':'select'}).status_code, 400)
         self.assertEqual(self.submit({'decision':'select','proposal_id':'option0'}).status_code, 400)
         self.assertEqual(self.submit({'decision':'select','proposal_id':'option1'}).status_code, 303)
+        self.assertEqual(self.submit({'decision':'select','proposal_id':'option1'}).status_code, 409)
         self.assertNotIn('data-offer-id=', self.client.get('/review').text)
         page = self.client.get('/messages/m1').text
         self.assertIn('Wybrano termin', page)
@@ -93,10 +95,13 @@ class OfferWebTests(unittest.TestCase):
         self.assertNotIn('Wszystko sprawdzone', page)
         self.assertNotIn('type="radio"', page)
         token = self.client.cookies['librus_csrf']
-        result = self.client.post('/proposals/option1', data={'csrf':token, 'action':'approve'},
+        fields = ProposalInputs('/proposals/option1', page).fields
+        result = self.client.post('/proposals/option1', data={**fields, 'csrf':token, 'action':'approve'},
                                   headers={'origin':'http://testserver'}, follow_redirects=False)
         self.assertEqual(result.status_code, 303)
-        self.assertEqual(self.store.decisions, [('option1', 'approve', {})])
+        key, action, changes = self.store.decisions[0]
+        self.assertEqual((key, action), ('option1', 'approve'))
+        self.assertEqual(changes['start'], self.store.group['members'][1]['start'])
 
     def test_selected_pending_term_remains_closed_and_absent_from_review(self):
         self.assertEqual(self.submit({'decision':'select','proposal_id':'option1'}).status_code, 303)
@@ -124,7 +129,8 @@ class OfferWebTests(unittest.TestCase):
         self.assertNotIn('name="edit_dates"', page)
         self.assertIn('>Odrzuć propozycję</button>', page)
         token = self.client.cookies['librus_csrf']
-        result = self.client.post('/proposals/replacement', data={'csrf':token, 'action':'reject'},
+        fields = ProposalInputs('/proposals/replacement', page).fields
+        result = self.client.post('/proposals/replacement', data={**fields, 'csrf':token, 'action':'reject'},
                                   headers={'origin':'http://testserver'}, follow_redirects=False)
         self.assertEqual(result.status_code, 303)
         self.assertEqual(self.store.decisions, [('replacement', 'ignore', {})])
@@ -142,7 +148,9 @@ class OfferWebTests(unittest.TestCase):
         self.client.get('/')
         data = {'decision':'reject', 'csrf':self.client.cookies['librus_csrf'], 'expected_revision':'1'}
         self.assertEqual(self.client.post(endpoint,data=data,headers={'origin':'http://evil.test'}).status_code, 403)
-        self.assertEqual(self.submit({'decision':'reject','expected_revision':'0'}).status_code, 400)
+        self.assertEqual(self.submit({'decision':'reject','expected_revision':'0'}).status_code, 409)
+        self.assertEqual(self.submit({'decision':['select', 'reject']}).status_code, 400)
+        self.assertEqual(self.submit({'decision':'select','proposal_id':['option1','option2']}).status_code, 400)
         self.assertEqual(self.submit({'decision':'reject','expected_revision':'bad'}).status_code, 400)
         self.assertEqual(self.store.group['status'], 'open')
     def test_no_eligible_dates_disables_add_but_keeps_whole_offer_rejection(self):

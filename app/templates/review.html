@@ -1,0 +1,93 @@
+{% macro field(name, label, type="text", required=false) %}
+  <label class="field">
+    <span>{{ label }}</span>
+    <input name="{{ name }}" type="{{ type }}" value="{{ p.fields[name] or '' }}"
+           data-original="{{ p.original[name] or '' }}"
+           {% if type == 'time' %}step="any"{% elif name == 'title' %}maxlength="300"{% endif %}
+           {% if required %}required{% endif %}
+           {% if p.errors.get(name) %}aria-invalid="true" aria-describedby="error-{{ p.id }}-{{ name }}"{% endif %}>
+    {% if p.errors.get(name) %}<span class="field-error" id="error-{{ p.id }}-{{ name }}">{{ p.errors[name] }}</span>{% endif %}
+  </label>
+{% endmacro %}
+<article class="proposal" data-proposal-id="{{ p.id }}" {% if card %}id="{{ card.anchor }}" tabindex="-1"{% endif %}>
+  <div class="proposal-heading">
+    <div>
+      <span class="status-tag">{{ 'Wybrany termin wymaga sprawdzenia' if p.selected_for_offer else
+          ('Odwołanie wydarzenia' if p.kind == 'cancel' else 'Do sprawdzenia') }}</span>
+      <h2>{{ p.title or 'Termin do ustalenia' }}</h2>
+      {% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}
+    </div>
+    <a href="/messages/{{ p.message_id|urlencode }}">Otwórz wiadomość</a>
+  </div>
+  <p>{{ p.review_reason or 'Potwierdź szczegóły przed zapisaniem w kalendarzu.' }}</p>
+  {% if p.source_quote %}<blockquote>{{ p.source_quote }}</blockquote>{% endif %}
+  {% if p.agenda_context %}
+    {% set agenda = p.agenda_context %}
+    <section aria-label="Źródła i proponowana zmiana działania">
+      {% if agenda.existing %}<p><a href="/actions/{{ agenda.existing.id|urlencode }}">Wspólne działanie i zachowane decyzje</a></p>{% endif %}
+      <h3>Wszystkie źródła działania</h3>
+      {% for source in agenda.sources if source %}
+        <p><a href="/sources/{{ source.id|urlencode }}">{{ source_kinds.get(source.kind, 'Źródło') }} · {{ source.title }}</a></p>
+      {% else %}<p>Brak dostępnych źródeł do wyświetlenia.</p>{% endfor %}
+      {% if p.kind in ('update', 'cancel') %}
+        <h3>{{ 'Obecny zapis → po potwierdzeniu odwołania' if p.kind == 'cancel' else 'Obecny zapis → proponowane wartości' }}</h3>
+        <p class="muted">Porównanie z ostatnim zapisanym odczytem kalendarza. Synchronizacja sprawdzi wpis przed wykonaniem decyzji.</p>
+        {% if agenda.has_baseline %}
+          {% for change in agenda.changes %}<p>{{ change.label }} · {{ change.before }} → {{ change.after }}</p>
+          {% else %}<p>Brak różnic w porównywanych polach.</p>{% endfor %}
+        {% else %}<p>Brak zapisanego stanu wpisu do porównania.</p>{% endif %}
+      {% endif %}
+    </section>
+  {% endif %}
+  {% if p._stale %}
+    <p role="alert">Źródło lub powiązanie tej propozycji nie jest już aktualne. Sprawdź najnowszą analizę.</p>
+  {% else %}
+  <form method="post" action="/proposals/{{ p.id|urlencode }}" class="decision-form" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="expected_revision" value="{{ p.revision }}">
+    <input type="hidden" name="offset" value="{{ review_offset }}">
+    {% if p.errors %}<p role="alert" class="error">Popraw zaznaczone pola. Decyzja nie została zapisana.</p>{% endif %}
+    {% set blocked = p.blocked_offer or p.blocked_by_group_decision %}
+    {% if p.blocked_offer %}
+      <p>Ta opcja zmienia skład istniejącej oferty i wymaga sprawdzenia całej oferty. Nie można zatwierdzić jej osobno.</p>
+      <p><a href="/messages/{{ p.blocked_offer_message_id|urlencode }}">Otwórz pełną ofertę i wiadomość źródłową</a></p>
+    {% elif p.blocked_by_group_decision %}
+      <p>Ta propozycja wymaga ręcznego sprawdzenia po wcześniejszej decyzji o ofercie. Możesz odrzucić nową propozycję.</p>
+      <p>{{ p.start|human_date }}{% if p.end %} – {{ p.end|human_date }}{% endif %}</p>
+      {% if p.description %}<p>{{ p.description }}</p>{% endif %}
+    {% elif p.kind == 'cancel' %}
+      <p>Do chwili potwierdzenia odwołania wpis pozostaje w kalendarzu.</p>
+    {% else %}
+      {{ field('title', 'Tytuł', required=true) }}
+      {% if p.temporal_kind in ('deadline', 'reminder') %}
+        <input type="hidden" name="all_day" value="true">
+        <div class="form-grid">
+          {{ field('start', 'Dzień terminu', 'date', true) }}
+          {% if p.temporal_kind == 'deadline' %}{{ field('due_time', 'Godzina graniczna (opcjonalnie)', 'time') }}{% endif %}
+        </div>
+        <p class="hint">W kalendarzu będzie to wpis całodniowy.{% if p.temporal_kind == 'deadline' %} Godzina podaje, do kiedy trzeba zdążyć. Obowiązuje czas w Polsce.{% endif %}</p>
+      {% else %}
+        <label class="checkbox"><input type="checkbox" name="all_day" value="true"
+            data-original="{{ 'true' if p.original.all_day else 'false' }}" {% if p.fields.all_day %}checked{% endif %}> Termin całodniowy</label>
+        <div class="form-grid">
+          {{ field('start', 'Początek', 'date', true) }}
+          {{ field('start_time', 'Godzina rozpoczęcia', 'time') }}
+          {{ field('end', 'Ostatni dzień (włącznie)', 'date') }}
+          {{ field('end_time', 'Godzina zakończenia', 'time') }}
+        </div>
+        <p class="hint">Czas w Polsce. Przy terminie całodniowym pomijamy godziny. Pozostaw oba pola końca puste, aby przyjąć jeden dzień lub 60 minut.</p>
+        {% if p.default_duration %}<p class="hint">Koniec oszacowano na godzinę po początku. Po zmianie początku przesunie się razem z nim.</p>{% endif %}
+      {% endif %}
+    {% endif %}
+    <div class="actions">
+      {% if not blocked %}
+        <button class="primary" name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
+          {{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}
+        </button>
+      {% endif %}
+      <button class="subtle" name="action" value="reject" formnovalidate>Odrzuć propozycję</button>
+      {% if not blocked and p.kind != 'cancel' %}<button type="reset" class="subtle">Przywróć wartości</button>{% endif %}
+    </div>
+  </form>
+  {% endif %}
+</article>

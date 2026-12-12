@@ -84,9 +84,9 @@ def requires_registration(message):
     return bool(re.search(r'\b(?:zapis(?:y|ów|ach|anie|ania|ać|ac|ać)|zarejestr\w*|sign[ -]?up|registration required|requires registration|potwierdzeni\w*\s+udział\w*|potwierdzeni\w*\s+udzial\w*|zgłoszeni\w*\s+(?:na|do)\s+zaję\w*|zgloszeni\w*\s+(?:na|do)\s+zaje\w*)\b', text, re.IGNORECASE))
 
 
-def librus_title(value):
+def librus_title(value, *, limit=241):
     title = re.sub(r'^(?:\[(?:Szkoła|Librus)\]\s*)+', '', str(value or '').strip(), flags=re.IGNORECASE)
-    return '[Librus] ' + title[:241]
+    return '[Librus] ' + title[:limit]
 
 
 def synchronization_label(stamp):
@@ -218,7 +218,10 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
     if activity_scope not in ('school', 'extracurricular', 'unknown'):
         raise ValueError('Unsupported activity scope.')
     proposal = {key: data.get(key) for key in ('kind', 'title', 'description', 'start', 'end', 'all_day', 'confidence', 'needs_review', 'review_reason', 'source_quote', 'event_id')}
-    proposal.update(kind=kind, title=str(data.get('title') or '').strip()[:250], description=str(data.get('description') or '')[:10000],
+    # Preserve the planner's title budget. Human edits allow 300 characters
+    # before the application prefix and the generated deadline label.
+    title_limit = 300 if data.get('user_approved') is True else 241
+    proposal.update(kind=kind, title=str(data.get('title') or '').strip()[:title_limit + 9], description=str(data.get('description') or '')[:10000],
                     all_day=data.get('all_day') is True, confidence=data.get('confidence', 'low'),
                     needs_review=data.get('needs_review') is True, review_reason=str(data.get('review_reason') or '')[:1000],
                     source_quote=str(data.get('source_quote') or '')[:4000], default_duration=False,
@@ -237,7 +240,7 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
         return proposal
     if not proposal['title']:
         raise ValueError('An event title is required.')
-    proposal['title'] = librus_title(proposal['title'])
+    proposal['title'] = librus_title(proposal['title'], limit=title_limit)
     due = None
     if temporal_kind == 'deadline':
         if not proposal['all_day'] or not isinstance(proposal['start'], str) or len(proposal['start']) != 10:
@@ -247,10 +250,11 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
             if due.date().isoformat() != proposal['start']:
                 raise ValueError('Deadline timestamp and calendar day do not match.')
             proposal['due_at'] = due.isoformat()
-            title = librus_title(without_deadline_title_label(str(data['title']).strip()))
+            title = librus_title(without_deadline_title_label(str(data['title']).strip()), limit=title_limit)
             label = deadline_label(due)
             suffix = ' — ' + label
-            proposal['title'] = title if label in title else title[:250 - len(suffix)].rstrip() + suffix
+            base = title if proposal['user_approved'] else title[:250 - len(suffix)]
+            proposal['title'] = title if label in title else base.rstrip() + suffix
             detail = deadline_detail(due)
             if detail not in proposal['description']:
                 proposal['description'] = (proposal['description'].rstrip() + '\n' + detail).lstrip()
@@ -306,7 +310,7 @@ def event_body(proposal, message, marker, synchronization_started_at=None):
     start, end = {field: proposal['start']}, {field: proposal['end']}
     if not proposal['all_day']:
         start['timeZone'] = end['timeZone'] = 'Europe/Warsaw'
-    return {'summary': librus_title(proposal['title']), 'description': synchronization_description(description + source, synchronization_started_at or utcnow(), marker), 'start': start, 'end': end,
+    return {'summary': librus_title(proposal['title'], limit=None if proposal.get('user_approved') else 241), 'description': synchronization_description(description + source, synchronization_started_at or utcnow(), marker), 'start': start, 'end': end,
             'reminders': {'useDefault': False, 'overrides': [{'method': 'popup', 'minutes': value} for value in ([360] if proposal['all_day'] else [1440, 60])]},
             }
 
@@ -904,7 +908,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         item.update(kind='update', event_id=event_id)
         return True
 
-    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None):
+    def review_snapshot(self, proposal_id):
+        from .review_form import review_record
+        with self.lock, self._group_snapshot():
+            row = self.db.execute('SELECT * FROM proposals WHERE id=?', (str(proposal_id),)).fetchone()
+            return review_record(self, row) if row else None
+
+    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None, expected_revision=None):
         if decision not in ('approve','ignore','confirm_cancel'):
             raise ValueError('Decision must be approve, ignore, or confirm_cancel.')
         with self.lock, self.db:
@@ -912,6 +922,9 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             # waiting writer could restore a stale pre-supersession payload.
             self.db.execute('BEGIN IMMEDIATE')
             row = self.db.execute('SELECT * FROM proposals WHERE id=?', (str(proposal_id),)).fetchone()
+            if expected_revision is not None:
+                from .review_form import check_revision, review_record
+                check_revision(review_record(self, row) if row else None, expected_revision)
             if not row:
                 raise ValueError('Unknown proposal.')
             if json.loads(row['payload']).get('blocked_by_offer_group') and decision != 'ignore':
@@ -955,6 +968,9 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     item['deletion_approved'] = True
                 item.update(confidence='high', needs_review=False, review_reason='', user_approved=True)
                 item = {**normalize_proposal(item, current), 'id': row['id'], 'message_id': row['message_id']}
+                if expected_revision is not None and item['status'] == 'ignored':
+                    from .review_form import PastReview
+                    raise PastReview()
                 edited_fields = patch.keys() | {'default_duration'} if 'end' in patch else patch.keys()
                 item['user_edited'] = item['user_edited'] or any(
                     item.get(field) != original.get(field) for field in edited_fields)

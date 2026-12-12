@@ -7,6 +7,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from app.web import create_app
+from test_review_forms import ProposalInputs
 
 
 class FakeStore:
@@ -39,7 +40,11 @@ class FakeStore:
         return next((item for item in self.list_proposals() if item['id'] == key), None)
     def set_writes_paused(self, paused):
         self.paused = paused
-    def resolve_proposal(self, key, action, changes):
+    def review_snapshot(self, key):
+        return self.get_proposal(key)
+    def resolve_proposal(self, key, action, changes, *, current=None, expected_revision=None):
+        from app.review_form import check_revision
+        check_revision(self.review_snapshot(key), expected_revision)
         self.decisions.append((key,action,changes))
     def request_sync(self):
         self.requested=True
@@ -250,9 +255,10 @@ class WebTests(unittest.TestCase):
         self.assertTrue(self.store.requested)
         self.assertEqual(self.calls,['sync'])
     def test_cancel_requires_explicit_confirmation(self):
-        self.assertEqual(self.submit('/proposals/p1',{'action':'approve'}).status_code,400)
+        fields = ProposalInputs('/proposals/p1', self.client.get('/review').text).fields
+        self.assertEqual(self.submit('/proposals/p1',{**fields, 'action':'approve'}).status_code,400)
         self.assertEqual(self.store.decisions,[])
-        self.assertEqual(self.submit('/proposals/p1',{'action':'confirm_cancel'}).status_code,303)
+        self.assertEqual(self.submit('/proposals/p1',{**fields, 'action':'confirm_cancel','title':'Nie stosuj zmian'}).status_code,303)
         self.assertEqual(self.store.decisions,[('p1','confirm_cancel',{})])
     def test_connector_and_google_event_shapes_render(self):
         self.store.list_events = lambda: [
@@ -267,7 +273,9 @@ class WebTests(unittest.TestCase):
 
     def test_review_renders_and_rejection_maps_to_ignore(self):
         self.assertEqual(self.client.get('/review').status_code,200)
-        self.assertEqual(self.submit('/proposals/p1',{'action':'reject'}).status_code,303)
+        fields = ProposalInputs('/proposals/p1', self.client.get('/review').text).fields
+        self.assertEqual(self.submit('/proposals/p1',{'action':'reject'}).status_code,400)
+        self.assertEqual(self.submit('/proposals/p1',{**fields, 'action':'reject'}).status_code,303)
         self.assertEqual(self.store.decisions[0][1],'ignore')
 
     def test_status_shows_success_attempt_result_duration_and_backlog(self):
@@ -358,8 +366,8 @@ class RealStoreIntegrationTests(unittest.TestCase):
                                      ('reject', 'ignored', 'user_rejected')):
             with self.subTest(choice=choice):
                 store, client, endpoint = self.review_backlog('ignored')
-                client.get('/review')
-                response = client.post(endpoint, data={'csrf': client.cookies['librus_csrf'], 'action': choice},
+                fields = ProposalInputs(endpoint, client.get('/review').text).fields
+                response = client.post(endpoint, data={**fields, 'action': choice},
                                        headers={'origin': 'http://testserver'}, follow_redirects=False)
                 self.assertEqual(response.status_code, 303)
                 proposal, = [p for p in store.list_proposals(limit=101) if p['id'] == endpoint.rsplit('/', 1)[1]]
@@ -381,7 +389,9 @@ class RealStoreIntegrationTests(unittest.TestCase):
                               base_url='http://testserver',client=('127.0.0.1',1234))
             self.assertEqual(client.get('/review').status_code,200)
             token=client.cookies['librus_csrf']
-            response=client.post('/proposals/'+proposal['id'],data={'csrf':token,'action':'approve'},
+            path = '/proposals/' + proposal['id']
+            fields = ProposalInputs(path, client.get('/review').text).fields
+            response=client.post(path,data={**fields,'action':'approve'},
                                  headers={'origin':'http://testserver'},follow_redirects=False)
             self.assertEqual(response.status_code,303)
             response=client.post('/writes',data={'csrf':token,'paused':'false'},

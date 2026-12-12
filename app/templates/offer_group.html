@@ -7,7 +7,7 @@
   <p>{% if group.status == 'open' %}To jedna oferta z alternatywnymi terminami. Wybierz jeden termin, aby dodać go do kalendarza, albo odrzuć całą ofertę.{% elif group.status == 'selected' %}Wybrano jeden termin tej oferty. Pozostałe opcje są zamknięte.{% else %}Odrzucono wszystkie terminy tej oferty.{% endif %}</p>
   {% if group.source_evidence %}<blockquote>{{ group.source_evidence }}</blockquote>{% endif %}
   {% if group.stale %}<p class="error">Treść wiadomości lub stan oferty się zmieniły. Oferta wymaga ponownej analizy.</p>{% endif %}
-  <form method="post" action="/api/proposal-groups/{{ group.id|urlencode }}/decision">
+  <form class="decision-form" method="post" action="/api/proposal-groups/{{ group.id|urlencode }}/decision">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="expected_revision" value="{{ group.revision }}">
     <input type="hidden" name="return_to" value="{{ return_to }}">

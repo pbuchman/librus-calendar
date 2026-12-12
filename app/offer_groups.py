@@ -210,9 +210,15 @@ class ProposalGroupsMixin:
         message = self.db.execute('SELECT payload_hash,status FROM messages WHERE id=?', (row['message_id'],)).fetchone()
         result['stale'] = not message or message['payload_hash'] != row['source_hash'] or message['status'] == 'retained'
         result['members'] = []
-        for member in self.db.execute('''SELECT p.* FROM proposals p JOIN proposal_group_members m ON m.proposal_id=p.id
-                                       WHERE m.group_id=? ORDER BY m.position,p.id''', (row['id'],)):
-            item = self._proposal(member)
+        members = [self._proposal(member) for member in self.db.execute(
+            '''SELECT p.* FROM proposals p JOIN proposal_group_members m ON m.proposal_id=p.id
+                WHERE m.group_id=? ORDER BY m.position,p.id''', (row['id'],))]
+        # An agenda offer may have several sources behind its primary message.
+        # This is also checked under BEGIN IMMEDIATE when a parent chooses.
+        if row['status'] == 'open' and any(item.get('agenda_sources') and self._source_write_reason(item)
+                                           for item in members):
+            result['stale'] = True
+        for item in members:
             reason = ''
             if result['stale']:
                 reason = 'stale'

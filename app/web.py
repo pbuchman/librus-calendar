@@ -15,6 +15,7 @@ from .core import deadline_datetime, without_deadline_title_label
 from .dev_socket import is_unix_request, unix_serve_authority
 from .google_oauth import CALLBACK_PATH, FLOW_LIFETIME, CalendarPanel, GoogleOAuthError
 from .runtime_contract import RuntimeFailure
+from .review_form import PastReview, check_revision, form_values, parse_review, revision_for
 from .sentrybox import OAUTH_FAILURES
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -336,7 +337,8 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             response.delete_cookie(google_integration.session_cookie, httponly=True, secure=True, samesite='lax')
             return response
 
-    def page(request, section='messages', selected=None, notice=None, extra=None, review_offset=0):
+    def page(request, section='messages', selected=None, notice=None, extra=None, review_offset=0,
+             status_code=200, draft=None):
         cookie_name = csrf_cookie(request.state.serve_authority)
         csrf = request.cookies.get(cookie_name) or secrets.token_urlsafe(32)
         decision_at = clock()
@@ -360,6 +362,15 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                             and member['id'] == group['selected_proposal_id'] and member['status'] == 'review']
         proposals.extend(selected_reviews)
         for item in proposals:
+            if section == 'review' and item['status'] == 'review':
+                snapshot = store.review_snapshot(item['id'])
+                if snapshot:
+                    item.update(snapshot)
+                item['revision'] = revision_for(item)
+                invalid = draft and draft['id'] == item['id'] and draft['revision'] == item['revision']
+                item['errors'] = draft['errors'] if invalid else {}
+                item['original'] = form_values(item)
+                item['fields'] = form_values(item, draft['form']) if invalid else item['original']
             group_id = item.get('blocked_by_offer_group')
             original = store.get_proposal_group(group_id, current=decision_at) if group_id else None
             membership = store.get_proposal_group_for_proposal(item['id'], current=decision_at) if item.get('alternative_group') else None
@@ -392,6 +403,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                    'status': status, 'review_count': review_count, 'messages': store.list_messages(),
                    'events': events, 'proposals': proposals, 'proposal_groups': open_groups,
                    'selected_groups': selected_groups,
+                   'review_offset': review_offset,
                    'review_previous': max(0, review_offset - REVIEW_PAGE_SIZE) if review_offset else None,
                    'review_next': review_offset + REVIEW_PAGE_SIZE if review_more else None,
                    'selected': selected, 'notice': notice or request.query_params.get('notice'),
@@ -409,7 +421,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 panel = CalendarPanel('unavailable')
             context['google_calendar'] = panel
             context['calendar_label'] = panel.calendar_id or 'Nie skonfigurowano'
-        response = templates.TemplateResponse(request=request, name='inbox.html', context=context)
+        response = templates.TemplateResponse(request=request, name='inbox.html', context=context, status_code=status_code)
         response.set_cookie(cookie_name, csrf, httponly=True, secure=not allow_local,
                             samesite='strict', max_age=86400)
         return response
@@ -591,15 +603,23 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
     @application.post('/api/proposal-groups/{group_id}/decision')
     async def resolve_group(request: Request, group_id: str):
         form = await request.form()
+        if any(len(form.getlist(key)) != 1 for key in form):
+            raise HTTPException(400, 'Wybierz jedną decyzję.')
         decision = str(form.get('decision', ''))
-        proposal_id = str(form.get('proposal_id', '')).strip() or None
+        proposal_id = (str(form.get('proposal_id', '')).strip() or None) if decision == 'select' else None
         if decision not in {'select', 'reject'} or (decision == 'select' and not proposal_id):
             raise HTTPException(400, 'Wybierz jeden termin albo odrzuć całą ofertę.')
         decision_at = clock()
         try:
             revision = int(str(form.get('expected_revision', '')))
+            group = store.get_proposal_group(group_id, current=decision_at)
+            if not group or group['status'] != 'open' or group['stale'] or group['revision'] != revision:
+                return conflict(request)
             store.resolve_proposal_group(group_id, decision, proposal_id=proposal_id, expected_revision=revision, current=decision_at)
         except (ValueError, KeyError):
+            active = store.get_proposal_group(group_id, current=decision_at)
+            if not active or active['status'] != 'open' or active['stale']:
+                return conflict(request)
             raise HTTPException(400, 'Nie można zapisać tej decyzji. Odśwież ofertę i sprawdź dostępne terminy.') from None
         target = '/review'
         return_to = str(form.get('return_to', ''))
@@ -609,27 +629,38 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             target = '/messages/' + quote(str(group['message_id']), safe='')
         return RedirectResponse(target + '?notice=resolved', status_code=303)
 
+    def conflict(request, proposal_id=None):
+        latest = store.get_proposal(proposal_id) if proposal_id else None
+        return page(request, section='review', status_code=409, extra={
+            'conflict': True, 'current_proposal': latest,
+        })
+
     @application.post('/proposals/{proposal_id}')
     async def resolve(request: Request, proposal_id: str):
         form = await request.form()
         action = str(form.get('action', ''))
-        if action not in {'approve', 'reject', 'confirm_cancel'}:
-            raise HTTPException(400, 'Nieprawidłowa operacja.')
-        changes = {key: str(form[key]).strip() for key in ('title', 'start')
-                   if key in form and str(form[key]).strip()}
-        if 'end' in form:
-            changes['end'] = str(form['end']).strip() or None
-        if 'due_time' in form:
-            changes['due_time'] = str(form['due_time']).strip()
-        if 'edit_dates' in form:
-            changes['all_day'] = form.get('all_day') == 'true'
+        revision = str(form.get('expected_revision', ''))
+        if (action not in {'approve', 'reject', 'confirm_cancel'} or len(form.getlist('action')) != 1
+                or not revision or len(form.getlist('expected_revision')) != 1):
+            raise HTTPException(400, 'Brak jednoznacznej decyzji lub wersji formularza.')
         try:
-            proposal = store.get_proposal(proposal_id)
-            if not proposal or (proposal.get('kind') == 'cancel' and action == 'approve'):
-                raise ValueError('Cancellation requires explicit confirmation')
-            store.resolve_proposal(proposal_id, 'ignore' if action == 'reject' else action, changes)
+            proposal = store.review_snapshot(proposal_id)
+            check_revision(proposal, revision)
+            if action != 'reject' and (proposal.get('kind') == 'cancel') != (action == 'confirm_cancel'):
+                raise HTTPException(400, 'Odwołanie wymaga osobnego potwierdzenia.')
+            changes, errors = parse_review(form, proposal)
+            if not errors:
+                store.resolve_proposal(proposal_id, 'ignore' if action == 'reject' else action, changes,
+                                       current=clock(), expected_revision=revision)
+        except PastReview:
+            errors = {'start': 'Termin już minął. Popraw datę albo odrzuć propozycję.'}
         except (ValueError, KeyError, OverflowError):
-            raise HTTPException(400, 'Nie można zapisać tej decyzji. Sprawdź daty i stan propozycji.') from None
+            return conflict(request, proposal_id)
+        if errors:
+            offset = str(form.get('offset', '0'))
+            return page(request, section='review', status_code=422,
+                        review_offset=int(offset) if offset.isdecimal() and len(offset) < 10 else 0,
+                        draft=dict(id=proposal_id, errors=errors, form=form, revision=revision))
         return RedirectResponse('/review?notice=resolved', status_code=303)
 
     if sentrybox is not None:
