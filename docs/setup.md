@@ -90,13 +90,10 @@ For an explicitly planned migration from the exact known legacy units, preserve 
 
 This starts web/monitor only. Keep writes paused until first-run acceptance, then enable the hourly timer and run normal verification. Only explicit migration replaces known legacy units and disables/removes their backup service/timer; unrelated administrator units are refused. No installer or deployment creates a database copy. Backups are intentionally disabled by `backup_enabled=false` and `LIBRUS_BACKUP_ENABLED=0`.
 
-The web server binds to `127.0.0.1:8795`. `web.env` holds the exact `LIBRUS_TAILSCALE_OWNER`, `LIBRUS_ALLOWED_HOSTS` and `LIBRUS_ALLOW_LOCAL=0`. Preserve an existing private Tailscale Serve route on HTTPS 8445 and any other routes. For a newly configured host the route is:
-
-```sh
-tailscale serve --bg --https=8445 --yes http://127.0.0.1:8795
-```
-
-Restrict access to the configured owner, never enable Funnel, and use a separate port for development. Service Codex executable/model/connector configuration must match the authenticated runtime available on that host.
+For new instances use [the private Unix socket setup](direct-integrations.md).
+Existing loopback deployments on `127.0.0.1:8795` require a separately verified,
+root-owned ingress record before activating Google OAuth. Preserve existing
+Tailscale Serve routes. Never enable Funnel for the school panel.
 
 ## Netdata monitoring
 

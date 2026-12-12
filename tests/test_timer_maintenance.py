@@ -69,6 +69,7 @@ class TimerMaintenanceTests(unittest.TestCase):
         with patch.object(deploy, 'validate_release', return_value=self.release), \
              patch.object(deploy, 'package_probe'), patch.object(deploy, 'preflight_units'), \
              patch.object(deploy, 'preflight_runtime_config', return_value=AppConfig(state_path=self.home/'new.sqlite3')), \
+             patch.object(deploy, 'check_manager_environment'), \
              patch.object(deploy, 'preflight_effective_units'), patch.object(deploy, 'install_units'), \
              patch.object(deploy, 'service_state', side_effect=self.service_state), \
              patch.object(deploy, 'command', side_effect=self.command):
