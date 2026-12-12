@@ -47,8 +47,11 @@ LEGACY_COMMIT_TIPS = (
     '95aeb36524bfd0c193dfdd5925b94173c4f4ae5f',
     '351f7c2e683859b1484d5a62875462345352572d',
 )
-# GitHub generated the identity headers of the published PR #29 merge.
-HISTORICAL_IDENTITY_EXCEPTION = 'e92d5216c965db6f3799b3ca6702f1f041325ae7'
+# GitHub generated the identity headers of these published merges.
+HISTORICAL_IDENTITY_EXCEPTIONS = frozenset({
+    'e92d5216c965db6f3799b3ca6702f1f041325ae7',  # PR #29
+    '99f8673621506b55065a6501306b9bb60170bcea',  # PR #31
+})
 IPV4 = re.compile(r'(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])')
 HOME_PATH = re.compile(r'(?:/Use' + r'rs/|/ho' + r'me/|[A-Za-z]:\\Users\\)'
                        r'(?!USER\b|example\b|runner\b)[^\s/\\"\'<>]+', re.I)
@@ -171,7 +174,7 @@ class Scanner:
         text = git(self.root, '--no-replace-objects', 'cat-file', 'commit', commit).decode('utf-8', errors='replace')
         headers, _, _ = text.partition('\n\n')
         identities = list(COMMIT_IDENTITY.finditer(headers))
-        historical_identity = (commit == HISTORICAL_IDENTITY_EXCEPTION
+        historical_identity = (commit in HISTORICAL_IDENTITY_EXCEPTIONS
                                and [match[1] for match in identities] == ['author', 'committer'])
         allowed_email_spans = frozenset(match.span('email') for match in identities
                                         if historical_identity or match['email'] == PROJECT_COMMIT_EMAIL)
