@@ -292,7 +292,7 @@ class PublicTreeTests(unittest.TestCase):
         self.git('merge', '-q', '--no-ff', '--no-edit', 'side', env=identities)
         merge = self.git('rev-parse', 'HEAD')
         with (patch('scripts.check_public_tree.LEGACY_COMMIT_TIPS', (legacy,)),
-              patch('scripts.check_public_tree.HISTORICAL_IDENTITY_EXCEPTION', merge)):
+              patch('scripts.check_public_tree.HISTORICAL_IDENTITY_EXCEPTIONS', frozenset({merge}))):
             for flags in (('--all-history',), ('--check-commit-identity',)):
                 code, output = self.run_scan(*flags)
                 self.assertEqual(code, 0, output)
@@ -321,7 +321,7 @@ class PublicTreeTests(unittest.TestCase):
         self.write('README.md', 'clean')
         self.commit()
         self.write('README.md', 'working copy with ' + address)
-        with patch('scripts.check_public_tree.HISTORICAL_IDENTITY_EXCEPTION', commit):
+        with patch('scripts.check_public_tree.HISTORICAL_IDENTITY_EXCEPTIONS', frozenset({commit})):
             code, output = self.run_scan('--all-history')
         self.assertEqual(code, 1)
         for line in (2, 3, 5):
