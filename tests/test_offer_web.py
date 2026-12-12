@@ -164,3 +164,34 @@ class OfferWebTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OfferClockWebTests(unittest.TestCase):
+    def test_eligibility_decision_and_redirect_use_application_clock(self):
+        from pathlib import Path
+        import tempfile
+        from app.core import AppStore
+        from test_offer_groups import MESSAGE, NOW, option
+
+        with tempfile.TemporaryDirectory() as temp:
+            store = AppStore(Path(temp) / 'fixture.sqlite3', config=TEST_CONFIG)
+            self.addCleanup(store.close)
+            store.save_message(MESSAGE)
+            store.save_proposals(MESSAGE['id'], [option(), option('2030-03-12T16:00:00+01:00')], NOW)
+            group, = store.list_proposal_groups(current=NOW)
+            application = create_app(store, lambda: None, config=TEST_CONFIG, now=lambda: NOW)
+            origin = 'https://' + TEST_CONFIG.allowed_hosts[0]
+            with TestClient(application, base_url=origin, client=('127.0.0.1', 1234),
+                            headers={'Tailscale-User-Login': TEST_CONFIG.tailscale_owner}) as client:
+                case, = client.get('/api/proposal-groups').json()
+                self.assertTrue(all(option['eligible'] for option in case['members']))
+                review = client.get('/review').text
+                self.assertNotIn('Termin minął', review)
+                chosen = case['members'][0]['id']
+                response = client.post('/api/proposal-groups/' + group['id'] + '/decision',
+                    data={'csrf': client.cookies['__Host-librus_csrf'], 'decision': 'select',
+                          'proposal_id': chosen, 'expected_revision': str(group['revision']), 'return_to': 'message'},
+                    headers={'origin': origin}, follow_redirects=False)
+                self.assertEqual(response.status_code, 303)
+                self.assertIn('/messages/' + MESSAGE['id'], response.headers['location'])
+                self.assertEqual(store.get_proposal_group(group['id'], current=NOW)['selected_proposal_id'], chosen)

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from app.agenda import materialize_plan, validate_agenda_plan, agenda_prompt
-from app.codex_runtime import RuntimeFailure
+from legacy_codex_runtime import RuntimeFailure
 from app.core import normalize_proposal
 from app.preferences import (enable_preferences, preference_snapshot, preference_status,
                              authorizes_participation, CONTEXT_EXAMPLES)

@@ -370,8 +370,6 @@ class SyncController:
                 reset_batch_retry = getattr(self.runtime, 'reset_batch_retry_budget', None)
                 if reset_batch_retry is not None:
                     reset_batch_retry(deadline=self._run_deadline)
-                from .codex_diagnostics import PrivateCodexCapture
-                self.runtime.private_diagnostic_capture = PrivateCodexCapture(self.store.path)
                 self.runtime.invocation_sink = self._record_attempt
                 self._stage('calendar_probe')
                 self.runtime.probe_attempt_sink = lambda attempt: self.store.record_probe_attempt(self.run_id, attempt)
@@ -532,7 +530,8 @@ class SyncController:
     def _run(self, dry_run, current, result):
         from .agenda import AgendaPlanner, read_calendar, agenda_summary
         from .planner_incidents import execution_status, incident_error_code, operation_action
-        planner = AgendaPlanner(self.store, self.runtime)
+        planner = AgendaPlanner(self.store, self.runtime, provider=getattr(self.runtime, 'planner', None),
+                                projection=getattr(self.runtime, 'planner_projection', None))
         if dry_run:
             self._stage('analysis')
             result.update(status='dry_run', agenda=agenda_summary(planner.run(current, preview=True)))
@@ -552,7 +551,9 @@ class SyncController:
             fields = dict(action=operation_action(operation), position=position, dispatch_mode=mode)
             incidents.checkpoint('planner', 'dispatch')
             try:
-                outcome = self.runtime.execute(operation)
+                reconcile = getattr(self.runtime, 'reconcile', None)
+                outcome = (reconcile(operation) if mode == 'read_only' and reconcile is not None
+                           else self.runtime.execute(operation))
             except Exception as error:
                 incidents.emit('planner', 'dispatch', 'runtime_exception', 'unknown',
                                error_code=incident_error_code(error), **fields)
@@ -567,6 +568,8 @@ class SyncController:
         calendar = read_calendar(self.store, self.runtime)
         self.recovery.add('calendar_read')
         incidents.checkpoint('planner', 'reconcile')
+        if getattr(self.runtime, 'direct_calendar', False):
+            self.store.hold_legacy_attempts()
         unknown = self.store.reconcile_operations(self.max_messages)
         delivery_settled = False
         incidents.observe('planner', 'reconcile', 'unknown_selected', 'selected',
@@ -590,7 +593,8 @@ class SyncController:
         self._stage('queue')
         incidents.checkpoint('planner', 'queue')
         try:
-            queued = self.store.queue_operations(current)
+            queued = (self.store.queue_operations(current, direct_calendar=True)
+                      if getattr(self.runtime, 'direct_calendar', False) else self.store.queue_operations(current))
         except Exception as error:
             incidents.emit('planner', 'queue', 'queue_failed', 'failed', error_code=incident_error_code(error))
             raise
@@ -602,8 +606,14 @@ class SyncController:
                 incidents.observe('planner', 'queue', 'pending_selected', 'selected',
                                   operation_count=len(pending), limit=self.max_messages)
                 for position, operation in enumerate(pending, 1):
-                    if operation.get('action') == 'cancel' and (operation.get('prior_snapshot') or {}).get('_content_pruned'):
-                        from .codex_runtime import event_fingerprint
+                    action_name = operation.get('action')
+                    prior = operation.get('prior_snapshot') or {}
+                    direct = getattr(self.runtime, 'direct_calendar', False)
+                    hydrate = (action_name == 'cancel' and prior.get('_content_pruned') or
+                        direct and action_name in ('update', 'cancel')
+                        and (prior.get('_content_pruned') or not {'status', 'visibility', 'organizer'} <= prior.keys()))
+                    if hydrate:
+                        from .runtime_contract import event_fingerprint
                         incidents.checkpoint('planner', 'cancel_preflight')
                         preflight_step = 'read'
                         try:
@@ -612,7 +622,7 @@ class SyncController:
                             fingerprint = event_fingerprint(snapshot, self.store.config.calendar_owner)
                             if fingerprint != operation.get('expected_fingerprint'):
                                 incidents.observe('planner', 'cancel_preflight', 'baseline_changed', 'review',
-                                                  action='cancel', position=position)
+                                                  action=action_name, position=position)
                                 preflight_step = 'review_commit'
                                 record(operation, {'status': 'review', 'error': 'manual_edit_conflict',
                                     'event_id': snapshot.get('id'), 'snapshot': snapshot,
@@ -620,16 +630,16 @@ class SyncController:
                                 result['operations_review'] += 1
                                 continue
                             preflight_step = 'hydrate'
-                            operation = self.store.hydrate_cancel_operation(operation['operation_id'], snapshot)
+                            operation = self.store.hydrate_owned_operation(operation['operation_id'], snapshot, action=action_name)
                         except Exception as error:
                             incidents.emit('planner', 'cancel_preflight', 'baseline_unverified', 'blocked',
-                                           action='cancel', position=position, error_code=incident_error_code(error),
+                                           action=action_name, position=position, error_code=incident_error_code(error),
                                            preflight_step=preflight_step)
-                            record(operation, {'status': 'failed', 'error': 'Cancellation baseline could not be verified; no write attempted.'}, position)
+                            record(operation, {'status': 'failed', 'error': 'Owned event baseline could not be verified; no write attempted.'}, position)
                             self.impact.add('calendar_read' if preflight_step == 'read' else 'delivery')
                             continue
                         incidents.observe('planner', 'cancel_preflight', 'baseline_hydrated', 'ready',
-                                          action='cancel', position=position)
+                                          action=action_name, position=position)
                     if not self.store.claim_operation(operation['operation_id'], expected_operation=operation,
                                                       incident_position=position):
                         continue

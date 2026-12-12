@@ -8,7 +8,7 @@ import sqlite3
 
 from app.agenda import agenda_prompt, validate_agenda_plan, MAX_INPUT_BYTES
 from app.agenda_incremental import assemble_incremental_snapshot, LEDGER_SCHEMA, source_version
-from app.codex_runtime import RuntimeFailure
+from legacy_codex_runtime import RuntimeFailure
 from app.core import digest
 from test_agenda import AgendaTests, NOW, action, item, plan
 
@@ -143,7 +143,7 @@ class IncrementalSelectionTests(AgendaTests):
             self.incremental()
 
     def test_old_decisions_do_not_select_bodies_new_decision_does_then_checkpoint_quiets(self):
-        from app.codex_runtime import event_fingerprint
+        from legacy_codex_runtime import event_fingerprint
         event = self.inventory()
         sid = self.store.db.execute("SELECT id,content_hash FROM sources WHERE kind='announcement'").fetchone()
         with self.store.db:

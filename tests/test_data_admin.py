@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from app.core import AppStore, digest
-from app.codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
 from app.data_admin import migrate_decisions, prune_state, RebuildController
 from app.health_state import read_monitoring_state
 from test_support import TEST_CONFIG

@@ -48,11 +48,14 @@ Otwórz [http://127.0.0.1:8795](http://127.0.0.1:8795). Rzeczywisty interfejs dz
 
 ## Użycie z własnymi kontami
 
-Rzeczywista synchronizacja wymaga konta Librus, obsługiwanego i zalogowanego środowiska Codex CLI, dostępnych modeli analizy i narzędzi, połączonej aplikacji Google Calendar oraz prawa zapisu do dokładnie wskazanego kalendarza. Te elementy **nie są dostarczane z projektem**; nazwy modeli, identyfikatory konektorów i narzędzia mogą zależeć od konta i środowiska. Nie jest to samodzielna integracja OAuth. Zacznij od [instrukcji konfiguracji i wdrożenia](docs/setup.pl.md).
+Nowa ścieżka używa prywatnego OAuth Google i dokładnego zapisywalnego kalendarza wybranego w panelu.
+Pierwszy adapter planera to OpenAI Responses: nie ma narzędzi Calendar i wymaga jawnie zatwierdzonego
+projektu, modelu oraz polityki danych. Zobacz [konfigurację i bramki integracji](docs/direct-integrations.md).
+Nowy runtime nie korzysta z aplikacji ani CLI Codexa.
 
-Zapisy są początkowo wstrzymane. Pierwsze `sync --dry-run` może nadal czytać Librusa i wywoływać AI oraz narzędzia odczytu kalendarza; nie jest to demo offline. Sprawdź rozpoznane działania i wynik testu środowiska przed włączeniem zapisów.
-
-Analiza i narzędzia kalendarza domyślnie używają `gpt-6.1-sol` z rozumowaniem `high`. Początkowe odczytowe sprawdzenie listy kalendarzy może być ponowione raz po pięciu sekundach przy zweryfikowanej nieoczekiwanej liczbie zakończonych wywołań narzędzia (zero lub wiele). Odczyt partii ma osobny limit jednego dodatkowego wywołania na cały przebieg synchronizacji, tylko przy poprawnym zakończeniu procesu bez wywołania narzędzia; obie próby i odzyskanie po walidacji są widoczne w lokalnej diagnostyce. Te zasady nie ponawiają zapisów; niepewny zapis wymaga sprawdzenia wyniku w trybie odczytu. Zobacz [sprawdzanie kalendarza i bezpieczną diagnostykę](docs/setup.pl.md#sprawdzanie-kalendarza-i-bezpieczna-diagnostyka).
+Zapisy zaczynają się wstrzymane. `sync --dry-run` korzysta z ostatniej zapisanej kolekcji i odczytu
+powiązanego kalendarza; może uruchomić zatwierdzony planer, nie jest więc demem offline. Niepewnego
+zapisu Calendar nie powtarzamy bez potwierdzenia jego skutku.
 
 ## Prywatność i ograniczenia
 
@@ -60,7 +63,7 @@ To **nieoficjalna**, niezależna integracja, niezwiązana z Librusem, Google ani
 
 Treść wiadomości jest prywatna. Rzeczywista analiza przesyła przekazaną treść i kontekst zapisanych wydarzeń do skonfigurowanej usługi AI; zapis w Google Calendar przekazuje wybrane szczegóły wydarzeń i cytaty źródłowe. Przechowuj dane logowania, bazę i kopie poza repozytorium, z ograniczonymi uprawnieniami, a interfejs udostępniaj przez Tailscale wyłącznie właścicielowi. Zobacz [prywatność i granice działania](docs/architecture.pl.md).
 
-AI może błędnie zinterpretować daty i kontekst. Testy automatyczne oraz demo offline nie potwierdzają zgodności z Twoją szkołą, kontem Codex, Google Calendar ani działającym wdrożeniem. Kontroluj pierwsze wyniki i zachowuj dziennik operacji. Automatyczne kopie bazy są celowo wyłączone.
+AI może błędnie zinterpretować daty i kontekst. Testy automatyczne oraz demo offline nie potwierdzają zgodności z Twoją szkołą, wybranym modelem, Google Calendar ani działającym wdrożeniem. Kontroluj pierwsze wyniki i zachowuj dziennik operacji. Automatyczne kopie bazy są celowo wyłączone.
 
 ## Rozwój
 
@@ -74,7 +77,7 @@ Licencja [MIT](LICENSE).
 
 ## Jedna szkolna agenda
 
-Jedno zadanie `gpt-6.1-sol/high`, bez narzędzi, otrzymuje pełne nowe lub zmienione teksty wiadomości, ogłoszeń i terminarza, kontekst zmienionych decyzji lub Calendar, zwarty katalog wszystkich źródeł oraz całą agendę z aktualnym kalendarzem, decyzjami i ofertami. Zwraca `create`, `link`, `update`, `review` lub `ignore`. Kod sprawdza plan, nadaje stabilne ID i używa dotychczasowego trwałego wykonawcy. Kilka źródeł tego samego obowiązku może wskazywać jedną czynność. Zastępstwa pozostają informacyjne; treści załączników, obrazów, PDF, OCR i stron z linków są wyłączone.
+Jedno jawnie przypięte zadanie bez narzędzi otrzymuje pełne nowe lub zmienione teksty wiadomości, ogłoszeń i terminarza, kontekst zmienionych decyzji lub Calendar, zwarty katalog wszystkich źródeł oraz całą agendę z aktualnym kalendarzem, decyzjami i ofertami. Zwraca `create`, `link`, `update`, `review` lub `ignore`. Kod sprawdza plan, nadaje stabilne ID i używa dotychczasowego trwałego wykonawcy. Kilka źródeł tego samego obowiązku może wskazywać jedną czynność. Zastępstwa pozostają informacyjne; treści załączników, obrazów, PDF, OCR i stron z linków są wyłączone.
 
 Zmiana źródeł, kalendarza, decyzji lub polityki planera unieważnia ponowne użycie planu. Niezmieniony przebieg, także następnego dnia, pomija inference, ale nadal rozlicza operacje i sprawdza health. Pominięta wcześniej historia nie jest ponownie analizowana. Dodatkowy rejestr wersji źródeł uwzględnia hash treści, usunięcie, retencję i dostępność tekstu. Tylko jawnie obsłużone źródła dostają checkpoint razem z zapisem lokalnego planu. Sam katalog lub dawny tekst przekazany jako kontekst nie uprawnia do nowego automatycznego wpisu. Udany własny zapis aktualizuje baseline treści i decyzji. Przepełnienie wejścia daje widoczny błąd przed wywołaniem modelu; bez cichego obcinania. Ta sama baza SQLite zachowuje ID wydarzeń, propozycji i grup, własność, zgody, poprawione godziny, odrzucenia i dzienniki. Niepewne zmiany i anulowania wymagają sprawdzenia; brak źródła lub pozycji planu nie uprawnia do usunięcia.
 

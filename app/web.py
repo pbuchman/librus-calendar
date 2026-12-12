@@ -1,17 +1,23 @@
 """Small private inbox. Only the local Tailscale reverse proxy is trusted."""
 from __future__ import annotations
+import hashlib
 import hmac
+import os
 import secrets
 import subprocess
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from dataclasses import replace
 from urllib.parse import urlsplit
 from .config import AppConfig, ConfigurationError, load_config
 from .core import deadline_datetime, without_deadline_title_label
+from .dev_socket import is_unix_request, unix_serve_authority
+from .google_oauth import CALLBACK_PATH, FLOW_LIFETIME, CalendarPanel, GoogleOAuthError
+from .runtime_contract import RuntimeFailure
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -144,7 +150,8 @@ def request_sync():
 
 
 def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=None,
-               allow_local=None, demo_mode=False, now=None):
+               allow_local=None, demo_mode=False, now=None, google_integration=None,
+               trusted_serve=None, allow_write_resume=True, resume_writes=None, dev_unix_transport=False):
     if demo_mode:
         # A demo may never discover a database or call the real synchronization service.
         if store is None or sync_request is None or config is None:
@@ -169,9 +176,32 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         sync_request = sync_request or request_sync
     if allow_local:
         hosts.update({'127.0.0.1:8795', 'localhost:8795', 'testserver'})
-    cookie_name = 'librus_csrf' if allow_local else '__Host-librus_csrf'
+    if dev_unix_transport and (allow_local or not callable(trusted_serve) or len(hosts) != 1):
+        raise ConfigurationError('unix_web_requires_exact_private_serve_origin')
+    if google_integration is not None and (
+        allow_local or not callable(trusted_serve) or google_integration.host not in hosts
+        or google_integration.settings.tailnet_owner != owner
+    ):
+        raise ConfigurationError('google_requires_exact_private_serve_origin')
+
+    def csrf_cookie(host):
+        if allow_local:
+            return 'librus_csrf'
+        if trusted_serve is None:
+            return '__Host-librus_csrf'
+        origin_key = hashlib.sha256(host.encode('utf-8')).hexdigest()[:16]
+        return '__Host-librus_csrf_' + origin_key
+
     clock = now or (lambda: datetime.now(WARSAW))
-    application = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    try:
+        sync_minute = int(os.environ.get('LIBRUS_SYNC_MINUTE', '0'))
+        if not 0 <= sync_minute < 60:
+            raise ValueError
+    except ValueError:
+        raise ConfigurationError('invalid_sync_minute') from None
+
+    application = FastAPI(docs_url=None, redoc_url=None, openapi_url=None,
+                          redirect_slashes=not dev_unix_transport)
     templates = Jinja2Templates(directory=str(ROOT / 'templates'))
     templates.env.filters['human_date'] = human_date
     templates.env.filters['deadline_form_time'] = deadline_form_time
@@ -187,33 +217,125 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         from starlette.responses import PlainTextResponse
         peer = request.client.host if request.client else ''
         local = peer in {'127.0.0.1', '::1'}
-        host = request.headers.get('host', '')
-        identity = request.headers.get('tailscale-user-login', '')
-        if not local or host not in hosts or (identity != owner and not (allow_local and not identity)):
+        host_headers = request.headers.getlist('host')
+        identities = request.headers.getlist('tailscale-user-login')
+        host = host_headers[0] if len(host_headers) == 1 else ''
+        identity = identities[0] if len(identities) == 1 else ''
+        expected_transport = is_unix_request(request) if dev_unix_transport else local
+        if dev_unix_transport:
+            host = unix_serve_authority(request)
+        proxy_allowed = True
+        if trusted_serve is not None:
+            try:
+                proxy_allowed = expected_transport and host in hosts and identity == owner and bool(trusted_serve(request))
+            except Exception:
+                proxy_allowed = False
+        if (not expected_transport or not proxy_allowed or host not in hosts or len(identities) > 1
+                or request.headers.getlist('tailscale-funnel-request')
+                or (identity != owner and not (allow_local and not identity))):
             return PlainTextResponse('Dostęp wyłącznie dla właściciela przez Tailscale.', status_code=403)
+        request.state.serve_authority = host
         if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
             expected_scheme = 'http' if demo_mode or (allow_local and urlsplit('http://' + host).hostname in {'127.0.0.1', 'localhost', '::1', 'testserver'}) else 'https'
-            if request.headers.get('origin') != f'{expected_scheme}://{host}':
+            if request.headers.getlist('origin') != [f'{expected_scheme}://{host}']:
                 return PlainTextResponse('Nieprawidłowe źródło żądania.', status_code=403)
             await request.body()
             form = await request.form()
-            cookie = request.cookies.get(cookie_name, '')
-            if not cookie or not hmac.compare_digest(cookie, str(form.get('csrf', ''))):
+            cookie = request.cookies.get(csrf_cookie(host), '')
+            if (not cookie or len(form.getlist('csrf')) != 1
+                    or not hmac.compare_digest(cookie.encode(), str(form.get('csrf', '')).encode())):
                 return PlainTextResponse('Odśwież stronę i spróbuj ponownie.', status_code=403)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['Referrer-Policy'] = 'same-origin'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self'; script-src 'none'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        response.headers['Referrer-Policy'] = 'no-referrer' if request.url.path == CALLBACK_PATH else 'same-origin'
+        google_form_origin = ' https://accounts.google.com' if google_integration is not None else ''
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'self'; style-src 'self'; script-src 'none'; img-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'" + google_form_origin)
         return response
 
     application.mount('/static', StaticFiles(directory=str(ROOT / 'static')), name='static')
 
+    if google_integration is not None:
+        def google_browser(request):
+            if request.state.serve_authority != google_integration.host:
+                raise HTTPException(403, 'Integracja Google jest dostępna tylko przez jej prywatny adres.')
+            return request.cookies.get(google_integration.session_cookie)
+
+        def google_return(notice=''):
+            return RedirectResponse('/' +
+                                    ('?notice=' + notice if notice else '') + '#google-calendar',
+                                    status_code=303)
+
+        @application.post('/integrations/google/start')
+        def google_start(request: Request):
+            browser = google_browser(request) or secrets.token_urlsafe(32)
+            try:
+                location = google_integration.start(owner, browser)
+            except GoogleOAuthError:
+                return google_return('google_failed')
+            response = RedirectResponse(location, status_code=303)
+            response.set_cookie(google_integration.session_cookie, browser, httponly=True, secure=True,
+                                samesite='lax', path='/', max_age=FLOW_LIFETIME)
+            return response
+
+        @application.get(CALLBACK_PATH)
+        def google_callback(request: Request):
+            browser = google_browser(request)
+            query = request.query_params
+            state, codes, errors = (query.getlist(key) for key in ('state', 'code', 'error'))
+            if not browser or len(state) != 1 or len(codes) + len(errors) != 1:
+                return google_return('google_failed')
+            try:
+                google_integration.callback(owner, browser, state[0], codes[0] if codes else None)
+            except GoogleOAuthError:
+                return google_return('google_failed')
+            return google_return()
+
+        @application.post('/integrations/google/preview')
+        async def google_preview(request: Request):
+            browser = google_browser(request)
+            values = (await request.form()).getlist('calendar')
+            if not browser or len(values) != 1 or not isinstance(values[0], str):
+                return google_return('google_failed')
+            try:
+                await run_in_threadpool(google_integration.preview, owner, browser, values[0])
+            except GoogleOAuthError:
+                return google_return('google_failed')
+            return google_return()
+
+        @application.post('/integrations/google/confirm')
+        async def google_confirm(request: Request):
+            browser = google_browser(request)
+            values = (await request.form()).getlist('confirmation')
+            if not browser or len(values) != 1 or not isinstance(values[0], str):
+                return google_return('google_failed')
+            try:
+                await run_in_threadpool(google_integration.confirm, owner, browser, values[0])
+            except GoogleOAuthError as error:
+                return google_return('google_busy' if str(error) == 'google_confirmation_busy' else 'google_failed')
+            return google_return('google_connected')
+
+        @application.post('/integrations/google/cancel')
+        def google_cancel(request: Request):
+            browser = google_browser(request)
+            if browser:
+                google_integration.cancel(owner, browser)
+            response = google_return()
+            response.delete_cookie(google_integration.session_cookie, httponly=True, secure=True, samesite='lax')
+            return response
+
     def page(request, section='messages', selected=None, notice=None, extra=None, review_offset=0):
+        cookie_name = csrf_cookie(request.state.serve_authority)
         csrf = request.cookies.get(cookie_name) or secrets.token_urlsafe(32)
-        next_sync = (clock().astimezone(WARSAW).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)).isoformat()
+        decision_at = clock()
+        current_utc = decision_at.astimezone(timezone.utc)
+        next_sync = current_utc.replace(minute=sync_minute, second=0, microsecond=0)
+        if next_sync <= current_utc:
+            next_sync += timedelta(hours=1)
         events = store.list_events()
-        groups = store.list_proposal_groups(current=clock())
+        groups = store.list_proposal_groups(current=decision_at)
         review_more = False
         if section == 'review':
             proposals = store.list_proposals(status='review', limit=REVIEW_PAGE_SIZE + 1,
@@ -229,8 +351,8 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         proposals.extend(selected_reviews)
         for item in proposals:
             group_id = item.get('blocked_by_offer_group')
-            original = store.get_proposal_group(group_id, current=clock()) if group_id else None
-            membership = store.get_proposal_group_for_proposal(item['id'], current=clock()) if item.get('alternative_group') else None
+            original = store.get_proposal_group(group_id, current=decision_at) if group_id else None
+            membership = store.get_proposal_group_for_proposal(item['id'], current=decision_at) if item.get('alternative_group') else None
             item['blocked_offer'] = bool(group_id or (item.get('alternative_group') and membership is None))
             item['blocked_offer_message_id'] = original['message_id'] if original else item.get('message_id')
             if item['status'] == 'review' and item.get('canonical_action_id'):
@@ -256,7 +378,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         open_groups = [group for group in groups if group['status'] == 'open']
         review_count = max(0, status.get('proposals_review', 0) - grouped_review_count) + len(open_groups)
         selected_groups = [group for group in groups if selected and group['message_id'] == selected['id']]
-        context = {'next_sync': next_sync, 'request': request, 'csrf': csrf, 'section': section,
+        context = {'next_sync': next_sync.isoformat(), 'sync_minute': sync_minute, 'request': request, 'csrf': csrf, 'section': section,
                    'status': status, 'review_count': review_count, 'messages': store.list_messages(),
                    'events': events, 'proposals': proposals, 'proposal_groups': open_groups,
                    'selected_groups': selected_groups,
@@ -270,6 +392,13 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                         'source_health': status.get('sources') or {}, 'selected_source': None,
                         'selected_action': None, 'source_items': [], 'agenda_preview': None})
         context.update(extra or {})
+        if google_integration is not None and request.state.serve_authority == google_integration.host:
+            try:
+                panel = google_integration.panel(owner, request.cookies.get(google_integration.session_cookie))
+            except GoogleOAuthError:
+                panel = CalendarPanel('unavailable')
+            context['google_calendar'] = panel
+            context['calendar_label'] = panel.calendar_id or 'Nie skonfigurowano'
         response = templates.TemplateResponse(request=request, name='inbox.html', context=context)
         response.set_cookie(cookie_name, csrf, httponly=True, secure=not allow_local,
                             samesite='strict', max_age=86400)
@@ -404,12 +533,20 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
     def events_api():
         return store.list_events()
 
+    def require_calendar_binding():
+        if google_integration is not None:
+            try:
+                google_integration.load_active_grant()
+            except GoogleOAuthError:
+                raise HTTPException(503, 'Najpierw połącz Google i potwierdź kalendarz.') from None
+
     @application.post('/sync')
     def sync():
+        require_calendar_binding()
         try:
             store.request_sync()
             sync_request()
-        except (subprocess.SubprocessError, OSError):
+        except (subprocess.SubprocessError, OSError, ConfigurationError):
             raise HTTPException(503, 'Nie udało się rozpocząć sprawdzania. Sprawdź stan usługi.') from None
         return RedirectResponse('/?notice=sync', status_code=303)
 
@@ -418,7 +555,23 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         form = await request.form()
         if form.get('paused') not in {'true', 'false'}:
             raise HTTPException(400, 'Nieprawidłowa operacja.')
-        store.set_writes_paused(form['paused'] == 'true')
+        if form['paused'] == 'true':
+            await run_in_threadpool(store.set_writes_paused, True)
+        elif not allow_write_resume:
+            raise HTTPException(409, 'Zapisy do kalendarza są niedostępne.')
+        elif resume_writes is not None:
+            try:
+                await run_in_threadpool(resume_writes)
+            except (ConfigurationError, GoogleOAuthError, RuntimeFailure):
+                raise HTTPException(409, 'Sprawdź połączenie z kalendarzem i konfigurację synchronizacji.') from None
+        else:
+            require_calendar_binding()
+            if google_integration is not None:
+                try:
+                    google_integration.require_verified_for_writes()
+                except GoogleOAuthError:
+                    raise HTTPException(409, 'Sprawdź połączenie z kalendarzem przy wstrzymanych zapisach.') from None
+            await run_in_threadpool(store.set_writes_paused, False)
         return RedirectResponse('/?notice=writes', status_code=303)
 
     @application.post('/api/proposal-groups/{group_id}/decision')
@@ -428,14 +581,15 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         proposal_id = str(form.get('proposal_id', '')).strip() or None
         if decision not in {'select', 'reject'} or (decision == 'select' and not proposal_id):
             raise HTTPException(400, 'Wybierz jeden termin albo odrzuć całą ofertę.')
+        decision_at = clock()
         try:
             revision = int(str(form.get('expected_revision', '')))
-            store.resolve_proposal_group(group_id, decision, proposal_id=proposal_id, expected_revision=revision, current=clock())
+            store.resolve_proposal_group(group_id, decision, proposal_id=proposal_id, expected_revision=revision, current=decision_at)
         except (ValueError, KeyError):
             raise HTTPException(400, 'Nie można zapisać tej decyzji. Odśwież ofertę i sprawdź dostępne terminy.') from None
         target = '/review'
         return_to = str(form.get('return_to', ''))
-        group = store.get_proposal_group(group_id, current=clock())
+        group = store.get_proposal_group(group_id, current=decision_at)
         if group and return_to == 'message':
             from urllib.parse import quote
             target = '/messages/' + quote(str(group['message_id']), safe='')
@@ -470,4 +624,5 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
 
 
 def app_factory():
-    return create_app()
+    from .instance import create_instance_web
+    return create_instance_web()

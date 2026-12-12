@@ -8,7 +8,7 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.codex_runtime import CodexRuntime, RuntimeFailure
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 from app.core import AppStore
 from app.sync import SyncController, SyncInterrupted
 from test_agenda import plan
@@ -68,7 +68,7 @@ class TimeoutRetryTests(TestCase):
             code += '; time.sleep(20)'
         return runtime._run_process([sys.executable, '-u', '-c', code], prompt, .35)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_real_watchdog_retries_both_read_stall_shapes_with_a_fresh_process(self, sleep):
         event = dict(sample_event(), id='fictional-event')
         silent_read = lambda runtime, prompt: self.child(runtime, prompt, {'type': 'turn.started'})
@@ -95,7 +95,7 @@ class TimeoutRetryTests(TestCase):
                 self.assertTrue(recovered['recovered'])
         self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (5,)])
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_tool_free_planner_has_its_own_budget_and_reports_later_error(self, sleep):
         snapshot = {'snapshot_hash': 'a' * 64, 'sources': [], 'agenda': [], 'offer_groups': []}
         expected = plan(snapshot, [])
@@ -117,7 +117,7 @@ class TimeoutRetryTests(TestCase):
         self.assertEqual(attempts[-1]['retry_reason'], 'other_failure')
         self.assertEqual(sleep.call_count, 2)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_timeout_followed_by_wrong_event_does_not_mark_recovery(self, sleep):
         event = dict(sample_event(), id='another-fictional-event')
         runtime = self.runtime([RuntimeFailure('codex_timeout'), self.reply({'event': event})])
@@ -127,7 +127,7 @@ class TimeoutRetryTests(TestCase):
         self.assertFalse(self.finished()[-1]['recovered'])
         sleep.assert_called_once_with(5)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_timeout_followed_by_unverified_probe_does_not_mark_recovery(self, sleep):
         runtime = self.runtime([RuntimeFailure('codex_timeout'), self.reply({'calendars': []})])
         with self.assertRaisesRegex(RuntimeFailure, 'calendar_write_access_missing'):
@@ -137,7 +137,7 @@ class TimeoutRetryTests(TestCase):
         self.assertEqual(runtime.last_probe_attempts[-1]['result'], 'failed')
         sleep.assert_called_once_with(5)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_probe_and_batch_mixed_failures_share_one_attempt_limit(self, sleep):
         timeout = RuntimeFailure('codex_timeout')
         event = dict(sample_event(), id='fictional-event')
@@ -154,7 +154,7 @@ class TimeoutRetryTests(TestCase):
                     self.assertEqual([a['retry_decision'] for a in self.finished()], ['retry', 'exhausted'])
         self.assertEqual(sleep.call_count, 6)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_batch_watchdog_retry_preserves_the_run_wide_clean_batch_budget(self, sleep):
         timeout = RuntimeFailure('codex_timeout')
         event = dict(sample_event(), id='fictional-event')
@@ -169,7 +169,7 @@ class TimeoutRetryTests(TestCase):
         self.assertEqual(len(self.calls), 6)
         self.assertEqual(sleep.call_count, 3)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_probe_timeout_allows_durable_second_attempt(self, sleep):
         timeout = RuntimeFailure('codex_timeout')
         runtime = self.runtime([timeout, output(runtime_fixtures.CalendarProbeTests.call())])
@@ -189,8 +189,8 @@ class TimeoutRetryTests(TestCase):
         runtime = self.runtime([RuntimeFailure('codex_timeout')])
         runtime.reset_batch_retry_budget(deadline=10)
         now = [8]
-        with patch('app.codex_runtime.time.monotonic', side_effect=lambda: now[0]), \
-                patch('app.codex_runtime.time.sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)) as sleep:
+        with patch('legacy_codex_runtime.time.monotonic', side_effect=lambda: now[0]), \
+                patch('legacy_codex_runtime.time.sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)) as sleep:
             with self.assertRaises(SyncInterrupted) as caught:
                 runtime.read_event('fictional-event')
         self.assertEqual(caught.exception.code, 'sync_timeout')
@@ -199,7 +199,7 @@ class TimeoutRetryTests(TestCase):
         self.assertEqual(self.finished()[0]['retry_decision'], 'deadline_exhausted')
         sleep.assert_called_once_with(2)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_interruption_never_retries_and_unsafe_read_evidence_is_preserved(self, sleep):
         for error in (SyncInterrupted('sync_interrupted'), RuntimeFailure('codex_timeout', possible_write=True)):
             with self.subTest(error=error):
@@ -214,7 +214,7 @@ class TimeoutRetryTests(TestCase):
                     self.assertEqual(self.finished()[0]['retry_reason'], 'interrupted')
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_watchdog_read_with_unexpected_write_evidence_is_not_retried(self, sleep):
         def wrong_tool(runtime, prompt):
             return self.child(runtime, prompt, {'type': 'item.started', 'item': {
@@ -228,7 +228,7 @@ class TimeoutRetryTests(TestCase):
         self.assertEqual(len(self.calls), 1)
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_watchdog_after_create_dispatch_reconciles_read_only_without_duplicate_write(self, sleep):
         event = dict(sample_event(), id='fictional-event')
         runtime = self.runtime([self.reply({'events': []}), self.reply({'event': event}, stall=True),
@@ -244,7 +244,7 @@ class TimeoutRetryTests(TestCase):
                          ('not_eligible', 'possible_write', 1))
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_timeout_followed_by_malformed_search_does_not_authorize_create(self, sleep):
         for malformed in ({'wrong_shape': []}, {'events': [{}]},
                           {'events': [], 'next_page_token': ['fictional-token']},
@@ -259,7 +259,7 @@ class TimeoutRetryTests(TestCase):
                 self.assertFalse(self.finished()[-1]['recovered'])
         self.assertEqual(sleep.call_count, 4)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_search_retry_checks_supported_wrappers_and_follows_continuation(self, sleep):
         event = dict(sample_event(), id='fictional-event')
         runtime = self.runtime([RuntimeFailure('codex_timeout'),
@@ -274,7 +274,7 @@ class TimeoutRetryTests(TestCase):
         self.assertEqual(page_request['arguments']['next_page_token'], 'fictional-token')
         sleep.assert_called_once_with(5)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_search_retry_rejects_a_continuation_cycle_before_marking_recovery(self, sleep):
         first = self.reply({'events': [], 'next_page_token': 'first-token'})
         second = self.reply({'events': [], 'nextPageToken': 'second-token'})
@@ -287,7 +287,7 @@ class TimeoutRetryTests(TestCase):
         self.assertFalse(attempts[-1]['recovered'])
         sleep.assert_called_once_with(5)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_planner_timeout_with_unexpected_tool_activity_is_not_retried(self, sleep):
         snapshot = {'snapshot_hash': 'a' * 64, 'sources': [], 'agenda': [], 'offer_groups': []}
         for item in ({'type': 'mcp_tool_call', 'tool': 'google_calendar.create_event', 'arguments': {}},
@@ -304,7 +304,7 @@ class TimeoutRetryTests(TestCase):
                 self.assertEqual(len(self.calls), 1)
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_definitive_turn_failure_survives_a_later_watchdog_and_is_not_retried(self, sleep):
         for message, error_code in (('Permission denied', 'codex_permission_denied'),
                                     ('Invalid configuration', 'codex_configuration_failed'),
@@ -351,7 +351,7 @@ class TimeoutRetryTests(TestCase):
         runtime.plan_agenda = FakeRuntime().plan_agenda
         return runtime
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_sync_reconciles_unknown_write_from_sqlite_before_any_new_create(self, sleep):
         with tempfile.TemporaryDirectory() as directory, closing(AppStore(
                 Path(directory) / 'state.sqlite3', config=TEST_CONFIG)) as store:
@@ -380,7 +380,7 @@ class TimeoutRetryTests(TestCase):
             self.assertEqual((status, attempts), ('applied', 1))
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_sync_does_not_claim_success_after_prewrite_read_exhausts_retry(self, sleep):
         with tempfile.TemporaryDirectory() as directory, closing(AppStore(
                 Path(directory) / 'state.sqlite3', config=TEST_CONFIG)) as store:

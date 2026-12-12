@@ -1,0 +1,10 @@
+[Unit]
+Description=Second calendar hourly sync
+
+[Timer]
+OnCalendar=*-*-* *:15:00 Europe/Warsaw
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

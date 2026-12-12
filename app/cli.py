@@ -79,18 +79,18 @@ def main(argv=None, *, config=None):
                 return 2
             print(json.dumps(report, ensure_ascii=True, indent=2))
             return 0
-        config = config if config is not None else load_config(args.config)
+        from .instance import build_runtime, load_instance
+        instance = load_instance(args.config, config=config)
+        config = instance.config
         if args.command in ('reanalyze', 'metadata-refresh'):
-            def initialize_runtime():
-                from .codex_runtime import CodexRuntime
-                return CodexRuntime(config, read_only=args.command == 'reanalyze' or not args.apply)
             state_path = args.state or config.state_path
             if args.command == 'reanalyze':
                 from .sync import reanalyze_cached
-                result = reanalyze_cached(state_path, args.message_id, apply=args.apply, runtime_factory=initialize_runtime, config=config)
+                result = reanalyze_cached(state_path, args.message_id, apply=args.apply, config=config)
             else:
                 from .metadata_refresh import refresh_metadata
-                result = refresh_metadata(state_path, args.event_id, apply=args.apply, runtime_factory=initialize_runtime, config=config)
+                result = refresh_metadata(state_path, args.event_id, apply=args.apply, config=config,
+                    runtime_builder=lambda state: build_runtime(instance, state, read_only=not args.apply))
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 1 if result.get('status') in ('partial', 'failed', 'interrupted', 'refused', 'already_running') else 0
         startup_stage = 'state_open'
@@ -109,7 +109,10 @@ def main(argv=None, *, config=None):
         elif args.command == 'backup':
             result = {'status': 'backed_up', 'path': store.backup(args.destination)}
         elif args.command == 'pause-writes':
-            result = store.set_writes_paused(not args.resume)
+            if args.resume:
+                result = instance.resume_writes(store)
+            else:
+                result = store.set_writes_paused(True)
         elif args.command in ('migrate-decisions', 'prune', 'group-existing','source-activate','cleanup-existing'):
             from .data_admin import migrate_decisions, prune_state
             from .sync import sync_lock
@@ -119,18 +122,7 @@ def main(argv=None, *, config=None):
                 elif args.command in ('source-activate','cleanup-existing'):
                     from .source_admin import activate_sources, cleanup_existing, read_private_json
                     if args.command=='source-activate':
-                        from .codex_runtime import CodexRuntime
-                        def activation_client():
-                            from .librus_client import LibrusClient,load_credentials
-                            credentials=load_credentials(config.credentials_path)
-                            account=hashlib.sha256(credentials['login'].encode()).hexdigest()
-                            old=store._setting('librus_account_hash')
-                            if old and old!=account:
-                                raise ValueError('Librus account binding mismatch.')
-                            client=LibrusClient(credentials['login'],credentials['password'])
-                            store.set_setting('librus_account_hash',account)
-                            return client
-                        result=activate_sources(store,CodexRuntime(config,read_only=True),plan_path=args.plan_file,apply=args.apply,client_factory=activation_client if args.apply else None)
+                        result=activate_sources(store,None,plan_path=args.plan_file,apply=args.apply)
                     else:
                         if args.apply and args.request_file:
                             raise ValueError('Cleanup apply accepts only the exact saved plan.')
@@ -152,35 +144,44 @@ def main(argv=None, *, config=None):
                 elif args.command == 'migrate-decisions':
                     probe = None
                     if args.allow_legacy_binding:
-                        from .codex_runtime import CodexRuntime
-                        probe = CodexRuntime(config, read_only=True).probe()
+                        probe = build_runtime(instance, store, read_only=True).probe()
                     result = migrate_decisions(store, args.source, allow_legacy_binding=args.allow_legacy_binding, verified_calendar=probe)
                 else:
                     result = prune_state(store, days=args.days, apply=args.apply)
         else:
             from .sync import SyncController
+            runtime = None
+            def initialize_runtime():
+                nonlocal runtime
+                if runtime is None:
+                    runtime = build_runtime(instance, store,
+                        read_only=args.command in ('rebuild', 'agenda-preview') or getattr(args, 'dry_run', False),
+                        needs_planner=args.command != 'rebuild')
+                return runtime
+
             def initialize_client(stage):
                 from .librus_client import LibrusClient, load_credentials
-                config.require_calendar()
+                # Check that the selected binding is configured before Librus
+                # collection can mark messages read. No legacy connector check.
+                initialize_runtime()
                 credentials = load_credentials(args.credentials or config.credentials_path)
                 account = hashlib.sha256(credentials['login'].encode()).hexdigest()
                 old = store._setting('librus_account_hash')
                 if old and old != account:
-                    from .codex_runtime import RuntimeFailure
+                    from .runtime_contract import RuntimeFailure
                     raise RuntimeFailure('account_mismatch')
                 stage('login')
                 client = LibrusClient(credentials['login'], credentials['password'])
                 store.set_setting('librus_account_hash', account)
                 return client
-            def initialize_runtime():
-                from .codex_runtime import CodexRuntime
-                return CodexRuntime(config, read_only=args.command in ('rebuild', 'agenda-preview') or (args.command == 'sync' and args.dry_run))
             if args.command == 'rebuild':
                 from .data_admin import RebuildController
                 result = RebuildController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                            days=args.days).run()
             else:
-                scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') == 'librus-sync.timer'
+                scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') in {
+                    'librus-sync.timer', 'librus-calendar-dev-sync.timer',
+                }
                 result = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                         max_messages=getattr(args, 'limit', 100)).run(
                                             dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)

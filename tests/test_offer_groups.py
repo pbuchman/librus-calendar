@@ -565,7 +565,7 @@ class ExistingGroupPlanTests(unittest.TestCase):
         request=Path(self.temp.name)/'request.json'
         request.write_text(json.dumps({'message_id':MESSAGE['id'],'proposal_ids':[item['id'] for item in self.items],'source_evidence':EVIDENCE}))
         request.chmod(0o600)
-        with patch('app.codex_runtime.CodexRuntime',side_effect=AssertionError('No runtime')),patch('app.librus_client.LibrusClient',side_effect=AssertionError('No client')):
+        with patch('legacy_codex_runtime.CodexRuntime',side_effect=AssertionError('No runtime')),patch('app.librus_client.LibrusClient',side_effect=AssertionError('No client')):
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(main(['--state',str(self.store.path),'group-existing','--request-file',str(request),'--plan-file',str(self.plan)],config=TEST_CONFIG),0)
             rendered=output.getvalue()

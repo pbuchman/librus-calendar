@@ -31,6 +31,21 @@ ERROR_CODES |= frozenset(('agenda_collection_incomplete', 'agenda_context_overfl
     'agenda_calendar_snapshot_incomplete', 'agenda_calendar_snapshot_invalid', 'agenda_plan_invalid', 'agenda_plan_stale',
     'agenda_action_reference_invalid', 'agenda_source_reference_invalid', 'agenda_source_body_required', 'agenda_sources_unprocessed', 'agenda_group_reference_invalid',
     'agenda_conflicting_operations', 'agenda_review_required', 'agenda_model_configuration_required', 'agenda_whole_snapshot_required'))
+ERROR_CODES |= frozenset((
+    'planner_configuration_required','planner_schema_unsupported','planner_endpoint_refused','planner_egress_unapproved',
+    'planner_input_budget_exceeded','planner_budget_configuration_required','planner_budget_unavailable','planner_budget_exhausted',
+    'planner_response_invalid','planner_incomplete','planner_model_mismatch','planner_refused','planner_timeout','planner_unavailable',
+    'planner_usage_outside_reservation','planner_projection_configuration_required','planner_projection_reference_invalid',
+    'planner_projection_prose_invalid',
+    'planner_http_400','planner_http_401','planner_http_403','planner_http_429','planner_http_500','planner_http_502',
+    'planner_http_503','planner_http_504',
+    'calendar_authorization_unavailable','calendar_binding_invalid','calendar_binding_unverified','calendar_create_id_unpinned',
+    'calendar_discovery_changed','calendar_discovery_incomplete','calendar_discovery_invalid','calendar_dispatch_uncertain',
+    'calendar_event_id_invalid','calendar_permission_denied','calendar_provider_unavailable','calendar_rate_limited',
+    'calendar_request_too_large','calendar_transport_target_invalid','calendar_transport_unavailable','calendar_write_target_invalid',
+    'calendar_read_only','google_access_unavailable','google_binding_changed','google_binding_not_confirmed','google_binding_unavailable',
+    'google_private_grant_unavailable','google_scope_mismatch','google_identity_mismatch','google_calendar_rights_changed',
+))
 PROBE_RESULTS = frozenset(('running', 'ok', 'failed', 'interrupted'))
 PROBE_FIELDS = ('attempt_number', 'model', 'effort', 'cli_version', 'started_at', 'completed_at', 'result',
     'safe_code', 'process_code', 'started_count', 'completed_count', 'parse_error_count', 'unknown_event_count',
@@ -320,11 +335,16 @@ def probe_metadata(value):
     result = dict(value)
     if type(result['attempt_number']) is not int or result['attempt_number'] not in (1, 2):
         raise ValueError('Invalid calendar probe attempt number.')
-    if not isinstance(result['model'], str) or not re.fullmatch(r'gpt-[0-9][a-z0-9.-]{0,80}', result['model']):
+    if not isinstance(result['model'], str) or (result['model'] != 'google-calendar-rest'
+            and not re.fullmatch(r'gpt-[0-9][a-z0-9.-]{0,80}', result['model'])):
         raise ValueError('Invalid calendar probe model.')
     if result['effort'] not in {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'}:
         raise ValueError('Invalid calendar probe effort.')
     version = result['cli_version']
+    if result['model'] == 'google-calendar-rest' and (result['attempt_number'] != 1 or result['effort'] != 'none'
+            or any(result[k] is not None for k in ('cli_version', 'process_code', 'started_count', 'completed_count',
+                'parse_error_count', 'unknown_event_count', 'incomplete_count', 'expected_tool_name', 'expected_tool_arguments'))):
+        raise ValueError('Direct Calendar probe contains legacy tool evidence.')
     if version is not None and (not isinstance(version, str) or not re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?', version)):
         raise ValueError('Invalid calendar probe CLI version.')
     if result['result'] not in PROBE_RESULTS or (result['safe_code'] is not None and result['safe_code'] not in ERROR_CODES):

@@ -9,7 +9,7 @@ import sqlite3
 import stat
 
 from .core import SOURCE_LABELS, WARSAW, as_datetime, digest, has_external_attendees, start_key, utcnow
-from .codex_runtime import event_fingerprint, normalize_event, RuntimeFailure
+from .runtime_contract import event_fingerprint, normalize_event, RuntimeFailure
 from .sync import execution_deadline, safe_error, sync_lock, SyncInterrupted
 
 FLAGS = ('user_approved', 'user_edited', 'user_rejected', 'deletion_approved')

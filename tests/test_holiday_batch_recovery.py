@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from app.agenda import _prepare_item, assemble_agenda_snapshot, read_calendar
-from app.codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
 from app.core import AppStore
 from app.health_state import read_monitoring_state, sync_diagnostics
 from app.source_collectors import collect_calendar, collect_sources
@@ -286,7 +286,7 @@ class DiagnosticTests(TestCase):
                 runtime=CodexRuntime(TEST_CONFIG)
                 records=[]
                 runtime.invocation_sink=lambda data:records.append(dict(data))
-                with self.subTest(counts=counts,failure=type(failure)),patch('app.codex_runtime.subprocess.Popen',return_value=child),patch.object(runtime,'_pump_process',side_effect=failure),patch('app.codex_runtime.os.killpg'):
+                with self.subTest(counts=counts,failure=type(failure)),patch('legacy_codex_runtime.subprocess.Popen',return_value=child),patch.object(runtime,'_pump_process',side_effect=failure),patch('legacy_codex_runtime.os.killpg'):
                     with self.assertRaises((RuntimeFailure,SyncInterrupted)):runtime.read_events(BatchCalendarTests().expected(1))
                 self.assertEqual((records[-1]['started_count'],records[-1]['completed_count']),counts)
                 self.assertEqual(records[-1]['process_code'],-9)

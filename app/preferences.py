@@ -6,7 +6,7 @@ decisions keep their existing authority and are never imported as examples.
 from datetime import datetime
 import json
 
-from .codex_runtime import RuntimeFailure
+from .runtime_contract import RuntimeFailure
 
 SETTING = 'preference_learning'
 VERSION = 1

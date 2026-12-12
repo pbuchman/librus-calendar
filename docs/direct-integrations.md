@@ -1,0 +1,85 @@
+# Running a second school calendar
+
+Use the same reviewed application wheel and the same hourly worker for each
+installation. The first run reads Librus directly. It does not import a calendar
+or copy another installation's SQLite state. Both services use the same
+Librus mailbox. Fetching message bodies can mark unread messages as read.
+Choose an OAuth client eligible for continuing offline access and monitor for
+revoked or expired consent.
+
+## Private settings
+
+Keep the configuration directory and its `google-tokens/` directory private
+(mode 0700, owned by the service user). Settings are regular files with mode
+0600. Never commit account files, grants, state, logs or provider output.
+
+* Set `LIBRUS_CONFIG_FILE` to the instance's `config.json`. Set a unique
+  `state_path`, one exact host and HTTPS port in `allowed_hosts`, and the
+  trusted `tailscale_owner`. Leave `allow_local` false. For fresh state leave
+  `calendar_id` and `calendar_owner` unset until the Google confirmation.
+* Create a Google web OAuth client. Its `google-oauth.json` contains
+  `client_id`, `client_secret` and the registered `redirect_uri` ending in
+  `/integrations/google/callback` on that exact HTTPS origin.
+* Supply `expected_account_email` and `allowed_calendar_id` in
+  `google-account.json`. The secondary units require both. The ID must be
+  the owner's secondary calendar. Only that target can be confirmed. Google
+  grants event access across owned calendars, so use a separate account.
+* The main page connects Google, displays the selection, and asks for explicit
+  confirmation. A successful binding records the subject, calendar, role and
+  credential generation. Reconnecting cannot silently change the target.
+  Existing calendars with historical state require separate predecessor
+  verification. Never reset a database to change its binding.
+
+## Planner
+
+After binding Google, provide a private `responses.json` for the worker. Use
+`PLAN_FIELDS` in `app.instance` as the exact field list. Choose the approved
+project, project API key, `openai-responses`, `gpt-6.1-sol`, `high`, a prompt
+version, a random 32-byte hex projection key and any additional redaction
+terms. The projection aliases references and contacts. School text can still
+identify people. Only approve the actual data and recipient under the agreed
+retention policy. The provider receives no calendar tools or Google credentials.
+
+Compute `calendar_binding_sha256` using `calendar_binding_digest` on the confirmed
+binding. Compute `approved_fingerprint` with `approved_fingerprint(identity,
+instructions, schema)` using the installed agenda instructions, schema and
+projection policy as in `app.instance._planner`. Recheck both before enabling
+writes. Never log the input or the settings.
+
+Use `approved-private-projection-v1` for the approved egress class. Supply the
+provider context and output limits, input and output prices in micro-USD per
+million tokens, and day, month and total project limits in micro-USD. The two
+approval flags require real confirmation of data processing and project funding.
+The local reservation ledger limits spend. It cannot verify the billing account,
+credit availability or current prices. Check those with the provider before
+enabling the worker. Each changed snapshot uses one structured planning task.
+Unchanged runs still check calendar health and reconcile pending operations.
+
+## Separate Linux installation
+
+Use the system units in [deploy/secondary](../deploy/secondary) under a dedicated
+non-login account. Install the reviewed release under a root-owned versioned
+directory and point the units' `current` symlink at that exact release. No
+checkout or service account should be able to modify the running code.
+
+1. Install only the secondary units into the system manager. Set a local
+   `LoadCredential=credentials.json:/absolute/private/source` in the worker's
+   service drop-in. The manager reads the current Librus credentials at each
+   start. The private runtime copy disappears when the job exits.
+2. Use a patched Tailscale release with Unix socket support. Start the web service. Proxy only its private Unix socket through a free
+   Tailscale Serve HTTPS port. Verify the trusted owner, denial of other users
+   and lack of public access. Never enable Funnel. Avoid logging callback URLs.
+3. Connect Google and check the exact secondary calendar is empty before the
+   first sync. Leave existing events intact if it is occupied. Supply the
+   planner profile, run the read-only binding probe, and resume writes only
+   for the verified target. Use the same environment and service user for
+   administrative commands.
+4. Start the sync service directly, check Google for real events, and repeat
+   without duplicating them. Enable the path unit for the panel button and
+   the timer for hourly checks. Verify at least one timer-triggered run.
+5. To pause this installation, stop only its timer and path unit, let the
+   active worker finish, and pause writes. Keep the SQLite journal and grant.
+   Stop the panel and remove only its own route if withdrawing access.
+
+The existing production service keeps its installed wheel until a separately
+authorized deployment. A source merge does not switch any running instance.

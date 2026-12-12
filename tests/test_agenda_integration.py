@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_agenda import AgendaTests, NOW, action, item, plan
 from app.agenda import AgendaPlanner, assemble_agenda_snapshot, materialize_plan, agenda_prompt, MAX_INPUT_BYTES
-from app.codex_runtime import event_fingerprint, RuntimeFailure
+from legacy_codex_runtime import event_fingerprint, RuntimeFailure
 from app.sync import SyncController
 from test_support import TEST_CONFIG
 
@@ -1127,7 +1127,7 @@ class AgendaIntegrationTests(AgendaTests):
         runtime = Calendar(lambda snapshot: [item(snapshot, action=dict(action(), title=sentinel, description=sentinel))])
         runtime.last_agenda_metadata['decision_reason'] = sentinel
         output = io.StringIO()
-        with patch('app.codex_runtime.CodexRuntime', return_value=runtime), redirect_stdout(output):
+        with patch('app.instance.build_runtime', return_value=runtime), redirect_stdout(output):
             code = main(['--state', str(self.path), 'agenda-preview'], config=replace(TEST_CONFIG, state_path=self.path))
         self.assertEqual(code, 0)
         self.assertNotIn(sentinel, output.getvalue())

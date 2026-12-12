@@ -4,7 +4,7 @@ import json
 import unittest
 
 from app.agenda import agenda_prompt, MAX_INPUT_BYTES
-from app.codex_runtime import RuntimeFailure
+from legacy_codex_runtime import RuntimeFailure
 
 
 CATALOG_COLUMNS = ['id', 'kind', 'content_hash', 'deleted', 'retained', 'body_available']

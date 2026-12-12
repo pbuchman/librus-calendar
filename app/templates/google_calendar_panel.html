@@ -1,0 +1,29 @@
+<section id="google-calendar" class="full-panel" aria-labelledby="google-calendar-title">
+<div class="section-title"><h2 id="google-calendar-title">Kalendarz Google</h2>
+<span>{{ {'unconnected':'Niepołączony','choose':'Wybierz kalendarz','preview':('Gotowy do potwierdzenia' if google_calendar.can_confirm else 'Nie można połączyć'),'connected':'Połączony','reconnect':'Wymaga ponownego połączenia','unavailable':'Niedostępny'}.get(google_calendar.status) }}</span></div>
+{% if notice == 'google_busy' %}<p role="status">Trwa synchronizacja. Spróbuj potwierdzić kalendarz po zakończeniu bieżącego sprawdzania.</p>{% endif %}
+{% if notice == 'google_failed' %}<p role="alert">Nie udało się dokończyć połączenia. Sprawdź konto, uprawnienia i wybór kalendarza albo spróbuj ponownie.</p>{% endif %}
+{% if notice == 'google_connected' %}<p role="status">Wybrany kalendarz jest połączony. Synchronizacja nie została uruchomiona.</p>{% endif %}
+{% if google_calendar.account_email %}<p>Konto: <strong>{{ google_calendar.account_email }}</strong></p>{% endif %}
+{% if google_calendar.calendar_id %}<p>Kalendarz: <strong>{{ google_calendar.calendar_id }}</strong></p>{% endif %}
+<p>Zapis do kalendarza: <strong>{{ 'Wstrzymany' if status.writes_paused else ('Automatyczny' if google_calendar.status == 'connected' else 'Niedostępny') }}</strong></p>
+{% if google_calendar.status in ('unconnected','reconnect','connected','unavailable') %}
+<p>Zgoda Google na dostęp do zdarzeń nie jest ograniczona do jednego kalendarza. Szkolny terminarz odczytuje i zmienia zdarzenia tylko w kalendarzu, który wskażesz i potwierdzisz.</p>
+<form action="/integrations/google/start" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">{{ 'Połącz ponownie' if google_calendar.status in ('reconnect','connected') else 'Połącz Google' }}</button></form>
+{% elif google_calendar.status == 'choose' %}
+{% if google_calendar.calendars %}
+<form action="/integrations/google/preview" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Wybierz kalendarz
+<select name="calendar" required><option value="" selected disabled>Wybierz z listy</option>{% for item in google_calendar.calendars %}<option value="{{ item.choice }}">{{ item.name }} · {{ item.calendar_id }}{% if item.timezone %} · {{ item.timezone }}{% endif %}{% if item.role == 'writer' %} · tylko podgląd{% endif %}</option>{% endfor %}</select></label>
+<button class="primary">Podgląd</button></form>
+{% else %}<p>Nie znaleziono zatwierdzonego kalendarza z dostępem do zapisu.</p>{% endif %}
+{% elif google_calendar.status == 'preview' %}
+<p>Wybrano <strong>{{ google_calendar.selected.name }}</strong> · {{ google_calendar.selected.calendar_id }}.</p>
+<p>Uprawnienie: {{ 'właściciel' if google_calendar.selected.role == 'owner' else 'zapis' }}{% if google_calendar.selected.data_owner %}; właściciel danych: {{ google_calendar.selected.data_owner }}{% endif %}.</p>
+<p>Połączenie nie zmienia innych kalendarzy ani nie uruchamia synchronizacji. Pierwsze połączenie nie importuje przeszłych zdarzeń. Sprawdzanie ruszy po wybraniu „Sprawdź teraz” lub przy następnym przebiegu harmonogramu.</p>
+{% if google_calendar.can_confirm and google_calendar.confirmation %}
+<form action="/integrations/google/confirm" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirmation" value="{{ google_calendar.confirmation }}"><button class="primary">Potwierdź ten kalendarz</button></form>
+{% elif google_calendar.selected.role == 'writer' %}<p role="status">Kalendarz współdzielony z prawem zapisu można obejrzeć, ale podłączyć można tylko kalendarz, którego jesteś właścicielem. Prawo zapisu nie gwarantuje takiego samego dostępu do przypomnień i zdarzeń prywatnych.</p>
+{% else %}<p role="status">Nie można potwierdzić tego celu dla obecnego stanu aplikacji. Dotychczasowy kalendarz i jego zdarzenia pozostają bez zmian.</p>{% endif %}
+{% endif %}
+{% if google_calendar.status in ('choose','preview') %}<form action="/integrations/google/cancel" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="subtle">Anuluj</button></form>{% endif %}
+</section>

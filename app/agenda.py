@@ -14,7 +14,7 @@ import json
 
 import jsonschema
 
-from .codex_runtime import SCHEMAS, CodexRuntime, RuntimeFailure, normalize_event, event_fingerprint
+from .runtime_contract import SCHEMAS, RuntimeFailure, normalize_event, event_fingerprint, validate_analysis_time
 from .core import REVIEWED_CREATE_WITH_TARGET, WARSAW, digest, normalize_proposal, utcnow
 from .incidents import active as incidents_active, checkpoint as incident_checkpoint, emit, observe
 from .planner_incidents import CAS_SECTIONS, INPUT_SECTIONS, SCHEMA_PATH_FIELDS, SCHEMA_VALIDATORS, json_type
@@ -449,7 +449,7 @@ def validate_agenda_plan(plan, snapshot):
             invalid('agenda_action_reference_invalid', 'review_target_required')
         if action is not None:
             try:
-                CodexRuntime._validate_analysis_time(action)
+                validate_analysis_time(action)
             except RuntimeFailure:
                 emit('planner', 'plan_validation', 'invalid_temporal_fields', 'blocked', item_position=position,
                      item_operation=operation, all_day=action['all_day'], temporal_kind=action['temporal_kind'],
@@ -787,12 +787,16 @@ def _partial_factual_review(item, sources):
                     and source['metadata'].get('event_start') == action['start'] for source in sources))
 
 
-def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False, metadata=None, checkpoint=None):
+def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False, metadata=None, checkpoint=None,
+                     planner_key='', check_admission=None):
     """Persist plan + local materialization atomically, before existing queue code."""
     validate_agenda_plan(plan, snapshot)
     metadata = {key: value for key, value in (metadata or {}).items() if key in
-                ('model','effort','prompt_version','input_bytes','item_count','source_count','catalog_count','request_hash','source_collection_at','sources_refreshed_by_preview')}
-    pid = digest(['agenda-preview' if preview else 'agenda-plan', snapshot['snapshot_hash']])[:32]
+                ('model','effort','prompt_version','input_bytes','item_count','source_count','catalog_count','request_hash',
+                 'source_collection_at','sources_refreshed_by_preview','provider','planner_key','attempts','input_tokens',
+                 'output_tokens','seconds')}
+    input_hash = digest([snapshot['snapshot_hash'], planner_key]) if planner_key else snapshot['snapshot_hash']
+    pid = digest(['agenda-preview' if preview else 'agenda-plan', input_hash])[:32]
     incident_checkpoint('planner', 'materialize')
     with store.lock, store.db:
         store.db.execute('BEGIN IMMEDIATE')
@@ -811,6 +815,8 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
             live = assemble_agenda_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner)
         if live['snapshot_hash'] != snapshot['snapshot_hash']:
             reject_stale_agenda('snapshot_hash', before=snapshot, after=live)
+        if check_admission is not None:
+            check_admission()  # Confirm the approved profile is still active.
         existing = store.db.execute('SELECT payload,status FROM agenda_plans WHERE id=?', (pid,)).fetchone()
         if existing:
             return {'status': existing['status'], 'plan_id': pid, 'items': json.loads(existing['payload'])['items'], 'reused': True}
@@ -818,7 +824,9 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
         if preview:
             payload = copy.deepcopy(plan)
             store.db.execute('INSERT INTO agenda_plans VALUES (?,?,?,?,?,?,NULL)',
-                             (pid, snapshot['snapshot_hash'], json.dumps(payload, ensure_ascii=False), json.dumps(metadata or {}), 'preview', stamp))
+                             (pid, input_hash, json.dumps(payload, ensure_ascii=False), json.dumps(metadata or {}), 'preview', stamp))
+            if check_admission is not None:
+                check_admission()
             return {'status': 'preview', 'plan_id': pid, 'items': payload['items'], 'reused': False}
         from .agenda_incremental import source_version
         source_ids = {ref['source_id'] for item in plan['items'] for ref in item['sources']}
@@ -874,7 +882,7 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
         # Save the application-assigned plan BEFORE materializing any proposal.
         payload = {**plan, 'items': [item for item, proposal in prepared]}
         store.db.execute('INSERT INTO agenda_plans VALUES (?,?,?,?,?,?,NULL)',
-                         (pid, snapshot['snapshot_hash'], json.dumps(payload, ensure_ascii=False), json.dumps(metadata or {}), 'applied', stamp))
+                         (pid, input_hash, json.dumps(payload, ensure_ascii=False), json.dumps(metadata or {}), 'applied', stamp))
         groups = {}
         body_versions = {(source['id'], source['content_hash']) for source in snapshot['sources']
                          if source.get('text') and not source.get('deleted') and source.get('status') != 'retained'
@@ -956,12 +964,19 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
         baseline = assemble_agenda_snapshot(store, calendar, current=current, owner_email=store.config.calendar_owner, enforce_budget=False)
         store.db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',
             (('agenda_baseline_hash', content_baseline_hash(baseline)), ('agenda_context_baseline', agenda_context_hash(baseline))))
+        if planner_key:
+            store.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_planner_baseline',?)", (planner_key,))
+        else:
+            store.db.execute("DELETE FROM settings WHERE key='agenda_planner_baseline'")
+        if check_admission is not None:
+            check_admission()
         return {'status': 'applied', 'plan_id': pid, 'items': payload['items'], 'reused': False}
 
 
 class AgendaPlanner:
-    def __init__(self, store, runtime):
+    def __init__(self, store, runtime, *, provider=None, projection=None):
         self.store, self.runtime = store, runtime
+        self.provider, self.projection = provider, projection
         self.calendar = {}
         self.phase = None
 
@@ -970,20 +985,41 @@ class AgendaPlanner:
         mode = 'preview' if preview else 'apply'
         phase = 'configuration_gate'
         incident_checkpoint('planner', phase)
+        if self.provider is None and getattr(self.runtime, 'direct_calendar', False):
+            self.phase = phase
+            raise RuntimeFailure(getattr(self.runtime, 'planning_failure', None) or 'planner_configuration_required')
         try:
-            model_matches = self.store.config.analysis_model == AGENDA_MODEL
-            effort_matches = self.store.config.analysis_effort == AGENDA_EFFORT
-            if not (model_matches and effort_matches):
-                emit('planner', phase, 'model_effort', 'blocked', model_matches=model_matches, effort_matches=effort_matches)
-                raise RuntimeFailure('agenda_model_configuration_required')
+            planner_key = ''
+            admission = getattr(self.provider, 'check_admission', None)
+            if admission is not None:
+                admission()
+            model_instructions, model_schema = None, None
+            if self.provider is not None:
+                from dataclasses import asdict
+                if self.projection is None:
+                    raise RuntimeFailure('planner_projection_configuration_required')
+                model_instructions = (SCHEMAS / 'agenda_plan.md').read_text(encoding='utf-8')
+                model_schema = json.loads((SCHEMAS / 'agenda_plan.json').read_text(encoding='utf-8'))
+                # Application CAS and old source-ledger coverage stay separate
+                # from the identity of a particular wire contract.
+                planner_key = digest([asdict(self.provider.identity), model_instructions, model_schema,
+                                      self.projection.policy_fingerprint, getattr(self.provider, 'activation_key', None)])
+            else:
+                model_matches = self.store.config.analysis_model == AGENDA_MODEL
+                effort_matches = self.store.config.analysis_effort == AGENDA_EFFORT
+                if not (model_matches and effort_matches):
+                    emit('planner', phase, 'model_effort', 'blocked', model_matches=model_matches, effort_matches=effort_matches)
+                    raise RuntimeFailure('agenda_model_configuration_required')
             phase = 'calendar_snapshot'
             self.calendar = read_calendar(self.store, self.runtime)
             phase = 'snapshot'
             incident_checkpoint('planner', phase)
             from .agenda_incremental import assemble_incremental_snapshot
             snapshot, checkpoint = assemble_incremental_snapshot(self.store, self.calendar, current=current, owner_email=self.store.config.calendar_owner, enforce_budget=False)
-            if (not preview and checkpoint['full_snapshot_hash'] == self.store._setting('agenda_baseline_hash')
-                    and checkpoint['processed_versions'] == checkpoint['deferred_versions']):
+            same_content = (checkpoint['full_snapshot_hash'] == self.store._setting('agenda_baseline_hash')
+                            and checkpoint['processed_versions'] == checkpoint['deferred_versions'])
+            same_planner = planner_key == self.store._setting('agenda_planner_baseline', '')
+            if not preview and same_content and same_planner:
                 observe('planner', 'model', 'input_unchanged', 'skipped',
                         catalog_count=checkpoint['catalog_count'], agenda_count=len(snapshot['agenda']))
                 return {'status': 'unchanged', 'items': [], 'reused': True, 'model_calls': 0}
@@ -994,29 +1030,48 @@ class AgendaPlanner:
             checkpoint.update(request_hash=hashlib.sha256(prompt.encode('utf-8')).hexdigest(), input_bytes=len(prompt.encode('utf-8')))
             phase = 'model'
             incident_checkpoint('planner', phase)
-            cached = self.store.db.execute("SELECT payload,metadata FROM agenda_plans WHERE input_hash=? AND status='preview' ORDER BY created_at DESC LIMIT 1", (snapshot['snapshot_hash'],)).fetchone()
+            input_hash = digest([snapshot['snapshot_hash'], planner_key]) if planner_key else snapshot['snapshot_hash']
+            cached = self.store.db.execute("SELECT payload,metadata FROM agenda_plans WHERE input_hash=? AND status='preview' ORDER BY created_at DESC LIMIT 1", (input_hash,)).fetchone()
             if cached:
                 plan, metadata = json.loads(cached['payload']), json.loads(cached['metadata'])
                 observe('planner', phase, 'preview_reused', 'skipped', item_count=_plan_item_count(plan))
-                fresh, calls = self.calendar, 0
-            elif not snapshot['sources'] and (not snapshot['agenda'] or (not preview and checkpoint['restorations']
-                    and checkpoint['agenda_context_hash'] == self.store._setting('agenda_context_baseline'))):
+                fresh, calls = (read_calendar(self.store, self.runtime, incident_operation='calendar_recheck')
+                                if planner_key else self.calendar), 0
+            elif not snapshot['sources'] and (not snapshot['agenda'] or (not preview and (same_content or
+                    checkpoint['restorations'] and checkpoint['agenda_context_hash'] == self.store._setting('agenda_context_baseline')))):
                 plan = {'snapshot_hash': snapshot['snapshot_hash'], 'decision_reason': 'No new source body needs planning.', 'items': []}
                 metadata, fresh, calls = {}, self.calendar, 0
                 observe('planner', phase, 'empty_agenda', 'skipped')
             else:
-                plan = self.runtime.plan_agenda(snapshot)
+                if self.provider is None:
+                    plan = self.runtime.plan_agenda(snapshot)
+                    metadata = getattr(self.runtime, 'last_agenda_metadata', None) or {}
+                else:
+                    from .planner import PlannerInput
+                    view, restore = self.projection(snapshot)
+                    wire_prompt = agenda_prompt(view)
+                    answer = self.provider.plan(PlannerInput(wire_prompt, model_instructions, model_schema))
+                    plan = validate_agenda_plan(restore(answer.plan), snapshot)
+                    identity = self.provider.identity
+                    metadata = {'provider': identity.provider, 'model': identity.model, 'effort': identity.effort,
+                                'prompt_version': identity.prompt_version, 'input_bytes': answer.request_bytes,
+                                'request_hash': answer.request_hash, 'attempts': answer.attempts,
+                                'input_tokens': answer.input_tokens, 'output_tokens': answer.output_tokens,
+                                'seconds': round(answer.seconds, 3)}
                 observe('planner', phase, 'plan_returned', 'returned', item_count=_plan_item_count(plan))
-                metadata = getattr(self.runtime, 'last_agenda_metadata', None) or {}
                 # A Calendar edit during inference invalidates the same input.
                 phase = 'calendar_recheck'
                 fresh, calls = read_calendar(self.store, self.runtime, incident_operation=phase), 1
             metadata = {**metadata, 'source_count': checkpoint['source_count'],
                         'catalog_count': checkpoint['catalog_count'],
-                        'input_bytes': metadata.get('input_bytes', checkpoint['input_bytes']) if cached else checkpoint['input_bytes'],
-                        'request_hash': metadata.get('request_hash', checkpoint['request_hash']) if cached else checkpoint['request_hash']}
+                        'input_bytes': metadata.get('input_bytes', checkpoint['input_bytes']),
+                        'request_hash': metadata.get('request_hash', checkpoint['request_hash'])}
+            if planner_key:
+                metadata['planner_key'] = planner_key
             phase = 'materialize'
             result = materialize_plan(self.store, snapshot, plan, fresh, current=current, preview=preview, checkpoint=checkpoint,
+                                      planner_key=planner_key,
+                                      check_admission=admission,
                                       metadata={**metadata,
                                                 'source_collection_at': snapshot['observation']['last_collection_at'],
                                                 'sources_refreshed_by_preview': False} if preview else metadata)

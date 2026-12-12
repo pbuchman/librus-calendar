@@ -2,7 +2,7 @@
 import json
 import unittest
 from app.agenda import AGENDA_VERSION, validate_agenda_plan
-from app.codex_runtime import SCHEMAS, RuntimeFailure, CodexRuntime
+from legacy_codex_runtime import SCHEMAS, RuntimeFailure, CodexRuntime
 from test_agenda import action, item, plan
 from test_support import TEST_CONFIG
 

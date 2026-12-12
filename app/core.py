@@ -829,7 +829,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 or snapshot.get('id') != target_id or snapshot.get('status') == 'cancelled'
                 or has_external_attendees(snapshot, self.config.calendar_owner) or not contains_marker(snapshot.get('description'), owned['marker'])):
             raise ValueError('The reviewed calendar conflict lacks safe app-owned event evidence; approval rejected.')
-        from .codex_runtime import event_fingerprint
+        from .runtime_contract import event_fingerprint
         fingerprint = event_fingerprint(snapshot, owner_email=self.config.calendar_owner)
         if result.get('fingerprint') != fingerprint:
             raise ValueError('The reviewed calendar fingerprint is invalid; approval rejected.')
@@ -839,7 +839,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                         (json.dumps(snapshot, ensure_ascii=False), fingerprint, utcnow(), target_id, self.calendar_id))
 
     def _verified_create_snapshot(self, operation, result, event_id):
-        from .codex_runtime import event_fingerprint, marker_present
+        from .runtime_contract import event_fingerprint, marker_present
         snapshot = result.get('snapshot')
         if (operation['calendar_id'] == self.calendar_id and event_id and event_id == result.get('event_id')
                 and isinstance(snapshot, dict) and snapshot.get('id') == event_id and snapshot.get('status') != 'cancelled'
@@ -863,7 +863,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             return False
         if item['status'] != 'pending':
             return True
-        from .codex_runtime import normalize_event
+        from .runtime_contract import normalize_event
         event_id = operation.get('event_id') or result.get('event_id')
         marker = operation['marker']
         snapshot = self._verified_create_snapshot(operation, result, event_id)
@@ -893,13 +893,14 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         history = history or {'event': operation['event'], 'result': result}
         operation.update(action='update', event_id=event_id, expected_fingerprint=result['fingerprint'],
                          event=body, reviewed_create=history, approved_fields=sorted(fields),
-                         prior_snapshot={'start': observed['start'], 'end': observed['end']})
+                         prior_snapshot=snapshot, prior_fingerprint=result['fingerprint'], prior_marker=marker,
+                         transport_contract='google-rest-v1')
         self.db.execute("UPDATE operations SET payload=?,status='pending',last_error=NULL,updated_at=? WHERE id=?",
                         (json.dumps(operation, ensure_ascii=False), utcnow(), row['id']))
         item.update(kind='update', event_id=event_id)
         return True
 
-    def resolve_proposal(self, proposal_id, decision, patch=None):
+    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None):
         if decision not in ('approve','ignore','confirm_cancel'):
             raise ValueError('Decision must be approve, ignore, or confirm_cancel.')
         with self.lock, self.db:
@@ -916,7 +917,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 raise ValueError('Reconcile the prior write before approving this change.')
             if json.loads(row['payload']).get('blocked_by_group_decision') and decision != 'ignore':
                 raise ValueError('A prior group decision blocks this ambiguous replacement.')
-            group = self.get_proposal_group_for_proposal(proposal_id)
+            group = self.get_proposal_group_for_proposal(proposal_id, current=current)
             if not group and json.loads(row['payload']).get('alternative_group') and decision != 'ignore':
                 raise ValueError('Complete alternative membership must be reconciled before this option can be approved.')
             if group:
@@ -949,7 +950,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                         raise ValueError('Target event is not app-owned.')
                     item['deletion_approved'] = True
                 item.update(confidence='high', needs_review=False, review_reason='', user_approved=True)
-                item = {**normalize_proposal(item), 'id': row['id'], 'message_id': row['message_id']}
+                item = {**normalize_proposal(item, current), 'id': row['id'], 'message_id': row['message_id']}
                 edited_fields = patch.keys() | {'default_duration'} if 'end' in patch else patch.keys()
                 item['user_edited'] = item['user_edited'] or any(
                     item.get(field) != original.get(field) for field in edited_fields)
@@ -1018,7 +1019,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                         (MESSAGE_RELINK_REQUIRED, utcnow(), item['id']))
         return True
 
-    def queue_operations(self, current=None):
+    def queue_operations(self, current=None, *, direct_calendar=False):
         queued = []
         for listed in self.list_proposals('pending', 500):
             from .data_admin import human_event_review_reason
@@ -1085,14 +1086,26 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 event = next((event for event in self.list_events(500) if event['id'] == item.get('event_id')), None)
                 if item['kind'] in ('update','cancel') and not event:
                     continue
+                if direct_calendar and event and item['kind'] in ('update', 'cancel'):
+                    # Direct REST reuses existing ownership, never rotates it
+                    # merely because a different operation changes the event.
+                    marker = event['marker']
                 body = event_body(item, message, marker, synchronization_started_at)
+                if (direct_calendar and item['kind'] == 'update' and event
+                        and isinstance(event['snapshot'].get('location'), str) and event['snapshot']['location']):
+                    body['location'] = event['snapshot']['location']  # no planner-authorized location changes
                 operation = {'operation_id': operation_id, 'proposal_id': item['id'], 'message_id': item['message_id'],
                              'action': item['kind'], 'calendar_id': self.calendar_id, 'marker': marker, 'event_id': item.get('event_id'),
                              'expected_fingerprint': event.get('fingerprint') if event else None, 'event': body, 'source_message_ids': [item['message_id']],
                              **({'source_ids': [r[0] for r in self.db.execute("SELECT source_id FROM action_sources WHERE action_id=? AND relation NOT IN ('corroborates_unverified_recipient','expired_unverified_fact','retains_closed_offer_decision')",(item['canonical_action_id'],))]} if item.get('canonical_action_id') else {}),
                              'deletion_approved': item.get('deletion_approved') is True,
                              'synchronization_started_at': synchronization_started_at}
-                if item['kind'] == 'cancel':
+                if direct_calendar:
+                    operation['transport_contract'] = 'google-rest-v1'
+                if direct_calendar and item['kind'] == 'create':
+                    from .google_calendar import deterministic_event_id
+                    operation['planned_event_id'] = deterministic_event_id(operation_id)
+                if item['kind'] == 'cancel' or (direct_calendar and item['kind'] == 'update'):
                     operation.update(prior_snapshot=event['snapshot'], prior_fingerprint=event['fingerprint'], prior_marker=event['marker'])
                 if (existing and existing['status'] == 'review' and existing['last_error'] == MESSAGE_RELINK_REQUIRED
                         and self._can_relink_pending_approval(item)):
@@ -1111,12 +1124,21 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     queued.append(operation)
         return queued
 
+    def hold_legacy_attempts(self):
+        """Failed under the old transport isn't permission to write under a new one."""
+        with self.lock, self.db:
+            cursor = self.db.execute("""UPDATE operations SET status='unknown',
+                last_error='Legacy attempt requires read-only verification under the direct transport.',updated_at=?
+                WHERE status='pending' AND (attempts>0 OR result IS NOT NULL)
+                AND COALESCE(json_extract(payload,'$.transport_contract'),'')!='google-rest-v1'""", (utcnow(),))
+            return cursor.rowcount
+
     def reconcile_operations(self, limit=100):
         with self.lock:
             operations = []
             for row in self.db.execute("SELECT payload FROM operations WHERE status='unknown' ORDER BY updated_at,id LIMIT ?", (limit,)):
                 operation = {**json.loads(row[0]), 'reconcile_only': True}
-                if operation.get('action') == 'cancel' and not operation.get('prior_snapshot'):
+                if operation.get('action') in ('cancel', 'update') and not operation.get('prior_marker'):
                     # Only trusted local evidence with the original expected fingerprint may fill legacy audit fields.
                     prior = self.db.execute('SELECT * FROM events WHERE id=? AND calendar_id=?', (operation.get('event_id'), self.calendar_id)).fetchone()
                     if prior and prior['fingerprint'] == operation.get('expected_fingerprint'):
@@ -1245,21 +1267,26 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             return claimed
 
     def hydrate_cancel_operation(self, operation_id, snapshot):
-        """Freeze the verified full pre-delete snapshot before claiming a write."""
-        from .codex_runtime import event_fingerprint
+        return self.hydrate_owned_operation(operation_id, snapshot, action='cancel')
+
+    def hydrate_owned_operation(self, operation_id, snapshot, *, action):
+        """Freeze a current, fully verified existing-event preimage before claim."""
+        if action not in ('update', 'cancel'):
+            raise ValueError('Only exact existing targets may be hydrated.')
+        from .runtime_contract import event_fingerprint
         with self.lock, self.db:
             row = self.db.execute('SELECT * FROM operations WHERE id=?', (operation_id,)).fetchone()
             prior_result = json.loads(row['result']) if row and row['result'] else {}
             if not row or row['status'] != 'pending' or row['attempts'] != 0 or (prior_result and prior_result.get('status') != 'failed'):
-                raise ValueError('Only an untouched cancellation intent may be hydrated.')
+                raise ValueError('Only an untouched existing-event intent may be hydrated.')
             operation = json.loads(row['payload'])
             marker = operation.get('prior_marker')
-            if (operation.get('action') != 'cancel' or not isinstance(snapshot, dict)
+            if (operation.get('action') != action or not isinstance(snapshot, dict)
                     or snapshot.get('id') != operation.get('event_id') or snapshot.get('status') == 'cancelled'
                     or not contains_marker(snapshot.get('description'), marker)
                     or has_external_attendees(snapshot, self.config.calendar_owner)
                     or event_fingerprint(snapshot, self.config.calendar_owner) != operation.get('expected_fingerprint')):
-                raise ValueError('Cancellation hydration lacks the exact unchanged owned baseline.')
+                raise ValueError('Hydration lacks the exact unchanged owned baseline.')
             operation.update(prior_snapshot=snapshot, prior_fingerprint=operation['expected_fingerprint'])
             self.db.execute('UPDATE operations SET payload=?,updated_at=? WHERE id=?',
                             (json.dumps(operation, ensure_ascii=False), utcnow(), operation_id))
@@ -1267,7 +1294,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
 
     def _register_reviewed_create_target(self, operation, result):
         """Keep the exact owned ID and the attempted baseline during review."""
-        from .codex_runtime import event_fingerprint
+        from .runtime_contract import event_fingerprint
         event_id = operation['event_id']
         if (result.get('error') not in ('write_verification_mismatch', 'existing_event_changed')
                 or not self._verified_create_snapshot(operation, result, event_id)):
@@ -1308,6 +1335,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 result = {'status': 'unknown', 'error': 'Applied result did not include verified event evidence.'}
                 status = 'unknown'
                 journal_reason = 'missing_verified_event'
+            if (status == 'applied' and operation.get('planned_event_id')
+                    and (result.get('event_id') != operation['planned_event_id']
+                         or result['snapshot'].get('id') != operation['planned_event_id'])):
+                failed_checks.append('result_target_matches')
+                result = {'status': 'unknown', 'error': 'calendar_event_id_mismatch'}
+                status = 'unknown'
+                journal_reason = 'missing_verified_event'
             if status == 'applied':
                 snapshot = result['snapshot']
                 owned_marker = operation['marker']
@@ -1328,9 +1362,14 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     status = 'review'
                     journal_reason = 'ownership_or_attendee_mismatch'
                     failed_checks.append('attendees_absent' if attendees else 'ownership_marker_present')
-            if operation['action'] == 'create' and status in ('unknown', 'review') and result.get('event_id'):
-                # Definite identity survives a failed verification read and later approval.
-                operation['event_id'] = operation.get('event_id') or result['event_id']
+            result_event_id = result.get('event_id')
+            planned = operation.get('planned_event_id')
+            observed_create = (not planned or (planned == result_event_id
+                                and self._verified_create_snapshot(operation, result, result_event_id)))
+            if operation['action'] == 'create' and status in ('unknown', 'review') and result_event_id and observed_create:
+                # A calculated direct REST id is not evidence that the object
+                # exists. Only an observed owned snapshot can promote it.
+                operation['event_id'] = operation.get('event_id') or result_event_id
                 operation.setdefault('reviewed_create', {'event': operation['event'], 'result': result})
                 if status == 'review' and self._register_reviewed_create_target(operation, result) and agenda_calendar is not None:
                     agenda_calendar[operation['event_id']] = result['snapshot']

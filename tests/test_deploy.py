@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,6 +22,9 @@ class SnapshotVerificationTests(unittest.TestCase):
         self.home.chmod(0o700)
         self.release = self.home / 'release'
         self.release.mkdir()
+        base = deploy.release_base(self.home)
+        base.mkdir(parents=True)
+        (base / 'current').symlink_to(self.release)
         self.config = replace(TEST_CONFIG, state_path=self.home / 'state.sqlite3',
                               monitor_output=self.home / 'status.json')
         store = AppStore(self.config.state_path, config=self.config)
@@ -35,16 +39,21 @@ class SnapshotVerificationTests(unittest.TestCase):
         monitoring.atomic_write(self.snapshot, self.config.monitor_output)
 
     def verify(self):
+        bus = {'XDG_RUNTIME_DIR': str(self.home / 'run'), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/fake'}
         def run(args, **kwargs):
             if args[0] == 'systemctl':
                 return None  # No host systemd access; only execute the runtime validators.
+            self.assertEqual(kwargs['env'], {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', **bus, 'LIBRUS_CONFIG_FILE': ''})
             self.assertEqual(args[1:3], ['-I', '-c'])
             exec(compile(args[3], '<release-verifier>', 'exec'), {})
 
-        with patch.object(deploy, 'current_release', return_value=self.release), \
+        with patch.dict(os.environ, {**bus, 'LIBRUS_STATE_PATH': '/wrong'}), \
+             patch.object(deploy, 'current_release', return_value=self.release), \
              patch.object(deploy, 'preflight_units'), \
              patch.object(deploy, 'preflight_runtime_config'), \
              patch.object(deploy, 'preflight_effective_units'), \
+             patch.object(deploy, 'service_state', return_value=self.units), \
+             patch.object(deploy, 'env_file', return_value={'LIBRUS_CONFIG_FILE': ''}), \
              patch.object(deploy, 'command', side_effect=run), \
              patch('app.config.load_config', return_value=self.config), \
              patch.object(monitoring, 'load_config', return_value=self.config), \
@@ -55,8 +64,18 @@ class SnapshotVerificationTests(unittest.TestCase):
     def test_actual_collector_and_atomic_writer_output_verifies_without_inner_version(self):
         self.assertEqual(self.verify(), self.release)
 
+    def test_paused_verification_requires_stopped_worker_and_paused_export(self):
+        self.units['ActiveState'] = 'failed'
+        with self.assertRaises(deploy.DeploymentError):
+            self.verify()
+        self.units['ActiveState'] = 'inactive'
+        self.snapshot['state']['writes_paused'] = False
+        monitoring.atomic_write(self.snapshot, self.config.monitor_output)
+        with self.assertRaises(AssertionError):
+            self.verify()
+
     def test_stale_or_future_export_is_rejected(self):
-        for seconds in (-181, 60):
+        for seconds in (-181, -30, 60):
             with self.subTest(seconds=seconds):
                 value = dict(self.snapshot, generated_at=(datetime.now(timezone.utc)
                              + timedelta(seconds=seconds)).isoformat())
