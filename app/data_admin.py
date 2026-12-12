@@ -375,6 +375,51 @@ def migrate_decisions(store, source_path, *, allow_legacy_binding=False, verifie
         source.close()
 
 
+def restore_pruned_reviews(store):
+    """Repair the old projection-expiry case, never infer consent or a new ID."""
+    from .agenda_incremental import source_version
+    rows = store.db.execute("""
+        SELECT a.*, m.payload_hash, s.id AS sid, plan.payload AS plan, plan.created_at
+          FROM canonical_actions a
+          JOIN messages m ON m.id=json_extract(a.payload,'$.message_id') AND m.status='retained'
+          JOIN sources s ON s.id=m.id AND s.kind<>'message' AND s.deleted=0 AND s.status<>'retained'
+          JOIN agenda_plans plan ON plan.id=json_extract(a.payload,'$.agenda_plan_id') AND plan.status='applied'
+         WHERE a.status='review'
+           AND NOT EXISTS (SELECT 1 FROM proposals WHERE id=a.proposal_id)
+           AND NOT EXISTS (SELECT 1 FROM canonical_actions b WHERE b.proposal_id=a.proposal_id AND b.id<>a.id)
+           AND NOT EXISTS (SELECT 1 FROM canonical_decisions WHERE action_id=a.id)
+           AND NOT EXISTS (SELECT 1 FROM decision_intents WHERE id=a.proposal_id)
+           AND NOT EXISTS (SELECT 1 FROM operations WHERE proposal_id=a.proposal_id)
+           AND NOT EXISTS (SELECT 1 FROM events WHERE proposal_id=a.proposal_id)
+           AND NOT EXISTS (SELECT 1 FROM proposal_group_members WHERE proposal_id=a.proposal_id)
+    """).fetchall()
+    for row in rows:
+        item = json.loads(row['payload'])
+        source = store.get_source(row['sid'])
+        refs = [{'source_id': source['id'], 'source_hash': source['content_hash']}]
+        unsafe = (*FLAGS, 'event_id', 'inventory_only', 'preference_decision', 'deferred_unknown_operation',
+                  'alternative_group', 'alternative_group_id', 'blocked_by_group_decision', 'blocked_by_offer_group')
+        if (item.get('id') != row['proposal_id'] or item.get('canonical_action_id') != row['id']
+                or item.get('status') != 'review' or item.get('kind') != 'create' or item.get('start')
+                or not item.get('needs_review') or any(item.get(key) for key in unsafe)
+                or item.get('agenda_message_hash') != row['payload_hash']
+                or item.get('source_id') != source['id'] or item.get('agenda_sources') != refs
+                or item.get('agenda_source_versions') != [source_version(source)]
+                or store._source_write_reason(item)):
+            continue
+        proof = [entry for entry in json.loads(row['plan']).get('items', [])
+                 if entry.get('action_id') == row['id'] and entry.get('proposal_id') == row['proposal_id']
+                 and entry.get('operation') == 'review' and entry.get('review_change') == 'create'
+                 and entry.get('sources') == refs and not entry.get('new_offer_key') and not entry.get('offer_group_id')]
+        if len(proof) != 1:
+            continue
+        clean = minimal_proposal(item)
+        clean.update(needs_review=True, agenda_source_versions=item['agenda_source_versions'])
+        store.db.execute("INSERT INTO proposals VALUES (?,?,?,?,'review',?,?,NULL)",
+                         (row['proposal_id'], row['sid'], row['payload_hash'], json.dumps(clean, ensure_ascii=False),
+                          row['created_at'], row['updated_at']))
+
+
 def prune_state(store, *, days=30, apply=False, current=None):
     # UI decisions use a separate connection. Reserve before reading retention
     # eligibility or proposals so their latest trusted human flags cannot be lost.
@@ -429,7 +474,14 @@ def _prune_state_locked(store, *, days=30, apply=False, current=None):
                         # Unwritten old-source operations cannot remain executable
                         # after their supporting quote is removed.
                         store.db.execute("UPDATE operations SET status='review',last_error='Source content retention expired; explicit review required.',updated_at=? WHERE id=?", (utcnow(), operation['id']))
+                    original = item
                     item = minimal_proposal(item)
+                    if original['status'] == 'review':
+                        # Expiring a technical message must not lose the binding
+                        # to the still-current source behind an open decision.
+                        for key in ('agenda_source_versions', 'agenda_message_hash'):
+                            if key in original:
+                                item[key] = original[key]
                     # Retire obsolete automatic analysis while retaining future
                     # actions, human choices, ownership and every journal record.
                     try:
@@ -438,7 +490,8 @@ def _prune_state_locked(store, *, days=30, apply=False, current=None):
                         future = True
                     linked = store.db.execute('SELECT 1 FROM events WHERE proposal_id=?', (proposal['id'],)).fetchone()
                     grouped = store.db.execute('SELECT 1 FROM proposal_group_members WHERE proposal_id=?', (proposal['id'],)).fetchone()
-                    if not operation and not linked and not grouped and not future and not any(item.get(flag) for flag in FLAGS):
+                    if (item['status'] != 'review' and not operation and not linked and not grouped
+                            and not future and not any(item.get(flag) for flag in FLAGS)):
                         store.db.execute('DELETE FROM proposals WHERE id=?', (proposal['id'],))
                         continue
                     if item['status'] == 'pending':

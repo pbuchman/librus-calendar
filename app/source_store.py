@@ -287,6 +287,8 @@ class SourceStoreMixin:
                   'all_day':bool(start.get('date')),'temporal_kind':'event','activity_scope':'unknown','source_quote':'',
                   'status':'applied','event_id':event['id'],'inventory_only':True,'canonical_action_id':event['proposal_id']}
             self.db.execute('INSERT OR IGNORE INTO canonical_actions VALUES (?,?,?,?,?)',(event['proposal_id'],event['proposal_id'],json.dumps(item,ensure_ascii=False),'applied',event['updated_at']))
+        from .data_admin import restore_pruned_reviews
+        restore_pruned_reviews(self)
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('source_schema_version','1')")
 
     def _mirror_message_source(self, row, *, observed=False):

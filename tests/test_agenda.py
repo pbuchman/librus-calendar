@@ -366,5 +366,69 @@ class AgendaTests(unittest.TestCase):
         self.assertNotIn('attachments', source)
 
 
+class ReviewRetentionTests(unittest.TestCase):
+    def setUp(self):
+        from app.agenda import materialize_plan
+        from app.data_admin import prune_state
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'state.sqlite3'
+        self.store = AppStore(self.path, config=TEST_CONFIG)
+        self.addCleanup(lambda: self.store.close())
+        self.store.ingest_sources({'learner': LEARNER, 'sources': [
+            dict(kind='announcement', upstream_id='club', learner_id=LEARNER['id'],
+                 title='Koło językowe', sender='Szkoła', published_at=(NOW - timedelta(days=35)).isoformat(),
+                 text='Termin ustalimy wspólnie.', metadata={})]}, NOW)
+        snapshot = assemble_agenda_snapshot(self.store, {}, current=NOW, owner_email=TEST_CONFIG.calendar_owner)
+        review = item(snapshot, 'review', review_change='create', action=None)
+        result = materialize_plan(self.store, snapshot, plan(snapshot, [review]), {}, current=NOW)
+        self.pid = result['items'][0]['proposal_id']
+        self.aid = result['items'][0]['action_id']
+        self.source = self.store.get_proposal(self.pid)['message_id']
+        self.assertIsNone(self.store.get_proposal(self.pid)['start'])
+        prune_state(self.store, apply=True, current=NOW)
+
+    def reopen(self):
+        self.store.close()
+        self.store = AppStore(self.path, config=TEST_CONFIG)
+
+    def test_expiring_projection_keeps_open_undated_decision(self):
+        self.assertEqual(self.store.get_message(self.source)['text'], '')
+        self.assertTrue(self.store.get_source(self.source)['text'])
+        self.assertIsNotNone(self.store.get_proposal(self.pid))
+        self.assertEqual(self.store.get_proposal(self.pid)['status'], 'review')
+        self.assertEqual(self.store.queue_operations(NOW), [])
+
+    def test_repair_only_proven_review_without_authorizing_calendar_or_learning(self):
+        with self.store.db:
+            self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))
+        self.reopen()
+        self.reopen()
+        proposal = self.store.get_proposal(self.pid)
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal['canonical_action_id'], self.aid)
+        self.assertEqual(proposal['status'], 'review')
+        self.assertFalse(proposal.get('user_approved'))
+        self.assertEqual(self.store.queue_operations(NOW), [])
+        self.assertFalse(self.store.db.execute('SELECT 1 FROM decision_intents').fetchone())
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM activity_facts WHERE kind='human_decision'").fetchone())
+        self.store.resolve_proposal(self.pid, 'ignore', current=NOW)
+        self.reopen()
+        self.assertEqual(self.store.get_proposal(self.pid)['status'], 'ignored')
+
+    def test_changed_source_or_conflicting_decision_cannot_restore_review(self):
+        with self.store.db:
+            self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))
+            self.store.db.execute("INSERT INTO canonical_decisions VALUES (?,?,?)",
+                                  (self.aid, '{"user_rejected":true}', NOW.isoformat()))
+        self.reopen()
+        self.assertIsNone(self.store.get_proposal(self.pid))
+        with self.store.db:
+            self.store.db.execute('DELETE FROM canonical_decisions WHERE action_id=?', (self.aid,))
+            self.store.db.execute("UPDATE sources SET content_hash='revision' WHERE id=?", (self.source,))
+        self.reopen()
+        self.assertIsNone(self.store.get_proposal(self.pid))
+
+
 if __name__ == '__main__':
     unittest.main()
