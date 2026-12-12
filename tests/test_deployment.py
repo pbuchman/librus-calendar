@@ -282,6 +282,14 @@ class DeploymentTests(unittest.TestCase):
                 env={**os.environ, 'PYTHONPATH': str(injected)}, text=True, capture_output=True)
             self.assertEqual(probe.returncode, 0, name + ': ' + probe.stderr)
 
+    def test_web_service_uses_private_runtime_directory_without_private_tmp_namespace(self):
+        deploy.install_units(self.home, self.release)
+        unit = (self.units / 'librus-web.service').read_text().splitlines()
+        self.assertIn('RuntimeDirectory=librus-calendar-web', unit)
+        self.assertIn('RuntimeDirectoryMode=0700', unit)
+        self.assertIn('Environment=TMPDIR=%t/librus-calendar-web', unit)
+        self.assertFalse(any(line.startswith('PrivateTmp=') for line in unit))
+
     def test_preflight_all_units_and_config_before_any_install_write(self):
         for kind in ('unit', 'config', 'directory'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:

@@ -13,7 +13,10 @@ Restart=on-failure
 RestartSec=10
 UMask=0077
 NoNewPrivileges=true
-PrivateTmp=true
+# The user-manager PrivateTmp namespace hides root ownership needed for ingress validation.
+RuntimeDirectory=librus-calendar-web
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=%t/librus-calendar-web
 
 [Install]
 WantedBy=default.target
