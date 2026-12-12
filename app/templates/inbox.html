@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#172c4b">
   <title>{{ {'agenda':'Agenda', 'case':'Szczegóły terminu', 'review':'Decyzje', 'sources':'Źródła', 'messages':'Wiadomości', 'activity':'Aktywność', 'preview':'Podgląd'}.get(section) }} | Szkolny terminarz</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/agenda.js" defer integrity="{{ agenda_integrity }}"></script>
 </head>
 <body data-section="{{ section }}">
 <a class="skip" href="#main">Przejdź do treści</a>

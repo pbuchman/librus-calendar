@@ -1,5 +1,7 @@
 """Fictional read-only navigation and activity endpoints on the production store."""
+import base64
 from contextlib import closing
+import hashlib
 from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -108,6 +110,31 @@ class AgendaWebTests(TestCase):
         self.assertIn('Pełny sukces', slots[-1]['aria-label'])
         self.assertNotIn('href', slots[0])
         self.assertNotIn(' — do 18:00</a>', self.client.get('/').text)
+
+    def test_agenda_script_is_pinned(self):
+        from app.web import agenda_integrity
+
+        asset = self.client.get('/static/agenda.js')
+        self.assertEqual(asset.status_code, 200)
+        digest = 'sha256-' + base64.b64encode(hashlib.sha256(asset.content).digest()).decode('ascii')
+        for path in ('/', '/activity', '/review', '/sources', '/messages', '/preview'):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                scripts = [a for tag, a in Markup(response.text).nodes if tag == 'script']
+                self.assertEqual(len(scripts), 1)
+                integrity = scripts[0]['integrity']
+                self.assertEqual(integrity, agenda_integrity())
+                self.assertEqual(integrity, digest)
+                self.assertEqual(scripts[0]['src'], '/static/agenda.js')
+                self.assertIn('defer', scripts[0])
+                self.assertRegex(response.text, r'<script [^>]+></script>')
+                self.assertNotRegex(response.text, r'(?i)\son[a-z]+\s*=')
+                csp = response.headers['content-security-policy']
+                self.assertIn(f"script-src '{integrity}';", csp)
+                self.assertNotIn('unsafe-', csp)
+        for path in ('/activity/summary', '/static/style.css', '/static/agenda.js', '/api/events',
+                     '/does-not-exist', '/sources/unknown'):
+            self.assertIn("script-src 'none';", self.client.get(path).headers['content-security-policy'])
 
     def test_period_members_and_scope(self):
         before = self.store.db.total_changes

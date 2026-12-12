@@ -1,5 +1,6 @@
 """Small private inbox. Only the local Tailscale reverse proxy is trusted."""
 from __future__ import annotations
+import base64
 import hashlib
 import hmac
 import os
@@ -30,6 +31,14 @@ from fastapi.templating import Jinja2Templates
 
 ROOT = Path(__file__).parent
 WARSAW = ZoneInfo('Europe/Warsaw')
+
+
+def agenda_integrity() -> str:
+    data = (ROOT / 'static' / 'agenda.js').read_bytes()
+    return 'sha256-' + base64.b64encode(hashlib.sha256(data).digest()).decode('ascii')
+
+
+
 REVIEW_PAGE_SIZE = 100
 SOURCE_KINDS = {'message': 'Wiadomości', 'announcement': 'Ogłoszenia',
                 'school_event': 'Terminarz', 'substitution': 'Zastępstwa'}
@@ -210,6 +219,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
 
     application = FastAPI(docs_url=None, redoc_url=None, openapi_url=None,
                           redirect_slashes=not dev_unix_transport)
+    integrity = agenda_integrity()
     templates = Jinja2Templates(directory=str(ROOT / 'templates'))
     templates.env.filters['human_date'] = human_date
     templates.env.filters['deadline_form_time'] = deadline_form_time
@@ -261,13 +271,18 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             if (not cookie or len(form.getlist('csrf')) != 1
                     or not hmac.compare_digest(cookie.encode(), str(form.get('csrf', '')).encode())):
                 return PlainTextResponse('Odśwież stronę i spróbuj ponownie.', status_code=403)
+        return await call_next(request)
+
+    @application.middleware('http')
+    async def private_headers(request: Request, call_next):
         response = await call_next(request)
+        script = getattr(request.state, 'agenda_script', 'none')
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer' if request.url.path == CALLBACK_PATH else 'same-origin'
         google_form_origin = ' https://accounts.google.com' if google_integration is not None else ''
         response.headers['Content-Security-Policy'] = (
-            "default-src 'self'; style-src 'self'; script-src 'none'; img-src 'self'; "
+            f"default-src 'self'; style-src 'self'; script-src '{script}'; img-src 'self'; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'" + google_form_origin)
         return response
 
@@ -444,7 +459,9 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             except GoogleOAuthError:
                 connection = CalendarPanel('unavailable')
             context.update(google_calendar=connection, calendar_label=connection.calendar_id or 'Nie skonfigurowano')
+        context['agenda_integrity'] = integrity
         response = templates.TemplateResponse(request=request, name='inbox.html', context=context, status_code=status_code)
+        request.state.agenda_script = integrity
         response.set_cookie(cookie_name, csrf, httponly=True, secure=not allow_local,
                             samesite='strict', max_age=86400)
         return response

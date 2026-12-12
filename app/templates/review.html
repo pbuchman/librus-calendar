@@ -38,7 +38,7 @@
   {% if p._stale %}
     <p role="alert">Źródło lub powiązanie tej propozycji nie jest już aktualne. Sprawdź najnowszą analizę.</p>
   {% else %}
-  <form method="post" action="/proposals/{{ p.id|urlencode }}" class="decision-form" novalidate>
+  <form method="post" action="/proposals/{{ p.id|urlencode }}" class="decision-form" autocomplete="off" novalidate>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="expected_revision" value="{{ p.revision }}">
     <input type="hidden" name="offset" value="{{ review_offset }}">

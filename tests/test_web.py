@@ -304,7 +304,9 @@ class WebTests(unittest.TestCase):
         self.assertNotIn('<img src=x',response.text)
         self.assertNotIn('<script>alert',response.text)
         self.assertIn('&lt;img',response.text)
-        self.assertIn("script-src 'none'",response.headers['content-security-policy'])
+        from app.web import agenda_integrity
+        self.assertIn(f"script-src '{agenda_integrity()}';", response.headers['content-security-policy'])
+        self.assertEqual(response.text.count('<script'), 1)
         self.assertEqual(response.headers['referrer-policy'], 'same-origin')
     def test_mutations_require_origin_and_csrf(self):
         self.assertEqual(self.submit('/writes',{'paused':'false'},origin='https://evil.test').status_code,403)
