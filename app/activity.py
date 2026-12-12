@@ -65,3 +65,29 @@ def observed(db, source: dict, *, first: bool, stamp: str) -> None:
         return
     record(db, kind='new' if first else 'changed', subject=source['id'], source_kind=source['kind'],
            stamp=stamp, key='observed:' + uuid4().hex, version=digest(version))
+
+
+def source_fact(db, source, *, kind, version, plan_id, stamp, action_id=None):
+    from .core import digest
+    run_id, _ = _run.get()
+    fingerprint = digest(version)
+    key = digest([kind, run_id or plan_id, source['id'], fingerprint, action_id])
+    record(db, kind=kind, subject=source['id'], version=fingerprint, stamp=stamp, key=key,
+           related=action_id or plan_id, source_kind=source['kind'])
+
+
+def decision(db, row, choice, stamp, *, group=False):
+    from .core import digest
+    revision = str(row['revision']) if group else digest([row['id'], row['payload'], row['updated_at']])
+    record(db, kind='human_decision', subject=row['id'], stamp=stamp, related=choice,
+           source_kind='group' if group else 'proposal', version=revision,
+           key=digest(['decision', group, row['id'], revision, choice]))
+
+
+def confirmed(db, operation, event_id, stamp):
+    from .core import digest
+    # Retries and reconciliation can change the receipt, never this intent.
+    version = digest([operation['action'], operation.get('event'), operation.get('expected_fingerprint')])
+    oid = operation['operation_id']
+    record(db, kind=operation['action'], subject=event_id, stamp=stamp, related=oid, version=version,
+           key=digest(['confirmed', oid, version]))

@@ -973,6 +973,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             self.remember_canonical_decision(row['id'])
             from .preferences import remember_proposal_choice
             remember_proposal_choice(self, row, item, decision)
+            activity.decision(self.db, row, decision, stamp)
             self.db.execute('UPDATE canonical_actions SET payload=?,status=?,updated_at=? WHERE proposal_id=?', (json.dumps(item,ensure_ascii=False),item['status'],stamp,row['id']))
             return item
 
@@ -1383,6 +1384,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 snapshot = result['snapshot']
                 self.db.execute('INSERT INTO events(id,calendar_id,message_id,proposal_id,snapshot,fingerprint,marker,updated_at,state) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET proposal_id=excluded.proposal_id,snapshot=excluded.snapshot,fingerprint=excluded.fingerprint,marker=excluded.marker,updated_at=excluded.updated_at,state=excluded.state',
                                 (str(result['event_id']), self.calendar_id, operation['message_id'], operation['proposal_id'], json.dumps(snapshot, ensure_ascii=False), result.get('fingerprint') or digest(snapshot), owned_marker, utcnow(), 'cancelled' if operation['action'] == 'cancel' else 'active'))
+                if row['status'] != 'applied':
+                    activity.confirmed(self.db, operation, str(result['event_id']), utcnow())
                 self.db.execute("UPDATE proposals SET status='applied',updated_at=?,pending_since=NULL WHERE id=?", (utcnow(), operation['proposal_id']))
                 decision_row = self.db.execute('SELECT * FROM proposals WHERE id=?', (operation['proposal_id'],)).fetchone()
                 if decision_row:

@@ -887,6 +887,14 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
         body_versions = {(source['id'], source['content_hash']) for source in snapshot['sources']
                          if source.get('text') and not source.get('deleted') and source.get('status') != 'retained'
                          and not source.get('observation_unavailable') and not missing_write_fields(source)}
+        from .activity import record, source_fact
+        for entry in live['agenda']:
+            for event in entry['calendar']:
+                if event['externally_changed'] and event['current'] is not None:
+                    version = digest([event['state'], event['current']])
+                    record(store.db, kind='external', subject=event['id'], related=entry['id'],
+                           stamp=stamp, version=version,
+                           key=digest(['external', event['id'], event['saved_fingerprint'], version]))
         for item, proposal in prepared:
             aid = item['action_id']
             if item['operation'] == 'ignore':
@@ -925,6 +933,9 @@ def materialize_plan(store, snapshot, plan, calendar, *, current, preview=False,
                 store.db.execute('INSERT INTO canonical_actions VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET proposal_id=excluded.proposal_id,payload=excluded.payload,status=excluded.status,updated_at=excluded.updated_at',
                                  (aid, proposal['id'], json.dumps(proposal, ensure_ascii=False), proposal['status'], stamp))
             for ref in item['sources']:
+                source = source_rows[ref['source_id']]
+                source_fact(store.db, source, kind='supports', version=source_version(source),
+                            plan_id=pid, stamp=stamp, action_id=aid)
                 # Historical literal quotes retain their original version. A new
                 # plan's exact current supporting versions live in agenda_sources.
                 store.db.execute('INSERT OR IGNORE INTO action_sources VALUES (?,?,?,?,?,?)',

@@ -6,11 +6,13 @@ import unittest
 from unittest.mock import patch
 
 from app import activity
-from app.agenda_incremental import source_version
+from app.agenda import materialize_plan
+from app.agenda_incremental import assemble_incremental_snapshot, commit_processed_sources, source_version
+from app.runtime_contract import RuntimeFailure
 from app.cli import sync_trigger
 from app.core import AppStore, digest
 from app.sync import SyncController
-from test_agenda import LEARNER, NOW
+from test_agenda import LEARNER, NOW, action, item, plan
 from test_support import TEST_CONFIG
 
 
@@ -114,3 +116,118 @@ class ActivityTests(unittest.TestCase):
         origin = self.store.db.execute('SELECT trigger,preview FROM activity_runs WHERE run_id=?',
                                        (controller.run_id,)).fetchone()
         self.assertEqual(tuple(origin), ('manual', 0))
+
+    def incremental(self):
+        return assemble_incremental_snapshot(self.store, {}, current=NOW,
+                                             owner_email=TEST_CONFIG.calendar_owner)
+
+    def test_only_handled_versions_count(self):
+        self.store.ingest_sources({'learner': LEARNER, 'sources': [
+            dict(kind='school_event', upstream_id='trip', learner_id=LEARNER['id'], title='Wyjazd',
+                 text='Szczegóły wkrótce.', metadata={'partial_fields': ['event_range']})]}, NOW)
+        self.store.save_message({'id': 'note', 'text': 'Nie ma zmian.'})
+        snapshot, contract = self.incremental()
+        refs = {s['kind']: {'source_id': s['id'], 'source_hash': s['content_hash']} for s in snapshot['sources']}
+        proposal = plan(snapshot, [item(snapshot, 'ignore', action=None, sources=[refs['message']]),
+                                   item(snapshot, sources=[refs['school_event']])])
+        materialize_plan(self.store, snapshot, proposal, {}, current=NOW, checkpoint=contract, preview=True)
+        self.assertEqual(self.facts('processed', 'supports'), [])
+        real = materialize_plan(self.store, snapshot, proposal, {}, current=NOW, checkpoint=contract)
+        handled, = self.facts('processed')
+        self.assertEqual(handled['subject'], 'message:note')
+        self.assertEqual(handled['related'], real['plan_id'])
+        self.assertEqual(self.facts('supports'), [])
+        with self.assertRaises(RuntimeFailure):
+            materialize_plan(self.store, snapshot, proposal, {}, current=NOW, checkpoint=contract)
+        self.assertEqual(self.facts('processed'), [handled])
+        # Context, checkpoint restoration and an old catalog entry do not process new versions.
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET status='pending' WHERE kind='message'")
+        snapshot, contract = self.incremental()
+        self.assertIn('message:note', contract['restorations'])
+        with self.store.db:
+            commit_processed_sources(self.store, snapshot, contract, 'restore', self.stamp,
+                                     deferred_ids={refs['school_event']['source_id']})
+        self.assertEqual(self.facts('processed'), [handled])
+
+    def test_human_and_automatic_are_distinct(self):
+        evidence = 'Proszę wybrać jeden termin.'
+        self.store.save_message({'id': 'offer', 'text': evidence})
+        self.store.save_proposals('offer', [
+            dict(title='Koło szachowe', start=f'2030-03-{day}', all_day=True, kind='create',
+                 activity_scope='extracurricular', alternative_group='club',
+                 alternative_group_evidence=evidence, needs_review=True) for day in (12, 13)], NOW)
+        group, = self.store.list_proposal_groups(current=NOW)
+        chosen = group['members'][0]['id']
+        for _ in range(2):
+            self.store.resolve_proposal_group(group['id'], 'select', chosen, group['revision'], NOW)
+        choice, = self.facts('human_decision')
+        self.assertEqual((choice['subject'], choice['related']), (group['id'], 'select'))
+        self.assertIsNone(choice['run_id'])
+        self.store.save_message({'id': 'review', 'text': 'Decyzja'})
+        self.store.save_proposals('review', [dict(action(), needs_review=True, kind='create')], NOW)
+        review, = self.store.list_proposals(status='review')
+        self.store.resolve_proposal(review['id'], 'ignore', current=NOW)
+        self.assertEqual([f['related'] for f in self.facts('human_decision')], ['select', 'ignore'])
+
+    def test_unknown_then_reconciled_once(self):
+        self.announcement('Materiały na zajęcia.')
+        snapshot, checkpoint = self.incremental()
+        result = materialize_plan(self.store, snapshot, plan(snapshot, [item(snapshot)]), {},
+                                  current=NOW, checkpoint=checkpoint)
+        support, = self.facts('supports')
+        self.assertEqual(support['related'], result['items'][0]['action_id'])
+        self.assertEqual(support['version'], self.facts('processed')[0]['version'])
+        self.store.set_writes_paused(False)
+        operation, = self.store.queue_operations(NOW)
+        oid = operation['operation_id']
+        self.assertTrue(self.store.claim_operation(oid))
+        self.store.record_result(oid, {'status': 'unknown'})
+        self.assertEqual(self.facts('create', 'human_decision'), [])
+        self.store.close()
+        self.store = AppStore(self.path, config=TEST_CONFIG)
+        recovered, = self.store.reconcile_operations()
+        self.assertEqual(recovered['operation_id'], oid)
+        readback = (NOW.astimezone(timezone.utc) + timedelta(days=1)).isoformat()
+        self.clock.return_value = readback
+        proof = dict(status='applied', event_id='fictional-event',
+                     snapshot=dict(operation['event'], id='fictional-event'), reconciled=True)
+        self.store.record_result(oid, proof)
+        self.clock.return_value = (NOW.astimezone(timezone.utc) + timedelta(days=2)).isoformat()
+        self.store.record_result(oid, proof)
+        effect, = self.facts('create')
+        self.assertEqual((effect['stamp'], effect['subject'], effect['related']),
+                         (readback, 'fictional-event', oid))
+        self.assertEqual(self.facts('human_decision'), [])
+
+    def test_link_records_support_without_new_calendar_effect(self):
+        self.announcement('Potrzebne materiały.')
+        snapshot, checkpoint = self.incremental()
+        first = materialize_plan(self.store, snapshot, plan(snapshot, [item(snapshot)]), {},
+                                 current=NOW, checkpoint=checkpoint)
+        aid = first['items'][0]['action_id']
+        self.store.save_message({'id': 'details', 'text': 'Proszę przynieść kartkę.'})
+        snapshot, checkpoint = self.incremental()
+        linked = item(snapshot, 'link', action_id=aid, action=None)
+        materialize_plan(self.store, snapshot, plan(snapshot, [linked]), {}, current=NOW, checkpoint=checkpoint)
+        self.assertIn(('message:details', aid), [(r['subject'], r['related']) for r in self.facts('supports')])
+        self.assertEqual(self.facts('create', 'update', 'cancel'), [])
+
+    def test_external_change_is_not_an_applied_update(self):
+        from app.runtime_contract import event_fingerprint
+        self.announcement('Konkurs')
+        snapshot, checkpoint = self.incremental()
+        materialize_plan(self.store, snapshot, plan(snapshot, [item(snapshot)]), {},
+                         current=NOW, checkpoint=checkpoint)
+        self.store.set_writes_paused(False)
+        operation, = self.store.queue_operations(NOW)
+        original = dict(operation['event'], id='school-trip')
+        self.store.record_result(operation['operation_id'], dict(status='applied', event_id=original['id'],
+                                 snapshot=original, fingerprint=event_fingerprint(original, TEST_CONFIG.calendar_owner)))
+        calendar = {original['id']: dict(original, summary='Zmienione w kalendarzu')}
+        snapshot, checkpoint = assemble_incremental_snapshot(self.store, calendar, current=NOW,
+                                                              owner_email=TEST_CONFIG.calendar_owner)
+        materialize_plan(self.store, snapshot, plan(snapshot, [item(snapshot, 'ignore', action=None)]),
+                         calendar, current=NOW, checkpoint=checkpoint)
+        self.assertEqual([f['subject'] for f in self.facts('external')], ['school-trip'])
+        self.assertEqual(self.facts('update', 'human_decision'), [])

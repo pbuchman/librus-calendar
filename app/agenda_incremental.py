@@ -234,6 +234,11 @@ def commit_processed_sources(store, snapshot, contract, plan_id, stamp, *, defer
         if not source or source_version(source) != record['version']:
             reject_stale_agenda('ledger_source_version' if source else 'ledger_source_present', source_position=position)
         version = record['version']
+        if (sid in versions and sid not in contract['restorations']
+                and 'new_or_changed' in contract['selection_reasons'].get(sid, ())
+                and not version['deleted'] and not version['retained']):
+            from .activity import source_fact
+            source_fact(store.db, source, kind='processed', version=version, plan_id=plan_id, stamp=stamp)
         saved = version
         if version.get('partial_fields') and not version['deleted'] and not version['retained']:
             prior = store.db.execute('SELECT plan_id,version FROM agenda_processed_sources WHERE source_id=?', (sid,)).fetchone()

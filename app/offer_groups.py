@@ -318,6 +318,8 @@ class ProposalGroupsMixin:
                 (wanted,proposal_id,stamp,row['id']))
             from .preferences import remember_group_choice
             remember_group_choice(self, row, members, decision, proposal_id)
+            from . import activity
+            activity.decision(self.db, row, decision, stamp, group=True)
             return self.get_proposal_group(row['id'], current)
 
 
