@@ -1,6 +1,6 @@
 # Shared application contract
 
-`from app.core import AppStore`; default `AppStore()` uses `~/.local/share/librus-calendar/state.sqlite3`. All public return values are JSON serializable dictionaries/lists. Technical health timestamps use ISO 8601 UTC; school dates use Europe/Warsaw. The sole allowed calendar and verified owner are explicit `AppConfig` values. No calendar or account is selected by default.
+`from app.core import AppStore`; default `AppStore()` uses `~/.local/share/librus-calendar/state.sqlite3`. All public return values are JSON serializable dictionaries/lists. Technical health timestamps use ISO 8601 UTC; school dates use Europe/Warsaw. The sole allowed calendar and verified owner come from the explicit, confirmed Google binding. No calendar or account is selected by default.
 
 ## Store API for web/runtime controller
 
@@ -19,21 +19,17 @@
 
 `SyncController(store, client=None, runtime=None, *, client_factory=None, runtime_factory=None).run(...)` acquires the process lock and persists a technical run before calling `client_factory(stage_callback)` (credentials/login) or `runtime_factory()`. Callers must use factories for external client initialization. A concurrent invocation returns `already_running` without changing the running attempt. Each attempt has a random ID, UTC start/end, stage, result, allowlisted error code and duration; history expires after 90 days. There are no message IDs, contents or free text in this history.
 
-The calendar probe must verify the exact calendar with owner/writer access before ordinary synchronization analysis or execution. `ok` requires successful fetch/analysis, an established historical discovery cursor, and no pending messages, automatic proposals/operations or unknown outcomes. Empty inboxes and proposals awaiting manual review can succeed. Initial discovery exceeding the per-run bound is partial until the history cursor reaches its end/window; later bounded audits of known history can succeed, while a bound exhausted with new/changed data remains partial. Analysis and every calendar tool call default to `gpt-6.1-sol` / `high`; explicit configuration overrides remain supported.
+The direct Calendar probe checks the exact bound Calendar ID and the OAuth account’s current role. Live test acceptance is limited to the approved calendar owned by the test account until the shared-writer owner-view result is independently verified. `ok` requires successful fetch/analysis, an established historical discovery cursor, and no pending messages, automatic operations or unknown outcomes. An empty inbox or manual review alone is not a failure. A first inventory that exceeds the bound is partial rather than silently complete.
 
-The initial read-only `list_calendars` probe permits at most two attempts, five seconds apart. Only a structured unexpected completed tool-call-count failure (zero or multiple) whose observed calls all match the exact expected read and arguments qualifies. Unfinished calls, unexpected calls/arguments, writes, malformed protocol/results, timeout, permission failure or missing/non-writable calendar never qualify. Per-call runtime state resets before each attempt. This policy never directly retries calendar mutations; uncertain write outcomes require read-only reconciliation. A recovered probe can yield a normal full sync success without incrementing consecutive failures.
+The candidate uses direct Google Calendar REST, not a calendar connector or a model-controlled tool. Older `calendar_probe_attempts` and retry counters may be available as historical technical records. Historic tool-call and subprocess behavior is not a contract for REST. Uncertain REST mutations are never retried from count or transport error alone.
 
-The runtime accepts ordinary MCP or code-mode transport only with verified evidence of the exact authorized underlying MCP tool and arguments; a model's claimed result is never sufficient, regardless of transport.
-
-The additive `calendar_probe_attempts` table records technical audit metadata only, starting an attempt durably before launching the process; audit persistence failure stops progress. Attempt history expires after 90 days and stores no calendar IDs, tool arguments/results, prompt/output text or message content. Standalone setup probes without an active sync run do not invent sync history.
-
-`dry_run` and `paused` are explicit successful administrative outcomes that do not advance `last_successful_sync` or reset previous failure counts. `partial`, `failed` and `interrupted` increment the consecutive failure count and produce nonzero CLI exit status. `ok` resets the count and alone advances `last_successful_sync`. SIGTERM/SIGINT and a whole-run 45 minute deadline finish the attempt as interrupted; subprocess groups are stopped and inflight writes become unknown. The next locked worker recovers any abandoned running attempt. Unknown outcomes only undergo read-only reconciliation.
+`dry_run` and `paused` are explicit successful administrative outcomes that do not advance `last_successful_sync` or reset previous failure counts. `partial`, `failed` and `interrupted` increment the consecutive failure count and produce nonzero CLI exit status. `ok` resets the count and alone advances `last_successful_sync`. SIGTERM/SIGINT and a whole-run 45 minute deadline finish the attempt as interrupted; inflight writes become unknown. The next locked worker recovers any abandoned running attempt. Unknown outcomes only undergo read-only reconciliation.
 
 `from app.health_state import read_monitoring_state; read_monitoring_state(path, now=None)` uses SQLite `mode=ro`, `query_only` and a consistent transaction. It never calls AppStore, creates files, changes permissions or migrates schema. An unusable/missing database raises an exception. Legacy databases return available attempt/queue data and null new timestamps; they never invent a full success.
 
 Schema version 1 fields: `schema_version`, `initialized_at`, `last_attempt_at`, `last_successful_sync`, `last_result`, `last_stage`, `last_error_code`, `last_duration_seconds`, `running_since`, `consecutive_failures`, `writes_paused`, `writes_paused_since`, `messages_pending`, `operations_pending`, `operations_unknown`, `oldest_pending_at`, `review_count`, `last_backup_success_at`, `last_backup_attempt_at`, `last_backup_result`.
 
-Optional additive fields are `calendar_probe_result` (null or `running`/`ok`/`failed`/`interrupted`), `calendar_probe_attempts` (null or integer 1–2), `calendar_probe_recovered` (null with no evidence/running, otherwise boolean), `calendar_probe_retries_24h` and `calendar_probe_recoveries_24h` (null or nonnegative integers). Latest probe fields describe the selected latest sync run; no recorded attempt means null, including a run that failed before its probe. Recovery is true only for a successful second attempt. Rolling counters count second-attempt starts and successful second-attempt completions in the last 24 hours respectively. Missing table/no attempt evidence means null, never invented success or zero counts. Existing consumers may ignore new fields; new exporters/collectors accept legacy missing/null values and reject malformed supplied values. Netdata emits no value for missing/null counters and adds only an informational absolute-count chart, with no new alarms.
+Retained or optional technical fields include `calendar_probe_result` (null or `running`/`ok`/`failed`/`interrupted`), `calendar_probe_attempts` (null or integer 1–2), `calendar_probe_recovered` (null with no evidence/running, otherwise boolean), `calendar_probe_retries_24h` and `calendar_probe_recoveries_24h` (null or nonnegative integers). Latest probe fields describe the selected latest sync run; no recorded attempt means null, including a run that failed before its probe. Recovery is true only for a successful second attempt. Rolling counters count second-attempt starts and successful second-attempt completions in the last 24 hours respectively. Missing table/no attempt evidence means null, never invented success or zero counts. Existing consumers may ignore new fields; new exporters/collectors accept legacy missing/null values and reject malformed supplied values. Netdata emits no value for missing/null counters and adds only an informational absolute-count chart, with no new alarms.
 
 Timestamps are UTC ISO strings or null, counters are integers, pause is boolean. Results are `idle`, `running`, `ok`, `partial`, `failed`, `interrupted`, `paused`, `dry_run`. Backup result is null, `running`, `ok` or `failed`. Pending messages include fetch and analysis work; pending operations include automatic proposals still lacking a queued operation and metadata_refresh rows in pending/inflight. Only metadata_refresh status unknown contributes to operations_unknown: a metadata CLI runs outside the systemd sync run, so its live inflight write is pending rather than an immediate unknown alarm. The next ordinary worker holding sync.lock converts abandoned metadata inflight to unknown; it can never reclassify a live locked CLI. Normal calendar operation inflight remains counted as unknown. `oldest_pending_at` includes pending messages and automatic operations/proposals plus pending/inflight metadata preparation times and excludes manual review. Message `pending_since` is set when work enters its queue, preserved through retries, and cleared after analysis; editing a previously analyzed message starts a new queue age. Legacy messages without an enqueue timestamp use the monitoring initialization time.
 
@@ -43,9 +39,9 @@ The additive proposal column requires forward recovery after migration: earlier 
 
 ## Whole-agenda planning
 
-`CodexRuntime.plan_agenda(snapshot)` receives one coherent bounded snapshot of relevant message, announcement and school-calendar text, existing agenda, current owned Calendar state, verified learner context and saved decisions. It runs one tool-free configured `gpt-6.1-sol/high` task and returns `{snapshot_hash,decision_reason,items}`. Items use `operation=create|link|update|review|ignore`, nullable existing `action_id`/`proposal_id`, exact `sources:[{source_id,source_hash}]`, reason, nullable normalized action/review change and offer references. Application validation checks existing references, learner scope, conflicts, ownership, saved decisions and dates. Application code assigns stable IDs and persists the plan and active materialization transactionally before queueing.
+The planner receives one coherent bounded snapshot of relevant message, announcement and school-calendar text, existing agenda, current owned Calendar state, verified learner context and saved decisions. The provider-neutral input uses a local projection and the configured Responses adapter runs a pinned structured task with no tools or Calendar authority. It returns `{snapshot_hash,decision_reason,items}`. Items use `operation=create|link|update|review|ignore`, nullable existing `action_id`/`proposal_id`, exact `sources:[{source_id,source_hash}]`, reason, nullable normalized action/review change and offer references. Application validation checks existing references, learner scope, conflicts, ownership, saved decisions and dates. Application code assigns stable IDs and persists the plan and active materialization transactionally before queueing.
 
-The actual incremental request is measured before invocation against a 320000-byte operational limit on the complete UTF-8 request; this is not a provider token-capacity estimate. Overflow fails visibly, without truncation or per-candidate calls. Hash reuse includes relevant source versions, agenda/Calendar, decisions, learner, policy/planner and model settings. Collection timestamps and a new day alone do not invalidate it. Full local state still participates in CAS without a prompt byte budget. The exact serialized request has a separate SHA-256 hash. Successful own writes advance content and authority baselines; external changes invalidate it. Unchanged runs still reconcile and check health. Review blocks affected work, independent clear school obligations may proceed, dependent offer choices remain atomic. Missing sources/items do not authorize deletion. Human-approved hours/edits/rejections and one-choice offers remain authoritative; material changes and cancellations require explicit review.
+The local agenda input is measured against its complete 320000-byte operational limit; this is not a provider token-capacity estimate. The Responses adapter separately measures the full outbound body, applies its configured conservative context bound, and reserves budget before submission. Overflow fails visibly, without truncation or per-candidate calls. Hash reuse includes relevant source versions, agenda/Calendar, decisions, learner, policy/planner and model settings. Collection timestamps and a new day alone do not invalidate it. Full local state still participates in CAS without a prompt byte budget. The exact serialized request has a separate SHA-256 hash. Successful own writes advance content and authority baselines; external changes invalidate it. Unchanged runs still reconcile and check health. Review blocks affected work, independent clear school obligations may proceed, dependent offer choices remain atomic. Missing sources/items do not authorize deletion. Human-approved hours/edits/rejections and one-choice offers remain authoritative; material changes and cancellations require explicit review.
 
 `latest_agenda_plan(preview=False)` separates active statuses from `preview`/`preview_failed` and returns `{id,input_hash,status,created_at,error_code,metadata,payload}`. `agenda_status()` returns `{engine:'simple-agenda',latest_plan,latest_preview}` summaries without payload. Metadata is a safe whitelist including selected `source_count`, whole `catalog_count`, actual `input_bytes` and `request_hash`; narrative reasons stay private payloads. `agenda-preview` and `sync --dry-run` read the latest learner-verified stored collection plus fresh Calendar, and save only isolated preview rows; no Librus refresh, active proposals, decisions, groups, operations or Calendar writes. Preview records `source_collection_at` and `sources_refreshed_by_preview=false`. Exact previews may be reused only after a fresh unchanged-state check. Normal CLI output is aggregate-only.
 
@@ -119,8 +115,8 @@ and must never be committed.
 
 ## Runtime execution
 
-`CodexRuntime.execute(operation:dict) -> dict`.
-Operation: {operation_id, action:"create"|"update"|"cancel", deletion_approved:bool, calendar_id:"calendar@example.test", marker:"librus-calendar:<stable-operation-id>", event_id:null|string, expected_fingerprint:null|string, event:Google-event-body, source_message_ids:[id], proposal_id, message_id, synchronization_started_at: UTC ISO timestamp}.
+`GoogleCalendarWriter.execute(operation:dict) -> dict` on the bound target. The reader is GET-only.
+Operation: {operation_id, action:"create"|"update"|"cancel", deletion_approved:bool, calendar_id:"calendar@example.test", marker:"librus-calendar:<stable-operation-id>", event_id:null|string, expected_fingerprint:null|string, planned_event_id:null|string, event:Google-event-body, source_message_ids:[id], proposal_id, message_id, synchronization_started_at: UTC ISO timestamp}.
 Event body: summary,description,start/end date or dateTime+timeZone, reminders.useDefault=false with popup minutes timed1440/60 or all-day360, no attendees. Description includes source ID, quote, operation marker and explicitly noted default one-hour duration when inferred. The label `Synchronizacja rozpoczęta: DD.MM.YYYY HH:MM:SS (Europe/Warsaw)` means the durable operation's preparation/start time, never a completed write. It is frozen once in synchronization_started_at before external execution. Queue reruns, definitely-unwritten retries and unknown reconciliation retain the exact body/timestamp/fingerprint; the label is not appended repeatedly. Legacy already-attempted intents remain immutable.
 
 Result: {status:"applied"|"review"|"unknown"|"failed", event_id:string|null, event_url:string|null, snapshot:Google-event|null, fingerprint:string|null, error:string|null}. `failed` means definitely no write happened; only that state is retryable. `unknown` means possible write, do not blindly repeat. Runtime should reconcile by operation marker before any create and compare expected fingerprint before update/cancel. Never touch events lacking app marker; never send invitations. A review result records conflict and leaves manual decision.
@@ -131,7 +127,7 @@ A human approval, edit, rejection or confirmed cancellation protects the exact o
 
 Queue preparation reserves a SQLite write transaction through proposal normalization and operation persistence. `claim_operation(operation_id, expected_operation=None)` rechecks the trusted stored action/target and human-intent guard under the same reservation as its pending-to-inflight transition. Ordinary sync supplies the complete payload it will execute as `expected_operation`; a newer UI edit causes the stale cached payload to be refused while the latest approved intent remains pending. The runtime still compares the original Calendar fingerprint before any update or cancellation.
 
-Unknown/inflight recovery uses operation.reconcile_only=true: runtime may only read/search; never create/update/delete. Description marker is the authoritative ownership marker because connector create does not support extendedProperties.
+Unknown/inflight recovery uses operation.reconcile_only=true: runtime may only read/search; never create/update/delete. Description markers and trusted journal evidence establish ownership; titles and IDs alone never do. Candidate creates carry a stable planned Google ID distinct from an observed ID. Updates/cancellations require a matching live fingerprint, preserved marker and current ETag; ambiguous outcomes require read-only reconciliation.
 
 Cancelled events remain private tombstones (`state=cancelled`) and are excluded from default list_events/status active counts. The optional manual `backup` command retains the newest seven files when using its default destination; automatic backups are disabled by default, and deployment and migration create no database copies. Any identical start instant and all-day mode across messages or tombstones requires review, even when titles differ. Source quotes for automatic create/update must appear literally after whitespace normalization in the cached message body.
 
@@ -139,7 +135,7 @@ Cancellation operations include trusted prior_snapshot, prior_fingerprint and pr
 
 ## Existing event metadata refresh
 
-`python -m app.cli [--state PATH] metadata-refresh --event-id ID [--event-id ID ...] [--apply]` selects 1–30 unique explicit existing event IDs. Default preview shows before/after titles, frozen preparation time and fingerprints without writing journal intent. A compact event snapshot requires a read-only Calendar fetch whose fingerprint matches the retained original baseline; complete cached snapshots need no fetch. Apply uses the same sync.lock, validates every target, verifies Calendar access, then updates each exact existing ID through CodexRuntime.execute(action=update). No Librus login, analysis, creation, deletion or invitation is involved.
+`python -m app.cli [--state PATH] metadata-refresh --event-id ID [--event-id ID ...] [--apply]` selects 1–30 unique explicit existing event IDs. Default preview shows before/after titles, frozen preparation time and fingerprints without writing journal intent. A compact event snapshot requires a read-only Calendar fetch whose fingerprint matches the retained original baseline; complete cached snapshots need no fetch. Apply uses the same sync.lock, validates every target, verifies Calendar access, then updates each exact existing ID through the bound REST writer. No Librus login, analysis, creation, deletion or invitation is involved.
 
 Only active, owned events on the allowed calendar with valid canonical cached fingerprints, original ownership markers and no external attendees/recurrence/outstanding event operation are eligible. The migration changes the title prefix and adds one preparation-time label to the existing description. Dates, duration, reminders, location, original marker, event ID, privacy and attendees are preserved. A live manual edit causes fingerprint-conflict review; migration never restores a stale snapshot. It never modifies original proposals or their human approvals. Verified persistence updates only the existing events snapshot/fingerprint/updated_at and preserves message/proposal associations.
 
@@ -153,14 +149,14 @@ All administrative commands accept global `--config PRIVATE_JSON` and `--state T
 
 - `migrate-decisions --from OLD_DB` calls `migrate_decisions(store, source_path)`. It opens the distinct, owned source directly with SQLite `mode=ro`, `query_only`, an integrity check and a consistent read transaction. It validates Calendar ID/owner bindings and the hashed Librus account before an atomic target transaction. Only explicit human approval/edit/rejection/cancellation intent, necessary event IDs/markers/conflict fingerprints/tombstones and unresolved operation/metadata journals transfer. Automatic ignored analyses are never classified as human rejection. No messages or analysis history transfer. Uncertain inflight journals become unknown. The target stays paused by default and requires reconstruction before new operations may queue.
 - `migrate-decisions --from OLD_DB --allow-legacy-binding` explicitly authorizes an old schema lacking both Calendar bindings. It additionally requires a read-only runtime owner probe for the exact configured Calendar, a nonempty ownership table whose every Calendar ID matches, and a source Librus account hash. Partially supplied or conflicting bindings remain refused. The function API takes `allow_legacy_binding=True, verified_calendar=probe` for this deliberate exception.
-- `rebuild --days 30 [--credentials PRIVATE_JSON]` uses `RebuildController`. Its runtime must be `CodexRuntime(config, read_only=True)`. It searches all Calendar pages by application marker/source description, verifies exact event IDs through reads, and keeps every distinct owned event for each source. Titles never establish ownership. It consumes all Librus metadata pages, including histories exceeding 100 messages, fetches only current-window sources and resumes durable per-message retries. Existing analyzed hashes avoid repeated AI calls. AI wording does not override durable human choices; exact source/action matches retain choices, uncertain matches enter review. It never queues or executes Calendar operations, even if the target's write pause is disabled.
+- `rebuild --days 30 [--credentials PRIVATE_JSON]` uses `RebuildController`. Its runtime must be the bound read-only Calendar adapter. It searches all Calendar pages by application marker/source description, verifies exact event IDs through reads, and keeps every distinct owned event for each source. Titles never establish ownership. It consumes all Librus metadata pages, including histories exceeding 100 messages, fetches only current-window sources and resumes durable per-message retries. Existing analyzed hashes avoid repeated AI calls. AI wording does not override durable human choices; exact source/action matches retain choices, uncertain matches enter review. It never queues or executes Calendar operations, even if the target's write pause is disabled.
 - `prune --days 30` previews `prune_state`; `--apply` removes expired cached bodies, source quotes and obsolete analysis/audit content. It preserves source identity/hash placeholders, human choices, future action fields, all event ownership/tombstones and idempotency records. Complete unresolved write journals retain their immutable evidence. Settled operation/metadata journals retain only identifiers, markers, fingerprints and preparation timestamps. Unknown source dates are not guessed old. Ordinary synchronization applies the same retention. SQLite secure deletion and an in-place vacuum erase obsolete freed content when a body or audit was removed; no backup is created.
 
 Rebuild records `rebuild_last_attempt_at` and `rebuild_status`; only a fully successful `rebuilt` outcome advances `rebuild_completed_at`. Incomplete/ambiguous ownership discovery blocks new ordinary operations until reconstruction succeeds. The gate is checked again atomically when claiming any existing operation, independently of queue limits. An identified manual Calendar edit retains the original conflict fingerprint and is a targeted review, allowing unrelated operations to continue. Normal runtime conflict evidence and explicit UI approval/rebase remain the way to review later updates; rebuild never accepts or overwrites a manual change automatically.
 
 Compact snapshots contain `_content_pruned=true` and operational event fields, while their saved fingerprint continues to describe the original full remote state. Metadata refresh reads and verifies that full baseline before planning, or uses the exact immutable preimage already in an unresolved journal for reconciliation. Before claiming a cancellation from compact state, ordinary sync reads and durably freezes the unchanged full prior snapshot. An interrupted delete therefore remains reconcilable from authoritative absence without recreating the event. Settled compact metadata reruns remain idempotent and cannot dispatch a fresh write.
 
-`CodexRuntime(..., read_only=True)` rejects every tool outside the fixed read allowlist (`list_calendars`, `search_events`, `list_events`, `read_event`, `fetch`) before launching a subprocess. Tool sessions enable destructive/open-world connector permission only for an actual allowed write method; read sessions disable both. Read-only `execute` always refuses. `discover_events()` rejects repeated pagination tokens, malformed responses and full pages whose continuation contract is unavailable; `read_event(id, expected_event)` preserves all-day/DST representations without inventing dates.
+The read-only runtime exposes no Calendar mutator and refuses non-reconciliation execute requests. Managed reads check exact IDs and still preserve all-day/DST semantics. Discovery rejects malformed or incomplete pagination; absence is never inferred from an unverified response.
 
 Manual `backup` remains a separate compatibility feature. `AppConfig.backup_enabled=False` is the default deployment/monitoring policy; installation and migration do not schedule or create database backups.
 
@@ -171,17 +167,9 @@ Manual `backup` remains a separate compatibility feature. `AppConfig.backup_enab
 explicit `LIBRUS_<FIELD_NAME>` overrides. `LIBRUS_CONFIG_FILE` selects another
 private file; an explicitly supplied missing file is an error. Blank
 `LIBRUS_CONFIG_FILE` skips file discovery. Unknown fields and malformed values
-fail closed, and errors never echo supplied values. Paths, models, reasoning
-efforts, the Codex executable, timeout, calendar ID/owner/connector, and trusted
-web identity/hosts are configurable.
+fail closed, and errors never echo supplied values. Paths, pinned planner model/effort, timeout, and trusted web identity/hosts are configurable. Legacy fields may still parse for state compatibility; they do not activate any Codex runtime.
 
-`AppStore(path=None, config=None)` and `CodexRuntime(config=None, run_process=None)`
-accept explicit instance configuration. Calendar tooling requires all three
-calendar fields before launching Codex or contacting the connector. The calendar
-owner is distinct from the calendar ID; only its verified self attendee is
-excluded from mutation/fingerprint checks. The standard policy uses SOL/high
-analysis and calendar execution, with configured model names recorded
-in provenance.
+Google account/binding and provider secrets are configured separately outside the repository. Browser OAuth must verify the expected account and show the eligible calendar for explicit selection and confirmation; write access only follows an exact verified binding. Rotation of the active credential must not change the account/calendar or permit a stale writer to dispatch. Each installation has its own user, SQLite state, verified Google binding, private web endpoint and hourly timer. Separate service users can receive the same Librus login through systemd credentials. Only the authenticated Tailscale owner may reach the private panel.
 
 `create_app(..., config=None, demo_mode=False, now=None)` validates trusted web
 identity and hosts before opening state. Demo mode requires an explicitly
@@ -232,47 +220,20 @@ becomes review for that action, preserving its existing action and event IDs.
 Other independent valid plan items continue normally. Existing human decisions,
 rejections and offer guards still apply.
 
-`CodexRuntime.read_events({event_id: saved_snapshot})` reads the complete active
-managed inventory in batches of at most ten exact IDs using `batch_read_event`.
-The observed success contract is `{responses:[event DTO, ...]}`. Full success
-batches may reorder and are matched by exact ID. Foreign, duplicate, missing or
-unreadable responses fail the whole fresh read. A missing response is never a
-not-found result. The observed anonymous not-found envelope is accepted only with
-an exact response count, the fixed `Failed to read event` wrapper, a parsed
-embedded provider error with matching numeric 404/410 code, and every successful
-sibling in its requested position. Mixed reordered/error batches and authentication
-errors fail closed. Both batch and individual reads use the same existing
-all-day midnight normalization, including DST boundaries. Individual `read_event`
-remains the prewrite/write-verification mechanism. Full fresh planning and
-pre/post-application state reads remain in place.
-
-An application watchdog timeout permits one retry per Calendar read or tool-free
-agenda planning request, even if the first process completed a read before it
-stalled. The runtime waits five seconds within the existing whole-sync deadline
-and starts a fresh ephemeral process with the exact same request. Interruption
-ends the call. A timed-out write, or evidence that a write may have occurred,
-requires read-only reconciliation through the durable operation journal.
-
-The initial Calendar access probe also permits its existing retry for verified
-tool-count failures. Across all batches and `read_events` calls in one sync, one
-clean batch failure can also be retried. It must be `unexpected_tool_count` with
-process exit 0 and zero started, completed, parse, unknown and incomplete
-records. Timeout retries use their own per-request budget. A logical request
-can start at most two attempts across all retry reasons. Standalone runtime use
-resets the clean batch budget with `reset_batch_retry_budget()`.
+The direct reader fetches managed event IDs and marker discovery through Google Calendar REST. Response IDs must match their target; positive same-principal Calendar evidence is required before accepting absence. Reads preserve all-day and DST boundaries. Full fresh state and exact pre/post verification are required. Planner retry rules are separate from Calendar writes; an ambiguous Calendar result goes through the journal’s read-only reconciliation path.
 
 `sync_runs.diagnostics` is an additive nullable JSON column. Legacy rows remain
 null. The local authenticated `/api/status` and synchronization panel expose
 only bounded technical invocation records: phase, lifecycle state, requested and
 received counts, duration, process exit code, tool started/completed counts.
 Optional closed fields add a safe error code, source kind, collection step and
-numeric HTTP status (100–599). Calendar invocations may also record parser counts,
+numeric HTTP status (100–599). Legacy CLI invocations may also record parser counts,
 completed-turn presence and a structural final-answer category: `missing`,
 `exact_ok_true`, `exact_ok_false`, `other` or `multiple`. Exact means a single-key
 JSON object with a boolean `ok`; duplicate keys, other types/keys, invalid JSON and
 answers over 4096 characters are `other`. No answer text is retained or classified
 by meaning. A model answer of `{"ok":true}` never substitutes for an actual tool
-result. Codex records may include a run-local logical-call index, operation kind,
+result. Retained Codex records may include a run-local logical-call index, operation kind,
 attempt number, start and finish times, retry decision and reason, and a recovery
 flag. Calendar batch reads also include a batch index. An outcome counts as
 recovered only after validation. Older records without these fields remain
@@ -296,7 +257,7 @@ successful synchronization. Both attempts are visible in the same panel/API.
 Abandoned running records close as interrupted on the
 next locked run. Source/message collection stages follow the same durable start/end
 contract: their requested/received counts describe one stage attempt/result, and
-tool counts are zero because these stages do not invoke Codex tools. A stage result
+tool counts are zero because source collection does not invoke model tools. A stage result
 does not imply completion of the whole source snapshot. Planner schema/process
 failures are failed invocations; subsequent semantic plan validation is a separate
 application failure after an invocation has returned its structured result.
@@ -306,12 +267,7 @@ keeps the existing 90-day retention. No event IDs, arguments, prompts, tool outp
 or provider error strings enter diagnostics. The process timeout remains 300 seconds and the
 whole-sync deadline remains 45 minutes.
 
-All public regression fixtures are fictional and offline, including inert HTML
-and injected CLI process outputs. Passing them is not live provider acceptance.
-A private read-only POC against the actual connector and current school snapshot
-must establish collection completeness, batch coverage, identity/decision
-preservation, observed-date planning, unchanged replay and uncertain-write
-reconciliation before deployment. Live writes are not part of that read-only POC.
+All public regression fixtures are fictional and offline. Local tests, historical CLI artifacts and a replay comparator are not actual replay parity or live provider acceptance. Only separately approved, isolated test-account and owned-calendar evidence can qualify a live test. Establish frozen observation equivalence, complete provenance, unchanged replay, target and write safety before changing production. No live writes, real school data egress, added cost or deployment is implied by these instructions. Local projection is not anonymization; private evaluation remains gated on separate approval of the reviewed actual projection and recipient.
 
 Calendar-form validation failures may invoke an optional in-process private sink
 with the same parsed response; they never refetch a response solely for diagnosis.

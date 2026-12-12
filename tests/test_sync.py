@@ -16,7 +16,7 @@ from app.incidents import read_incident
 from app.sync import SyncController, SyncInterrupted
 from test_core import NOW, QUOTE, proposal
 import test_runtime as runtime_fixtures
-from app.codex_runtime import CodexRuntime, RuntimeFailure
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 import json
 
 
@@ -562,7 +562,7 @@ class SyncTests(unittest.TestCase):
             with patch('app.sync.datetime', wraps=datetime) as clock, \
                     patch('app.librus_client.load_credentials', return_value={'login': 'synthetic-login', 'password': 'dummy-password'}), \
                     patch('app.librus_client.LibrusClient', return_value=client), \
-                    patch('app.codex_runtime.CodexRuntime', return_value=FakeRuntime(propose=False)), \
+                    patch('app.instance.build_runtime', return_value=FakeRuntime(propose=False)), \
                     redirect_stdout(output):
                 clock.now.return_value = NOW
                 code = main(['--state', str(self.store.path), 'sync'], config=TEST_CONFIG)
@@ -626,7 +626,7 @@ class SyncTests(unittest.TestCase):
         with patch('app.sync.datetime', wraps=datetime) as clock, \
                 patch('app.librus_client.load_credentials', return_value={'login': 'synthetic-login', 'password': 'dummy-password'}), \
                 patch('app.librus_client.LibrusClient', return_value=client), \
-                patch('app.codex_runtime.CodexRuntime', return_value=runtime):
+                patch('app.instance.build_runtime', return_value=runtime):
             clock.now.return_value = NOW
             output = io.StringIO()
             with redirect_stdout(output):
@@ -642,7 +642,8 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(json.loads(operation['result'])['status'], 'failed')
             self.assertEqual(result['state']['operations_pending'], 1)
             self.assertNotIn('PRIVATE', output.getvalue())
-        with patch('app.librus_client.load_credentials', side_effect=FileNotFoundError('PRIVATE-FILE')):
+        with patch('app.librus_client.load_credentials', side_effect=FileNotFoundError('PRIVATE-FILE')), \
+                patch('app.instance.build_runtime', return_value=runtime):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(['--state', str(self.store.path), 'sync'], config=TEST_CONFIG), 1)
         self.assertEqual(self.store.status()['last_error_code'], 'missing_private_file')
@@ -676,7 +677,7 @@ class ProbeAuditSyncTests(unittest.TestCase):
             self.assertEqual([tuple(row) for row in rows], [('failed', 1), ('ok', 2)])
             return original(*args, **kwargs)
         runtime.read_events = read_events
-        with patch('app.codex_runtime.time.sleep') as sleep:
+        with patch('legacy_codex_runtime.time.sleep') as sleep:
             result = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual(result['status'], 'ok')
         self.assertIsNotNone(result['state']['last_successful_sync'])
@@ -697,7 +698,7 @@ class ProbeAuditSyncTests(unittest.TestCase):
         def failed(*_, **__):
             raise requests.exceptions.Timeout('PRIVATE discovery timeout')
         client.messages = failed
-        with patch('app.codex_runtime.time.sleep'):
+        with patch('legacy_codex_runtime.time.sleep'):
             result = SyncController(self.store, client, runtime).run(current=NOW)
         self.assertEqual((result['status'], result['error_code']), ('partial', 'discovery_timeout'))
         self.assertEqual(result['state']['last_successful_sync'], last_success)
@@ -720,7 +721,7 @@ class ProbeAuditSyncTests(unittest.TestCase):
                 if len(persistence_calls) == fail_on:
                     raise OSError('PRIVATE persistence error')
                 return original(run_id, metadata)
-            with patch.object(self.store, 'record_probe_attempt', side_effect=persist), patch('app.codex_runtime.time.sleep'):
+            with patch.object(self.store, 'record_probe_attempt', side_effect=persist), patch('legacy_codex_runtime.time.sleep'):
                 result = SyncController(self.store, client, runtime).run(current=NOW)
             self.assertEqual(result['status'], 'failed')
             self.assertEqual(result['error_code'], 'unexpected_tool_count' if variant == 'count' else 'calendar_probe_audit_failed')

@@ -2,9 +2,9 @@
 
 [English / pełny opis operacyjny](setup.md)
 
-Wymagane są Python 3.12+, konto Librus, uwierzytelniony Codex CLI z dostępnymi modelami oraz połączony Google Calendar z zapisem do wskazanego kalendarza. Modele i identyfikator konektora zależą od konta. Przykłady są fikcyjne.
+Wymagane są Python 3.12+, konto Librus, klient Google OAuth i projekt OpenAI. Zobacz [konfigurację integracji](direct-integrations.md).
 
-Domyślnie analiza oraz wszystkie wywołania narzędzi kalendarza — sprawdzanie dostępu, odczyty, uzgadnianie wyników i zapisy — używają `gpt-6.1-sol` z rozumowaniem `high`. Potwierdź ich dostępność w swoim środowisku. Jawne prywatne `tool_model` i `tool_effort` mają pierwszeństwo; starszą konfigurację zmień świadomie, jeśli chcesz przyjąć nową wartość domyślną.
+Model i poziom rozumowania ustawia się w prywatnym pliku dostawcy. Aplikacja sama wywołuje Google Calendar API.
 
 Prywatne `config.json`, `credentials.json`, `web.env` i `monitor.env` przechowuj w `$HOME/.config/librus-calendar`, w katalogu 0700 i plikach 0600. Baza pozostaje w `$HOME/.local/share/librus-calendar`. `deploy/config.json.example` dokumentuje ustawienia. Ustaw dokładny kalendarz, właściciela, konektor, właściciela Tailscale i dozwolony host; produkcyjne `allow_local` ma pozostać `false`. Automatyczne kopie bazy są celowo wyłączone przez `backup_enabled=false`. Nigdy nie zapisuj haseł w argumentach poleceń ani repozytorium.
 
@@ -41,23 +41,9 @@ Instalator root `deploy/install-librus-monitor.sh APP_USER` kopiuje wyłącznie 
 
 Schemat zbiorczy w wersji 1 rozszerzają opcjonalne pola dopuszczające null: `calendar_probe_result`, `calendar_probe_attempts`, `calendar_probe_recovered`, `calendar_probe_retries_24h`, `calendar_probe_recoveries_24h`. Starsze eksportery/kolektory mogą pominąć nowe pola, a nowy kolektor przyjmuje stary format. Brak pola lub null oznacza **brak danych**, nie sukces ani zero ponowień. Informacyjny wykres `librus_local.calendar_probe` pokazuje bezwzględne liczniki rozpoczętych ponowień i skutecznych odzyskań w ruchomym oknie 24 godzin. Nie dodaje alarmów; skuteczna druga próba nie zwiększa licznika błędów synchronizacji. Aby zobaczyć wykres, zaktualizuj kolektor i zrestartuj jego proces.
 
-## Sprawdzanie kalendarza i bezpieczna diagnostyka
+## Sprawdzanie kalendarza
 
-Przed zwykłą synchronizacją rzeczywisty odczyt listy kalendarzy potwierdza prawo właściciela/zapisu do dokładnie wskazanego kalendarza. Wykonywane są najwyżej dwie próby, z pięcioma sekundami przed drugą. Ponowienie dopuszcza wyłącznie strukturalny błąd nieoczekiwanej liczby zakończonych wywołań (zero lub wiele), gdy wszystkie zaobserwowane wywołania są oczekiwanym odczytem `list_calendars` z właściwymi argumentami. Niezakończone wywołania, inne wywołania/argumenty, mutacje, błędny protokół/wynik, timeout, brak uprawnień lub brak kalendarza/prawa zapisu nie kwalifikują się. Druga próba ma świeży stan wywołania.
-
-Panel pokazuje wynik próby ostatniego przebiegu synchronizacji (`running`, `ok`, `failed`, `interrupted`), liczbę prób i odzyskanie. Przebieg bez zapisanej próby oraz stara baza bez dowodów pokazują „Brak danych”. Skuteczna druga próba pokazuje potwierdzony dostęp, dwie próby i odzyskanie bez ostrzeżenia. Potwierdzenie odczytu dotyczy dostępu w danej chwili; osobno sprawdź końcowy wynik synchronizacji i dziennik operacji.
-
-Historia prób przechowuje wyłącznie techniczne metadane: identyfikator przebiegu/próby, czasy, skonfigurowany model/poziom, zweryfikowaną wersję CLI, wynik, kod procesu/dozwolony kod błędu, liczniki wywołań/protokołu i flagi zgodności oczekiwanego wywołania. Nie zawiera ID kalendarzy, argumentów/wyników narzędzi, wiadomości, promptów, tokenów ani surowych błędów i wygasa po 90 dniach. Monitoring eksportuje tylko pięć pól zbiorczych. Zacznij od lokalnego statusu zainstalowanego CLI, panelu, stanu usług i oczyszczonych metadanych. Udostępniaj tylko kategorie wyniku/błędu i liczniki; nie publikuj zrzutu bazy ani transkryptów Codex. Samodzielna próba konfiguracji czyta kalendarz, ale nie tworzy dowodów przebiegu synchronizacji.
-
-Początkowy odczyt zachowuje własną zasadę ponowienia. Odczyt partii dopuszcza też jedno dodatkowe wywołanie na cały przebieg synchronizacji, wyłącznie przy poprawnym zakończeniu procesu bez żadnego wywołania narzędzia; dotychczasowy panel diagnostyczny i API pokazują obie próby oraz odzyskanie po walidacji. Ponowienia partii korzystają z dotychczasowego limitu czasu przebiegu i nie powtarzają udanych partii ani pojedynczych odczytów. Żadna z tych zasad nie ponawia bezpośrednio tworzenia, aktualizacji ani usuwania. Niepewny zapis wymaga zachowania dziennika i sprawdzenia wyniku odczytem przed późniejszą decyzją o wykonaniu pracy.
-
-### Badanie przekroczenia czasu Codex
-
-Dotychczasowa tabela/API diagnostyki pokazuje opcjonalne, walidowane `process_observation` dla nowych rzeczywistych procesów. Starsze rekordy pozostają czytelne. Odczytuj łącznie `last_stage`, `quiet_seconds`, `stop_cause`, `error_category` i `error_origin`. To obserwacje, a nie ustalona przyczyna po stronie dostawcy. `turn_started` / `app_timeout` / `unknown` oznacza brak późniejszego rozpoznanego etapu przed lokalnym limitem; nie dowodzi awarii dostawcy ani rozpoczęcia Calendar. Bajty i liczniki zdarzeń pokazują aktywność bez treści. `process_code=-9` po `app_timeout` pochodzi ze sprzątania aplikacji, nie dowodzi OOM. CPU/RSS dotyczy bezpośredniego lokalnego procesu CLI.
-
-Dla `artifact_status=written` losowy `artifact_id` wskazuje lokalny `codex-diagnostics/codex-<artifact_id>.json` obok SQLite. Katalog ma `0700`, pliki `0600`, limit 128 KiB. Symlinki, niebezpieczne uprawnienia/własność, zajęta nieblokująca blokada lub błąd zapisu dają `capture_failed`. Aktualizacja następuje najwyżej co pięć sekund i przy zakończeniu. Ślad zachowuje pierwsze 32 i ostatnie 224 obserwacje, licznik `omitted_count` oraz liczbowe próbki CPU/RSS lub null. Retencja obejmuje ostatnie 100 nieudanych wywołań oraz bieżący aktywny ślad. Porzucone ślady w toku wliczają się do limitu bez przypisywania potwierdzonej przyczyny przerwania. Pełna walidacja sukcesu usuwa plik i pozostawia podsumowanie w bazie ze stanem `removed_on_success`; udane wywołania godzinowe nie wypierają śladów błędów.
-
-Prywatny plik może zawierać znany lokalny identyfikator wątku CLI, oczyszczoną wersję CLI i model/poziom. Wątek CLI nie jest identyfikatorem żądania dostawcy. `provider_request_id_status=not_exposed` oznacza brak zweryfikowanego obsługiwanego pola dostawcy. Nie zapisuje promptów, odpowiedzi, rozumowania, argumentów/wyników, surowych błędów/URL, tokenów ani danych szkoły. Nie kopiuj surowych logów sesji. Zwykły panel/API nie ujawnia prywatnych identyfikatorów. `progress_status=update_failed`, `observation_status=observation_failed` i `artifact_status=capture_failed` pokazują awarię opcjonalnej diagnostyki bez zmiany wyniku zadania. Obowiązkowy trwały audyt początku/końca pozostaje wymagany. Limity czasu, ponowienia, zasady zapisu Calendar i alarmy Netdata pozostają bez zmian.
+Przed zapisem aplikacja potwierdza dostęp do wybranego kalendarza przez Google Calendar API. Błąd weryfikacji blokuje zapis.
 
 ## Obsługa jednej agendy
 

@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from app.calendar_incidents import LIMIT, validate_event
-from app.codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
 from app.incidents import capture
 from test_runtime import operation, sample_event
 from test_support import TEST_CONFIG
@@ -108,7 +108,7 @@ class CalendarIncidentTests(TestCase):
             'calendars': [{'id': TEST_CONFIG.calendar_id, 'access_role': 'owner', 'http_status': 510}]})
         completed['item']['result']['http_status'] = 509
         runtime = CodexRuntime(TEST_CONFIG, run_process=lambda *args: output(started, updated, completed))
-        with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_failed'):
+        with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_failed'):
             runtime.probe()
         sleep.assert_not_called()
         rejected, = self.evidence('tool_result_rejected')
@@ -241,7 +241,7 @@ class CalendarIncidentTests(TestCase):
                 raise result
             return result
 
-        with patch('app.codex_runtime.time.sleep'):
+        with patch('legacy_codex_runtime.time.sleep'):
             self.assertEqual(CodexRuntime(TEST_CONFIG, run_process=runner).read_event(value['id']), value)
         retry, recovery = [row for row in self.events if row['reason'] == 'invocation']
         self.assertEqual((retry['decision'], retry['evidence']['trigger']), ('retry', 'app_timeout'))
@@ -262,7 +262,7 @@ class CalendarIncidentTests(TestCase):
             data = {'events': []} if method == 'search_events' else value
             return output(record('completed', 'google_calendar.' + method, request['arguments'], data))
 
-        with patch('app.codex_runtime.time.sleep'):
+        with patch('legacy_codex_runtime.time.sleep'):
             result = CodexRuntime(TEST_CONFIG, run_process=runner).execute(desired)
         self.assertEqual((result['status'], result['error']), ('unknown', 'codex_timeout'))
         self.assertEqual(calls, ['search_events', 'create_event', 'read_event', 'read_event'])

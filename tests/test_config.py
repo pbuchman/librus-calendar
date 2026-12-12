@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from app.cli import main
 from app.config import AppConfig, ConfigurationError, load_config
 from app.core import AppStore, has_external_attendees
-from app.codex_runtime import CodexRuntime, RuntimeFailure, external_attendees, event_fingerprint
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure, external_attendees, event_fingerprint
 from app.web import create_app
 from test_support import TEST_CONFIG
 
@@ -80,7 +80,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn('apps.connector_synthetic.tools.read_event.enabled=true', tools)
 
     def test_agenda_rejects_nonexplicit_runtime_model_before_process(self):
-        from app.codex_runtime import RuntimeFailure
+        from legacy_codex_runtime import RuntimeFailure
         runtime = CodexRuntime(replace(TEST_CONFIG, analysis_model='gpt-test-sol', analysis_effort='xhigh'),
                                run_process=lambda *_: self.fail('must fail before provider'))
         with self.assertRaisesRegex(RuntimeFailure, 'agenda_model_configuration_required'):
@@ -183,7 +183,7 @@ class ConfigurationTests(unittest.TestCase):
             config = AppConfig(state_path=Path(folder) / 'state.sqlite3')
             with patch('app.librus_client.load_credentials', side_effect=AssertionError('No credentials')) as credentials, \
                  patch('app.librus_client.LibrusClient', side_effect=AssertionError('No login')) as client, \
-                 patch('app.codex_runtime.subprocess.Popen', side_effect=AssertionError('No Codex process')) as process, \
+                 patch('legacy_codex_runtime.subprocess.Popen', side_effect=AssertionError('No Codex process')) as process, \
                  redirect_stdout(io.StringIO()) as output:
                 code = main(['sync'], config=config)
             self.assertEqual(code, 1)

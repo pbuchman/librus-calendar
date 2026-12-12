@@ -1,0 +1,29 @@
+[Unit]
+Description=School calendar panel for a second installation
+After=network-online.target
+
+[Service]
+Type=simple
+User=librus-dev
+WorkingDirectory=/opt/librus-calendar-dev/current
+Environment=LIBRUS_CONFIG_FILE=~/.config/librus-calendar-dev/config.json
+Environment=LIBRUS_REQUIRE_CALENDAR_PIN=1
+Environment=LIBRUS_WEB_SOCKET=/run/librus-calendar-dev-web/web.sock
+Environment=LIBRUS_SYNC_REQUEST_FILE=/run/librus-calendar-dev-web/sync.request
+Environment=LIBRUS_SYNC_MINUTE=15
+RuntimeDirectory=librus-calendar-dev-web
+RuntimeDirectoryMode=0700
+ExecStart=/opt/librus-calendar-dev/current/.venv/bin/python -I -B -m app.dev_socket
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+
+[Install]
+WantedBy=multi-user.target

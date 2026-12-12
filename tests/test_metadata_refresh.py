@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from app.codex_runtime import RuntimeFailure
+from legacy_codex_runtime import RuntimeFailure
 from app.core import AppStore, digest
 from app.metadata_refresh import MetadataRefreshController
 from app.sync import SyncController, SyncInterrupted

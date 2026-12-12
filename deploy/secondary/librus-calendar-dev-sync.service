@@ -1,0 +1,26 @@
+[Unit]
+Description=Collect Librus and synchronize the second calendar
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=librus-dev
+WorkingDirectory=/opt/librus-calendar-dev/current
+Environment=LIBRUS_CONFIG_FILE=~/.config/librus-calendar-dev/config.json
+Environment=LIBRUS_REQUIRE_CALENDAR_PIN=1
+# Supply LoadCredential=credentials.json:/absolute/private/source via a system drop-in.
+RuntimeDirectory=librus-calendar-dev-sync
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m 0600 %d/credentials.json %t/librus-calendar-dev-sync/credentials.json
+Environment=LIBRUS_CREDENTIALS_PATH=/run/librus-calendar-dev-sync/credentials.json
+ExecStart=/opt/librus-calendar-dev/current/.venv/bin/python -I -B -m app.cli sync --scheduled
+TimeoutStartSec=45min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any

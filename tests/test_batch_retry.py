@@ -5,7 +5,7 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.codex_runtime import CodexRuntime, RuntimeFailure
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 from app.core import AppStore
 from app.health_state import sync_diagnostics
 from app.sync import SyncController, SyncInterrupted
@@ -50,7 +50,7 @@ class BatchRetryTests(TestCase):
         runtime.invocation_sink = lambda item: self.records.append(dict(item))
         return runtime
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_zero_calls_retries_exact_batch_in_new_ephemeral_session_and_recovers(self, sleep):
         runtime = self.runtime(['empty', 'success'])
         self.assertEqual(runtime.read_events(events()), events())
@@ -65,7 +65,7 @@ class BatchRetryTests(TestCase):
         self.assertEqual(self.records[1]['final_answer_classification'], 'exact_ok_true')
         self.assertTrue(self.records[1]['turn_completed'])
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_twice_empty_fails_and_budget_spans_later_batches_and_read_events(self, sleep):
         for kinds, count, again in ((['empty','empty'],1,False),
                                     (['empty','success','empty'],11,False),
@@ -80,7 +80,7 @@ class BatchRetryTests(TestCase):
                 self.assertEqual(self.records[-1]['retry_decision'], 'exhausted')
                 self.assertFalse(self.records[-1]['recovered'])
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_successful_batches_are_not_repeated_and_explicit_reset_restores_budget(self, sleep):
         runtime = self.runtime(['success','empty','success','empty','success'])
         self.assertEqual(runtime.read_events(events(11)), events(11))
@@ -90,7 +90,7 @@ class BatchRetryTests(TestCase):
         self.assertEqual(self.records[-1]['batch_index'], 1)
         self.assertEqual(len(self.calls), 5)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_invalid_retried_payload_is_failure_not_recovery(self, sleep):
         runtime = self.runtime(['empty', 'partial'])
         with self.assertRaisesRegex(RuntimeFailure, 'agenda_calendar_snapshot_incomplete'):
@@ -98,7 +98,7 @@ class BatchRetryTests(TestCase):
         self.assertEqual(self.records[-1]['state'], 'failed')
         self.assertFalse(self.records[-1]['recovered'])
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_forbidden_failures_do_not_retry(self, sleep):
         for failure in ((1,'',''), (0,'not json',''),
                         (0,json.dumps({'type':'unknown'}),''),
@@ -111,7 +111,7 @@ class BatchRetryTests(TestCase):
             self.assertEqual(self.records[-1]['retry_decision'], 'not_eligible')
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_non_batch_tools_and_writes_never_retry(self, sleep):
         for name in ('read_event','create_event','update_event','delete_event','search_events'):
             runtime = self.runtime(['empty'])
@@ -120,7 +120,7 @@ class BatchRetryTests(TestCase):
             self.assertEqual(len(self.calls),1)
         sleep.assert_not_called()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_sink_failure_prevents_dispatch_or_retry(self, sleep):
         for fail_at in (1,2,3):
             runtime = self.runtime(['empty','success'])
@@ -135,12 +135,12 @@ class BatchRetryTests(TestCase):
 
     def test_interrupted_wait_never_dispatches_second_attempt(self):
         runtime = self.runtime(['empty','success'])
-        with patch('app.codex_runtime.time.sleep', side_effect=SyncInterrupted('sync_timeout')):
+        with patch('legacy_codex_runtime.time.sleep', side_effect=SyncInterrupted('sync_timeout')):
             with self.assertRaises(SyncInterrupted): runtime.read_events(events())
         self.assertEqual(len(self.calls),1)
         self.assertFalse(self.records[-1]['recovered'])
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_final_answer_classification_is_structural_and_private(self, sleep):
         for message, classification in ((None,'missing'), ('{"ok":true}','exact_ok_true'),
             ('{"ok":false}','exact_ok_false'), ('{"ok":1}','other'), ('{"ok":"true"}','other'),
@@ -156,7 +156,7 @@ class BatchRetryTests(TestCase):
         runtime.read_events(events())
         self.assertEqual(self.records[1]['final_answer_classification'],'multiple')
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_durable_both_attempts_validate_and_old_records_still_validate(self,sleep):
         with tempfile.TemporaryDirectory() as directory:
             store=AppStore(Path(directory)/'state.sqlite3',config=TEST_CONFIG)
@@ -178,7 +178,7 @@ class BatchRetryTests(TestCase):
                         sync_diagnostics({'invocations':[dict(old,**{key:value})],'omitted_count':0})
             finally: store.close()
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_observed_calls_incomplete_arguments_and_tool_errors_never_retry(self, sleep):
         arguments = {'calendar_id': TEST_CONFIG.calendar_id, 'event_ids': list(events())}
         call = dict(id='fictional-call', type='mcp_tool_call', tool='google_calendar.batch_read_event',
@@ -207,12 +207,12 @@ class BatchRetryTests(TestCase):
         now = [8]
         def sleep(seconds):
             now[0] += seconds
-        with patch('app.codex_runtime.time.monotonic', side_effect=lambda:now[0]), patch('app.codex_runtime.time.sleep', side_effect=sleep) as wait:
+        with patch('legacy_codex_runtime.time.monotonic', side_effect=lambda:now[0]), patch('legacy_codex_runtime.time.sleep', side_effect=sleep) as wait:
             with self.assertRaises(SyncInterrupted): runtime.read_events(events())
         wait.assert_called_once_with(2)
         self.assertEqual(len(self.calls),1)
 
-    @patch('app.codex_runtime.time.sleep')
+    @patch('legacy_codex_runtime.time.sleep')
     def test_full_sync_alone_updates_success_and_failure_counters_and_resets_budget(self, sleep):
         for outcome in ('ok','partial','failed'):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
@@ -274,5 +274,5 @@ class BatchRetryTests(TestCase):
                 self.assertEqual(self.records[-1]['final_answer_classification'],'other')
 
     def test_final_answer_parser_recursion_is_only_other(self):
-        with patch('app.codex_runtime.json.loads', side_effect=RecursionError):
+        with patch('legacy_codex_runtime.json.loads', side_effect=RecursionError):
             self.assertEqual(CodexRuntime._final_answer_classification('{}'),'other')

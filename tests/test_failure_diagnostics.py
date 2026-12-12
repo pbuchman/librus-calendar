@@ -8,7 +8,7 @@ from unittest.mock import Mock, MagicMock, patch
 
 import requests
 
-from app.codex_runtime import CodexRuntime, RuntimeFailure
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 from app.core import AppStore
 from app.health_state import failure_diagnostic, sync_diagnostics
 from app.incidents import capture
@@ -370,7 +370,7 @@ class ProcessDiagnosticsTests(unittest.TestCase):
                 runtime = CodexRuntime(TEST_CONFIG)
                 saved = []
                 runtime.invocation_sink = lambda item: saved.append(dict(item))
-                with self.subTest(counts=counts, code=code), patch('app.codex_runtime.subprocess.Popen', return_value=process), patch.object(runtime, '_pump_process', side_effect=error), patch('app.codex_runtime.os.killpg'):
+                with self.subTest(counts=counts, code=code), patch('legacy_codex_runtime.subprocess.Popen', return_value=process), patch.object(runtime, '_pump_process', side_effect=error), patch('legacy_codex_runtime.os.killpg'):
                     with self.assertRaises((RuntimeFailure, SyncInterrupted)):
                         runtime._invoke('PRIVATE', 'tool.json', ('read_event',), 'read_event', args)
                 self.assertEqual(saved[-1]['error_code'], code)

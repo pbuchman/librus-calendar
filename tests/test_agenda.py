@@ -9,8 +9,8 @@ import tempfile
 import unittest
 
 from app.agenda import agenda_prompt, assemble_agenda_snapshot, MAX_INPUT_BYTES, validate_agenda_plan
-from app.codex_runtime import CodexRuntime, RuntimeFailure, normalize_event
-from app.codex_runtime import SCHEMAS
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure, normalize_event
+from legacy_codex_runtime import SCHEMAS
 from app.core import AppStore, WARSAW
 from test_support import TEST_CONFIG
 

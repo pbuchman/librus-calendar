@@ -106,6 +106,31 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(reconciled, operation)
         self.assertEqual(operation['event']['description'].count('Synchronizacja rozpoczęta:'), 1)
 
+    def test_direct_never_redispatches_an_attempted_legacy_intent(self):
+        self.store.save_proposals('1', [proposal()], NOW)
+        legacy = self.store.queue_operations(NOW)[0]
+        self.store.set_writes_paused(False)
+        self.assertTrue(self.store.claim_operation(legacy['operation_id']))
+        self.store.record_result(legacy['operation_id'], {'status': 'failed', 'error': 'legacy outcome'})
+        self.assertEqual(self.store.pending_operations(), [legacy])
+        self.assertEqual(self.store.hold_legacy_attempts(), 1)
+        self.assertEqual(self.store.pending_operations(), [])
+        self.assertEqual(self.store.reconcile_operations(), [{**legacy, 'reconcile_only': True}])
+        self.assertEqual(self.store.hold_legacy_attempts(), 0)
+
+    def test_direct_planned_id_does_not_promote_ambiguous_result(self):
+        from app.google_calendar import deterministic_event_id
+        self.store.save_proposals('1', [proposal()], NOW)
+        op = self.store.queue_operations(NOW, direct_calendar=True)[0]
+        self.assertEqual(op['planned_event_id'], deterministic_event_id(op['operation_id']))
+        self.assertIsNone(op['event_id'])
+        self.store.set_writes_paused(False)
+        self.assertTrue(self.store.claim_operation(op['operation_id'], op))
+        self.store.record_result(op['operation_id'], {'status': 'unknown', 'event_id': op['planned_event_id']})
+        self.assertIsNone(self.store.reconcile_operations()[0]['event_id'])
+        self.assertEqual(self.store.reconcile_operations()[0]['planned_event_id'], op['planned_event_id'])
+        self.assertEqual(self.store.hold_legacy_attempts(), 0)
+
     def test_all_day_end_and_previous_evening_reminder(self):
         self.store.save_proposals('1', [proposal(start='2030-11-10', all_day=True)], NOW)
         body = self.store.queue_operations(NOW)[0]['event']

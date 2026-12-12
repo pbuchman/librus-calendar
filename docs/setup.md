@@ -8,12 +8,12 @@ The [offline demo](demo.md) is the fastest way to see the interface. The steps b
 
 - Python 3.12+, an isolated virtual environment, and the pinned packages in `requirements.txt`.
 - A Librus Synergia account that can read the required messages.
-- An authenticated Codex CLI on the execution host, supporting the flags used in `app/codex_runtime.py`. The runtime invokes `codex exec` with isolated prompts and tightly selected tools; not every CLI release or account supports this combination.
-- A Google Calendar connection available to that same Codex account and host, exposing the supported list/search/read/create/update/delete tools. The exact connector identifier must be configured for your installation.
-- Writer or owner access to the exact calendar you choose. `calendar_owner` is the verified primary email of the authenticated calendar owner, distinct from a secondary calendar ID.
+- A private Google OAuth web client and an approved OpenAI project. Follow [direct setup](direct-integrations.md) for the account binding and provider configuration.
+
+- Owner access to the chosen calendar. For the first connection use a fresh, paused store and the expected account file.
 - For unattended deployment: Linux with systemd user services, Tailscale Serve with trusted identity headers, and optionally Netdata's Python collector.
 
-The example model selection is `gpt-6.1-sol`/`high` for both analysis and every calendar tool call, including access checks, reads, reconciliation and writes. It reflects this code's defaults, not a promise of availability. Select models and efforts your runtime actually supports; this repository cannot create or grant a connector connection. Explicit private `tool_model`/`tool_effort` overrides still take precedence, so update older private configuration deliberately when adopting the new default.
+The planner uses the model and effort in the protected provider configuration. Calendar requests use the Google API directly.
 
 ## Private configuration
 
@@ -23,15 +23,11 @@ Use `deploy/config.json.example` as a template for `~/.config/librus-calendar/co
 | --- | --- |
 | `calendar_id` | Exact Google Calendar ID, including a secondary calendar ID if used |
 | `calendar_owner` | Verified authenticated owner's primary email; used for attendee safety checks |
-| `calendar_connector` | Your connected app's `connector_...` identifier |
 | `tailscale_owner` | Only allowed Tailscale login identity |
 | `allowed_hosts` | Exact Tailscale hostname and port; no wildcard |
 | `allow_local` | Keep `false` for the private production UI |
 | `backup_enabled` | Keep `false`; automatic database backups are intentionally disabled |
 | `state_path`, `credentials_path` | Private SQLite/credentials locations; default under your home directory |
-| `codex_binary` | Executable path or `codex` on the service's PATH |
-| `analysis_model`, `analysis_effort` | Analysis model and a supported reasoning effort |
-| `tool_model`, `tool_effort` | Calendar tool model and a supported reasoning effort |
 | `timeout` | Individual runtime timeout in seconds, from 1 to 300 |
 | `monitor_url`, `monitor_output` | Optional localhost status endpoint and aggregate health output path |
 
@@ -52,7 +48,7 @@ After preparing the reviewed package as described below, select its installed in
 ```sh
 release_python="$HOME/.local/lib/librus-calendar/releases/FULL_SHA/.venv/bin/python"
 "$release_python" -I -m app.cli status
-"$release_python" -I -c 'from app.codex_runtime import CodexRuntime; CodexRuntime(read_only=True).probe()'
+"$release_python" -I -B scripts/probe_runtime.py
 "$release_python" -I -m app.cli sync --dry-run
 ```
 
@@ -143,23 +139,9 @@ The private SQLite table `sync_incidents` follows the existing 90-day synchroniz
 
 For a `tool_result_rejected` event with `shape=lifecycle_error`, look for `lifecycle_failures`. It groups error signals by lifecycle stage (`started`, `updated` or `completed`). The optional `http_statuses` list at each stage holds up to 12 distinct codes from explicit numeric HTTP error status fields. `http_statuses_truncated` marks a longer list. Earlier reports retain the details their release recorded.
 
-## Calendar probe and safe diagnostics
+## Calendar verification
 
-After Librus collection and before planning or writing, a real read-only calendar-list probe verifies owner/writer access to the exact configured calendar. It makes at most two attempts, with a five-second delay before the second. A retry is permitted only for the structured unexpected completed tool-call-count error (zero or multiple) when all observed calls are the expected `list_calendars` read with the expected arguments. Unfinished calls, unexpected calls or arguments, mutations, malformed protocol/results, timeout, permissions failures and missing/non-writable calendars do not qualify. The second attempt has fresh per-call runtime state.
-
-The panel reports the latest sync run's probe result (`running`, `ok`, `failed` or `interrupted`), attempts and recovery. A run with no recorded probe, or a legacy database without evidence, shows “Brak danych”. A successful retry reports access confirmed, two attempts and recovery, without a warning banner. A verified calendar read establishes access at that moment; inspect the final sync result and durable operation state separately.
-
-Probe audit rows contain technical metadata only: sync run/attempt identity, timestamps, configured model/effort, validated CLI version, result, process/error codes, tool-call/protocol counts and expected-call validation flags. They contain no calendar IDs, tool arguments/results, messages, prompts, tokens or raw errors, and expire after 90 days. Monitoring exports only the five aggregate fields, never those rows. Check private installed CLI status, the panel, service state and sanitized aggregates first. Share only technical result/error categories and counts; do not dump the database or Codex transcripts into an issue. A standalone setup probe performs a calendar read but does not create sync-run audit evidence.
-
-This initial probe retains its own retry policy. Batch reads also allow one additional invocation per complete sync run for a clean zero-call failure only; the existing diagnostics panel/API show both attempts and validated recovery. Batch retries share the existing whole-sync deadline and never repeat successful batches or individual reads. Neither policy directly retries create/update/delete calls. When a write outcome is uncertain, retain the journal and use read-only reconciliation before any later decision to execute work.
-
-### Investigating a Codex timeout
-
-The existing diagnostics table/API adds a validated `process_observation` summary to new real subprocess invocations. Older rows remain readable. Check `last_stage`, `quiet_seconds`, `stop_cause`, `error_category` and `error_origin` together: these are observations, not a remote root-cause determination. For example, `turn_started` with `app_timeout` and `unknown` means no later recognized lifecycle stage was observed before the local deadline. It does not prove a provider outage or a Calendar call. Bytes and event counts show activity without saving its contents. `process_code=-9` after `app_timeout` is the application's cleanup, not an OOM diagnosis. CPU/RSS refers to the direct local CLI child, not the provider or whole process tree.
-
-When `artifact_status=written`, resolve the random `artifact_id` locally as `codex-diagnostics/codex-<artifact_id>.json` beside the configured SQLite file. The directory is `0700`, files `0600`, each at most 128 KiB. Symlinked paths, unsafe ownership/modes, busy nonblocking writer locks or failed writes report `capture_failed`. The timeline refreshes at most every five seconds and at completion, keeping the first 32 and last 224 observations plus `omitted_count`; resource samples contain numeric CPU/RSS or null. Only the latest 100 failed invocations are retained, plus the current active trace. Abandoned running traces consume this failed-trace budget without claiming a confirmed interruption. Successful calls delete the private file after full result validation and leave only the DB summary with `removed_on_success`, so successful hourly traffic cannot evict failed traces.
-
-Private files may contain the known local CLI thread ID, sanitized CLI version and configured model/effort. The local thread ID is not a provider request ID; `provider_request_id_status=not_exposed` means no verified supported provider field was available. No prompts, responses, reasoning, tool arguments/results, raw errors/URLs, tokens or school text are retained. Do not copy raw ephemeral logs to investigate. The normal API/panel expose no thread/provider identifiers. `progress_status=update_failed`, `observation_status=observation_failed` and `artifact_status=capture_failed` reveal optional diagnostic failures while preserving the original task result. Initial/final invocation audit writes remain mandatory. Timeout, retry, Calendar write policy and Netdata alarms are unchanged.
+A read-only Google API probe checks the calendar binding before processing writes. A failed probe blocks dispatch. Historical diagnostics from prior releases remain local.
 
 ### Reproducing a rejected school-calendar row
 

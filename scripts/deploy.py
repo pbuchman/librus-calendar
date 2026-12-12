@@ -5,6 +5,7 @@ No calendar or database write, backup, credential read, or Tailscale change occu
 """
 from __future__ import annotations
 import argparse
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import re
 import shutil
 import shlex
 import stat
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -26,9 +28,8 @@ UNITS = ('librus-web.service', 'librus-sync.service', 'librus-sync.timer',
          'librus-monitor.service', 'librus-monitor.timer')
 BACKUP_UNITS = ('librus-backup.service', 'librus-backup.timer')
 MARKER = '# Managed by librus-calendar deployment v1\n'
-RESOURCES = ('templates/inbox.html', 'static/style.css', 'schemas/tool.json',
-             'schemas/executor.md', 'schemas/agenda_plan.json', 'schemas/agenda_plan.md',
-             'templates/sources.html', 'templates/source_preview.html')
+RESOURCES = ('templates/inbox.html', 'static/style.css', 'schemas/agenda_plan.json', 'schemas/agenda_plan.md',
+             'templates/sources.html', 'templates/source_preview.html', 'templates/google_calendar_panel.html')
 
 
 class DeploymentError(RuntimeError):
@@ -113,7 +114,7 @@ def package_probe(release, *, resources=RESOURCES, app_directory=None):
               f'assert p.is_relative_to(Path({str(release)!r})); '
               + app_check +
               f'assert all((p/n).is_file() for n in {resources!r}); '
-              'import app.web, app.codex_runtime, app.monitoring; ' + planner_check + 'print("package-ok")')
+              'import app.web, app.monitoring; ' + planner_check + 'print("package-ok")')
     with tempfile.TemporaryDirectory(prefix='librus-package-probe-') as folder:
         command([python, '-I', '-c', script], cwd=folder)
 
@@ -374,15 +375,27 @@ def preflight_runtime_config(home):
     from app.config import ConfigurationError, load_config
     folder = Path(home) / '.config/librus-calendar'
     try:
-        web = load_config(folder / 'config.json', environ=env_file(folder / 'web.env'))
+        values = env_file(folder / 'web.env')
+        config_path = folder / 'config.json'
+        if (values.get('LIBRUS_CONFIG_FILE', str(config_path)) != str(config_path)
+                or values.get('LIBRUS_INSTANCE', 'production') != 'production'):
+            raise DeploymentError('Unexpected web configuration override.')
+        web = load_config(config_path, environ=values)
         web.require_web()
-        web.require_calendar()
+        worker = load_config(config_path, environ={})
+        if not worker.state_path.is_absolute():
+            raise DeploymentError('An absolute state path is required.')
+        if (worker.state_path, worker.calendar_id, worker.calendar_owner) != (
+                web.state_path, web.calendar_id, web.calendar_owner):
+            raise DeploymentError('Web and scheduled worker must use the same state and Calendar.')
+        if bool(web.calendar_id) != bool(web.calendar_owner) or web.calendar_id.casefold() == 'primary':
+            raise ConfigurationError('calendar_configuration_required')
         monitor_values = env_file(folder / 'monitor.env')
         if monitor_values.get('LIBRUS_CONFIG_FILE') != '' or monitor_values.get('LIBRUS_BACKUP_ENABLED') != '0':
             raise DeploymentError('Monitor must explicitly disable private config discovery and backup policy.')
         monitor = load_config(environ=monitor_values)
         monitor.require_web()
-        if (monitor.state_path.resolve() != web.state_path.resolve()
+        if (not monitor.state_path.is_absolute() or monitor.state_path.resolve() != web.state_path.resolve()
                 or monitor.allowed_hosts != web.allowed_hosts
                 or monitor.tailscale_owner != web.tailscale_owner
                 or monitor.monitor_output != web.monitor_output or web.backup_enabled):
@@ -414,12 +427,54 @@ def stop_sync_timer():
         command(['systemctl', '--user', 'stop', timer])
 
 
+def check_handoff(config, *, no_sync):
+    """Verify active state read-only and return its identity for the switch."""
+    path = config.state_path
+    safe_path(path, directory=False)
+    if not path.exists():
+        return
+    try:
+        info = path.stat()
+        if info.st_mode & 0o077:
+            raise DeploymentError('The selected state must be owner-only.')
+        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
+        try:
+            db.execute('PRAGMA query_only=ON')
+            db.execute('BEGIN')
+            settings = dict(db.execute("""SELECT key,value FROM settings WHERE key IN
+                ('calendar_binding','calendar_owner_binding','writes_paused','google_grant_binding_v1')"""))
+            if config.calendar_id and (settings.get('calendar_binding'), settings.get('calendar_owner_binding')) not in {
+                    (None, None), (config.calendar_id, config.calendar_owner)}:
+                raise DeploymentError('The selected state belongs to a different Calendar.')
+            if no_sync and 'google_grant_binding_v1' in settings:
+                if settings.get('writes_paused') != 'true':
+                    raise DeploymentError('Handoff requires paused writes.')
+                for table in ('operations', 'metadata_refresh'):
+                    if db.execute(f"SELECT 1 FROM {table} WHERE status IN ('pending','inflight','unknown') LIMIT 1").fetchone():
+                        raise DeploymentError('Settle both direct journals before switching.')
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error):
+        raise DeploymentError('Cannot verify handoff journals.') from None
+    return info.st_dev, info.st_ino
+
+
+def check_manager_environment(home):
+    # Check in the same user manager as the units. No environment values are printed.
+    command(['systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet',
+             '/usr/bin/python3', '-I', '-S', '-c',
+             'import os,sys;sys.exit(os.getenv("HOME") != sys.argv[1] or '
+             'any(k.startswith("LIBRUS_") for k in os.environ))', str(home)])
+
+
 def activate(home, sha, *, migrate=False, no_sync=False):
     release = validate_release(home, sha)
     package_probe(release)  # The target must also satisfy this source checkout's contract.
     preflight_units(home, release, migrate)
-    preflight_runtime_config(home)
+    config = preflight_runtime_config(home)
     preflight_effective_units(home)
+    state_identity = check_handoff(config, no_sync=no_sync)
+    check_manager_environment(home)
     base = release_base(home)
     temporary = base / '.current-next'
     if temporary.exists() or temporary.is_symlink():
@@ -431,6 +486,27 @@ def activate(home, sha, *, migrate=False, no_sync=False):
     worker = service_state('librus-sync.service')
     if worker.get('ActiveState') in {'active', 'activating', 'deactivating', 'reloading'}:
         raise DeploymentError('Sync timer stopped; worker still running. Retry activation after it finishes.')
+    from app.sync import sync_lock
+    lock = sync_lock(config.state_path) if config.state_path.parent.is_dir() else nullcontext(True)
+    with lock as acquired:
+        if not acquired:
+            raise DeploymentError('Calendar worker busy, cannot switch releases.')
+        check_manager_environment(home)
+        if preflight_runtime_config(home) != config:
+            raise DeploymentError('Runtime configuration changed during switch.')
+        if check_handoff(config, no_sync=no_sync) != state_identity:
+            raise DeploymentError('The selected state changed during switch.')
+        _activate_locked(home, release, sha, temporary, base, migrate, no_sync)
+
+    start_units = ['librus-web.service', 'librus-monitor.timer']
+    if not no_sync:
+        start_units.append('librus-sync.timer')
+    # A persistent timer may start a catch-up worker immediately.
+    command(['systemctl', '--user', 'enable', '--now', *start_units])
+    return release
+
+
+def _activate_locked(home, release, sha, temporary, base, migrate, no_sync):
     if migrate:
         existing_backups = [unit for unit in BACKUP_UNITS
                             if (Path(home) / '.config/systemd/user' / unit).exists()]
@@ -442,13 +518,8 @@ def activate(home, sha, *, migrate=False, no_sync=False):
     temporary.symlink_to(Path('releases') / sha)
     os.replace(temporary, base / 'current')
     command(['systemctl', '--user', 'daemon-reload'])
-    start_units = ['librus-web.service', 'librus-monitor.timer']
     if no_sync:
         command(['systemctl', '--user', 'disable', 'librus-sync.timer'])
-    else:
-        start_units.append('librus-sync.timer')
-    command(['systemctl', '--user', 'enable', '--now', *start_units])
-    return release
 
 
 def verify(home, *, no_sync=False):
@@ -458,17 +529,27 @@ def verify(home, *, no_sync=False):
     preflight_units(home, release)
     preflight_runtime_config(home)
     preflight_effective_units(home)
+    # Run both validators with the monitor's effective settings, not shell overrides.
+    bus = {k: os.environ[k] for k in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS') if k in os.environ}
+    monitor_env = {'HOME': str(home), 'PATH': '/usr/bin:/bin', **bus,
+                   **env_file(Path(home) / '.config/librus-calendar/monitor.env')}
+    switched = (release_base(home) / 'current').lstat().st_ctime_ns
     units = ['librus-web.service', 'librus-monitor.timer']
     if not no_sync:
         units.append('librus-sync.timer')
+    else:
+        timer = service_state('librus-sync.timer')
+        if (timer.get('UnitFileState') != 'disabled' or timer.get('ActiveState') != 'inactive'
+                or service_state('librus-sync.service').get('ActiveState') != 'inactive'):
+            raise DeploymentError('Expected a disabled, inactive timer and an idle worker.')
     for unit in units:
         command(['systemctl', '--user', 'is-active', '--quiet', unit])
         command(['systemctl', '--user', 'is-enabled', '--quiet', unit])
     command([release / '.venv/bin/python', '-I', '-c',
              'from app.monitoring import collect_snapshot; '
              's=collect_snapshot(); assert s["db_ok"] and s["web_ok"] ' +
-             ('' if no_sync else 'and s["sync_timer_ok"] ') +
-             'and s["sync_unit_ok"] and not s["backup_enabled"]'], cwd=release)
+             ('and s["state"]["writes_paused"] ' if no_sync else 'and s["sync_timer_ok"] ') +
+             'and s["sync_unit_ok"] and not s["backup_enabled"]'], cwd=release, env=monitor_env)
     command([release / '.venv/bin/python', '-I', '-c',
              'import json; from datetime import datetime,timezone; '
              'from app.config import load_config; from app.monitoring import sanitize_state; '
@@ -477,10 +558,12 @@ def verify(home, *, no_sync=False):
              'assert type(s["schema_version"]) is int and s["schema_version"] == 1; '
              'assert s["db_ok"] and s["web_ok"] and not s["backup_enabled"]; '
              'assert 0 <= (now-datetime.fromisoformat(s["generated_at"])).total_seconds() <= 180; '
+             f'assert datetime.fromisoformat(s["generated_at"]).timestamp() >= {switched}/1e9; ' +
+             ('assert s["state"]["writes_paused"]; ' if no_sync else '') +
              # Exported state omits the raw DB schema field; the envelope owns it.
              # Revalidate every aggregate and require the exact closed output shape.
              'assert isinstance(s["state"],dict); '
-             'assert sanitize_state(dict(s["state"],schema_version=s["schema_version"]),now) == s["state"]'], cwd=release)
+             'assert sanitize_state(dict(s["state"],schema_version=s["schema_version"]),now) == s["state"]'], cwd=release, env=monitor_env)
     return release
 
 
@@ -505,6 +588,7 @@ def main(argv=None):
             source_sha(args.source.resolve(), args.sha)
             release = activate(home, args.sha, migrate=args.migrate_legacy, no_sync=args.no_sync)
         elif args.action == 'install-units':
+            source_sha(args.source.resolve(), args.sha)
             release = validate_release(home, args.sha)
             install_units(home, release)
             command(['systemctl', '--user', 'daemon-reload'])

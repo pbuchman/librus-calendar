@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from app.core import AppStore
-from app.codex_runtime import RuntimeFailure
+from legacy_codex_runtime import RuntimeFailure
 from test_core import NOW, message, proposal
 from test_support import CodexRuntime, TEST_CONFIG
 

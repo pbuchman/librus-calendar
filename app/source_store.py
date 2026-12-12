@@ -279,7 +279,7 @@ class SourceStoreMixin:
             if self.db.execute("SELECT 1 FROM canonical_actions WHERE id=? OR json_extract(payload,'$.event_id')=?", (event['proposal_id'], event['id'])).fetchone():continue
             proposal = self.db.execute('SELECT payload FROM proposals WHERE id=?', (event['proposal_id'],)).fetchone()
             if proposal and self.db.execute('SELECT 1 FROM canonical_actions WHERE id=?', (json.loads(proposal[0]).get('canonical_action_id'),)).fetchone():continue
-            from .codex_runtime import normalize_event
+            from .runtime_contract import normalize_event
             snapshot=normalize_event(json.loads(event['snapshot']),self.config.calendar_owner)
             start=snapshot.get('start',{});end=snapshot.get('end',{})
             item={'id':event['proposal_id'],'message_id':event['message_id'],'kind':'create','title':snapshot.get('summary',''),

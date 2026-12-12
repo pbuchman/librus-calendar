@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from app.agenda import AgendaPlanner, agenda_prompt, validate_agenda_plan
-from app.codex_runtime import RuntimeFailure
+from legacy_codex_runtime import RuntimeFailure
 from app.incidents import capture
 from app.planner_incidents import incident_error_code, validate_event
 import test_agenda as fixtures

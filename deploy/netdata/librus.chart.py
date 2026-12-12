@@ -122,6 +122,25 @@ SYNC_ERROR_CODES = frozenset(('account_mismatch', 'agenda_action_reference_inval
     'operations_pending', 'operations_unknown', 'sync_interrupted', 'sync_timeout',
     'timezone_required', 'unexpected_tool', 'unexpected_tool_arguments', 'unexpected_tool_count',
     'unsafe_event_boundaries', 'unsafe_event_fields', 'worker_interrupted'))
+# Direct-provider diagnostics: keep in step with the closed app export.
+SYNC_ERROR_CODES |= frozenset((
+    'planner_configuration_required', 'planner_schema_unsupported', 'planner_endpoint_refused',
+    'planner_egress_unapproved', 'planner_input_budget_exceeded', 'planner_budget_configuration_required',
+    'planner_budget_unavailable', 'planner_budget_exhausted', 'planner_response_invalid', 'planner_incomplete',
+    'planner_model_mismatch', 'planner_refused', 'planner_timeout', 'planner_unavailable',
+    'planner_usage_outside_reservation', 'planner_projection_configuration_required',
+    'planner_projection_reference_invalid', 'planner_projection_prose_invalid', 'planner_http_400',
+    'planner_http_401', 'planner_http_403', 'planner_http_429', 'planner_http_500', 'planner_http_502',
+    'planner_http_503', 'planner_http_504', 'calendar_authorization_unavailable', 'calendar_binding_invalid',
+    'calendar_binding_unverified', 'calendar_create_id_unpinned', 'calendar_discovery_changed',
+    'calendar_discovery_incomplete', 'calendar_discovery_invalid', 'calendar_dispatch_uncertain',
+    'calendar_event_id_invalid', 'calendar_permission_denied', 'calendar_provider_unavailable',
+    'calendar_rate_limited', 'calendar_request_too_large', 'calendar_transport_target_invalid',
+    'calendar_transport_unavailable', 'calendar_write_target_invalid', 'calendar_read_only',
+    'google_access_unavailable', 'google_binding_changed', 'google_binding_not_confirmed',
+    'google_binding_unavailable', 'google_private_grant_unavailable', 'google_scope_mismatch',
+    'google_identity_mismatch', 'google_calendar_rights_changed',
+))
 SYNC_FAILURE_RESULTS = frozenset(('failed', 'partial', 'interrupted'))
 SYNC_COMPLETED_RESULTS = frozenset(('ok', 'partial', 'failed', 'interrupted'))
 SYNC_CAUSES = {
@@ -131,6 +150,9 @@ SYNC_CAUSES = {
     'codex_timeout': 'codex_timeout: Codex runtime process timed out',
     'codex_limit': 'codex_limit: Codex runtime usage limit reached',
     'codex_unavailable': 'codex_unavailable: Codex runtime unavailable',
+    'planner_egress_unapproved': 'planner_egress_unapproved: current approval does not cover this planner request',
+    'planner_budget_exhausted': 'planner_budget_exhausted: conservative request budget is exhausted',
+    'calendar_authorization_unavailable': 'calendar_authorization_unavailable: verify the connected Google grant',
     'sync_timeout': 'sync_timeout: synchronization timed out or was interrupted',
     'sync_interrupted': 'sync_interrupted: synchronization interrupted',
 }

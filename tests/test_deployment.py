@@ -5,12 +5,15 @@ import os
 import py_compile
 import shutil
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
+from app.sync import sync_lock
 from scripts import deploy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,7 +95,8 @@ class DeploymentTests(unittest.TestCase):
             os.umask(previous)
 
     def test_upgrade_validates_real_legacy_current_package_against_its_own_resources(self):
-        previous, old_app, old_manifest = self.packaged_release('b' * 40, deploy.RESOURCES[:6])
+        previous, old_app, old_manifest = self.packaged_release('b' * 40, ('templates/inbox.html', 'static/style.css', 'schemas/tool.json',
+            'schemas/executor.md', 'schemas/agenda_plan.json', 'schemas/agenda_plan.md'))
         target, _, target_manifest = self.packaged_release(SHA, deploy.RESOURCES, declared=True)
         self.assertNotIn('resources', old_manifest)
         self.assertEqual(len(target_manifest['resources']), len(deploy.RESOURCES))
@@ -103,15 +107,21 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(deploy.current_release(self.home), previous)
         deploy.preflight_units(self.home, target)
         service_calls = []
+        state_path = self.home / 'new.sqlite3'
         original_command = deploy.command
 
         def run(args, **kwargs):
+            if args[0] == 'systemd-run':
+                return None
             if args[0] == 'systemctl':
                 service_calls.append(args)
+                if args[2:4] == ['enable', '--now'] and 'librus-sync.timer' in args[4:]:
+                    with sync_lock(state_path) as acquired:
+                        self.assertTrue(acquired, 'A timer catch-up must be able to acquire the worker lock.')
             else:
                 return original_command(args, **kwargs)
 
-        with patch.object(deploy, 'preflight_runtime_config'), \
+        with patch.object(deploy, 'preflight_runtime_config', return_value=SimpleNamespace(state_path=state_path)), \
              patch.object(deploy, 'preflight_effective_units'), \
              patch.object(deploy, 'service_state', return_value={'LoadState': 'not-found'}), \
              patch.object(deploy, 'command', side_effect=run):
@@ -122,7 +132,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(list(self.home.rglob('*.sqlite3')))
 
     def test_corrupt_or_missing_legacy_resource_refuses_upgrade_before_service_commands(self):
-        previous, app, manifest = self.packaged_release('b' * 40, deploy.RESOURCES[:6])
+        previous, app, manifest = self.packaged_release('b' * 40, ('templates/inbox.html', 'static/style.css', 'schemas/tool.json',
+            'schemas/executor.md', 'schemas/agenda_plan.json', 'schemas/agenda_plan.md'))
         self.packaged_release(SHA, deploy.RESOURCES, declared=True)
         current = deploy.release_base(self.home) / 'current'
         current.symlink_to(Path('releases') / previous.name)
@@ -312,11 +323,13 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(deploy, 'validate_release', return_value=self.release) as validation, \
              patch.object(deploy, 'package_probe'), \
              patch.object(deploy, 'preflight_effective_units'), \
-             patch.object(deploy, 'preflight_runtime_config'), \
+             patch.object(deploy, 'check_manager_environment') as manager, \
+             patch.object(deploy, 'preflight_runtime_config', return_value=SimpleNamespace(state_path=self.home/'new.sqlite3')), \
              patch.object(deploy, 'service_state', return_value={'LoadState': 'loaded', 'ActiveState': 'inactive'}), \
              patch.object(deploy, 'command', side_effect=lambda args, **kw: calls.append(args)):
             deploy.activate(self.home, SHA)
         self.assertTrue(validation.called)
+        self.assertEqual(manager.call_count, 2)
         self.assertEqual(calls[0][2], 'stop')
         self.assertEqual((deploy.release_base(self.home) / 'current').resolve(), self.release)
         self.assertEqual(calls[-1][2:4], ['enable', '--now'])
@@ -329,7 +342,8 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(deploy, 'validate_release', return_value=self.release), \
              patch.object(deploy, 'package_probe'), \
              patch.object(deploy, 'preflight_effective_units'), \
-             patch.object(deploy, 'preflight_runtime_config'), \
+             patch.object(deploy, 'check_manager_environment'), \
+             patch.object(deploy, 'preflight_runtime_config', return_value=SimpleNamespace(state_path=self.home/'new.sqlite3')), \
              patch.object(deploy, 'service_state', side_effect=state), \
              patch.object(deploy, 'command', side_effect=lambda args, **kw: calls.append(args)):
             with self.assertRaisesRegex(deploy.DeploymentError, 'worker still running'):
@@ -342,7 +356,7 @@ class DeploymentTests(unittest.TestCase):
         calls = []
         with patch.object(deploy, 'validate_release', return_value=self.release), \
              patch.object(deploy, 'package_probe'), \
-             patch.object(deploy, 'preflight_runtime_config'), \
+             patch.object(deploy, 'preflight_runtime_config', return_value=SimpleNamespace(state_path=self.home/'new.sqlite3')), \
              patch.object(deploy, 'service_state', return_value={'LoadState': 'not-found'}), \
              patch.object(deploy, 'command', side_effect=lambda args, **kw: calls.append(args)):
             deploy.activate(self.home, SHA, no_sync=True)
@@ -392,10 +406,63 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaisesRegex(deploy.DeploymentError, 'matching state'):
             deploy.preflight_runtime_config(self.home)
         monitor.write_text(monitor.read_text() + 'LIBRUS_STATE_PATH=' + config['state_path'] + '\n')
+        for legacy in ('codex_binary', 'calendar_connector'):
+            config[legacy] = ''
+        path.write_text(json.dumps(config))
         self.assertEqual(deploy.preflight_runtime_config(self.home).state_path, Path(config['state_path']))
+        web = self.config / 'web.env'
+        original = web.read_text()
+        web.write_text(original + '\nLIBRUS_CONFIG_FILE=/different/config.json\n')
+        with self.assertRaisesRegex(deploy.DeploymentError, 'override'):
+            deploy.preflight_runtime_config(self.home)
+        web.write_text(original)
+        path.write_text(json.dumps(dict(config, state_path='relative.sqlite3')))
+        with self.assertRaisesRegex(deploy.DeploymentError, 'absolute'):
+            deploy.preflight_runtime_config(self.home)
+        path.write_text(json.dumps(config))
+        path.write_text(json.dumps(dict(config, calendar_id='', calendar_owner='owner@example.test')))
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.preflight_runtime_config(self.home)
+        path.write_text(json.dumps(dict(config, calendar_id='', calendar_owner='')))
+        self.assertFalse(deploy.preflight_runtime_config(self.home).calendar_id)
+        path.write_text(json.dumps(config))
         monitor.write_text(monitor.read_text().replace('LIBRUS_BACKUP_ENABLED=0', 'LIBRUS_BACKUP_ENABLED=1'))
         with self.assertRaisesRegex(deploy.DeploymentError, 'backup policy'):
             deploy.preflight_runtime_config(self.home)
+
+    def test_manager_probe_refuses_inherited_overrides_without_showing_values(self):
+        with patch.object(deploy, 'command') as command:
+            deploy.check_manager_environment(self.home)
+        args = command.call_args.args[0]
+        self.assertEqual(args[0], 'systemd-run')
+        for change, expected in (({}, 0), ({'LIBRUS_CONFIG_FILE': '/wrong'}, 1), ({'HOME': '/other'}, 1)):
+            result = subprocess.run(args[args.index('/usr/bin/python3'):],
+                env={'HOME': str(self.home), **change}, capture_output=True)
+            self.assertEqual(result.returncode, expected)
+            self.assertEqual(result.stdout + result.stderr, b'')
+
+    def test_existing_state_protects_calendar_binding_and_staged_handoff(self):
+        state = self.home / 'state.sqlite3'
+        config = SimpleNamespace(state_path=state, calendar_id='calendar@example.test',
+                                 calendar_owner='owner@example.test')
+        with sqlite3.connect(state) as db:
+            db.executescript('CREATE TABLE settings (key, value); '
+                             'CREATE TABLE operations (status); CREATE TABLE metadata_refresh (status);')
+            db.executemany('INSERT INTO settings VALUES (?,?)', (
+                ('calendar_binding', config.calendar_id), ('calendar_owner_binding', config.calendar_owner),
+                ('google_grant_binding_v1', '{}'), ('writes_paused', 'true'),
+            ))
+            db.execute("INSERT INTO metadata_refresh VALUES ('unknown')")
+        db.close()
+        state.chmod(0o600)
+        before = state.read_bytes()
+        deploy.check_handoff(config, no_sync=False)
+        with self.assertRaisesRegex(deploy.DeploymentError, 'Settle both direct journals'):
+            deploy.check_handoff(config, no_sync=True)
+        config.calendar_id = 'other@example.test'
+        with self.assertRaisesRegex(deploy.DeploymentError, 'different Calendar'):
+            deploy.check_handoff(config, no_sync=False)
+        self.assertEqual(state.read_bytes(), before)
 
     def test_source_requires_clean_exact_sha_reachable_origin_main(self):
         repo = self.home / 'repo'
@@ -414,6 +481,25 @@ class DeploymentTests(unittest.TestCase):
             deploy.source_sha(repo, sha)
         git('update-ref', 'refs/remotes/origin/main', sha)
         self.assertEqual(deploy.source_sha(repo, sha), sha)
+        git('commit', '--allow-empty', '-m', 'Unmerged extension')
+        branch = git('rev-parse', 'HEAD')
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.source_sha(repo, branch)
+        git('commit', '--allow-empty', '-m', 'Upstream move')
+        git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
+        git('switch', '--detach', branch)
+        self.assertEqual(deploy.source_sha(repo, branch), branch)
+        release, _, _ = self.packaged_release(branch, deploy.RESOURCES, declared=True)
+        prepared = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/deploy.py'), '--source', str(repo),
+             'prepare', '--sha', branch],
+            env={**os.environ, 'HOME': str(self.home)}, cwd=self.home, text=True, capture_output=True,
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertEqual(prepared.stdout.strip(), 'prepare complete: ' + release.name)
+        self.assertFalse((deploy.release_base(self.home) / 'current').exists())
+        self.assertFalse((self.home / '.config').exists())
+        git('switch', '--detach', sha)
         for invalid in ('main', sha[:12], 'b' * 40):
             with self.assertRaises(deploy.DeploymentError):
                 deploy.source_sha(repo, invalid)

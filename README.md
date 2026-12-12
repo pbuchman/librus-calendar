@@ -48,11 +48,14 @@ Open [http://127.0.0.1:8795](http://127.0.0.1:8795). The real app UI runs agains
 
 ## Use with your own accounts
 
-Real synchronization requires your Librus account, a supported authenticated Codex CLI runtime, an available analysis/tool model, a connected Google Calendar app and write access to the exact configured calendar. These prerequisites are **not bundled**; model names, connector identifiers and supported tools can vary by account and runtime. This is not a standalone OAuth integration. Start with the [configuration and deployment guide](docs/setup.md).
+The direct runtime requires an authorized Librus account, a separately configured Google OAuth client and
+the exact writable Calendar selected in the private panel. The first planner adapter uses OpenAI Responses;
+it has no Calendar tools and requires a separately approved project, model and data policy. Start with
+[direct integration setup and safety checks](docs/direct-integrations.md). No Codex app or CLI is used by this runtime.
 
-Writes start paused. An initial `sync --dry-run` can still read Librus and invoke AI/calendar read tools; it is not the offline demo. Check the recognized actions and runtime probe before enabling writes.
-
-Analysis and calendar tools default to `gpt-6.1-sol` with `high` reasoning. The initial calendar-list probe may retry once after five seconds for a verified unexpected completed tool-call count (zero or multiple). Batch reads have a separate budget of one additional invocation per entire sync run, only for a clean zero-call failure; both attempts and validated recovery appear in local diagnostics. Calendar writes are never retried by these policies; uncertain writes require read-only reconciliation. See [probe behavior and diagnostics](docs/setup.md#calendar-probe-and-safe-diagnostics).
+Writes start paused. `sync --dry-run` reads the last stored collection and the bound Calendar only; it is not the
+offline demo and can run the approved planner. An uncertain Calendar dispatch is reconciled by readback,
+not by blindly repeating a write.
 
 The planner measures the complete UTF-8 request against a 320,000-byte operational input limit before calling the model. Overflow fails visibly with the measured size, limit and section breakdown; input is never silently truncated or paged. The byte cap is not a provider token-capacity estimate.
 
@@ -62,7 +65,7 @@ This is an **unofficial**, independently maintained integration, unaffiliated wi
 
 Message text is private data. Real analysis sends supplied message text and relevant cached event context to the configured AI service; calendar writes send selected event details and source quotes to Google Calendar. Store credentials, database files and backups outside the repository, use restricted file permissions, and keep the interface behind owner-restricted Tailscale access. See [privacy and operating boundaries](docs/architecture.md).
 
-AI can misinterpret dates and context. Automated tests and this offline UI demo do not prove compatibility with your school, your Codex account, your Google Calendar or a live deployment. Inspect early results and retain the operation journal. Automatic database backups are intentionally disabled.
+AI can misinterpret dates and context. Automated tests and this offline UI demo do not prove compatibility with your school, your configured model, your Google Calendar or a live deployment. Inspect early results and retain the operation journal. Automatic database backups are intentionally disabled.
 
 ## Development
 
@@ -76,7 +79,7 @@ Licensed under [MIT](LICENSE).
 
 ## One school agenda
 
-One tool-free `gpt-6.1-sol/high` task receives full new/changed message, announcement and school-calendar texts, affected human/Calendar context, a compact catalog of all sources, and the whole agenda with current Calendar state, decisions and offers. It returns `create`, `link`, `update`, `review` or `ignore`. The application validates the plan, assigns stable IDs and uses the existing durable writer. Sources describing the same obligation can support one action. Substitutions remain informational; attachment, image, PDF, OCR and external-link contents are excluded.
+One explicitly pinned tool-free task receives full new/changed message, announcement and school-calendar texts, affected human/Calendar context, a compact catalog of all sources, and the whole agenda with current Calendar state, decisions and offers. It returns `create`, `link`, `update`, `review` or `ignore`. The application validates the plan, assigns stable IDs and uses the existing durable writer. Sources describing the same obligation can support one action. Substitutions remain informational; attachment, image, PDF, OCR and external-link contents are excluded.
 
 Changed sources, Calendar edits, decisions or planner policy invalidate reuse. Unchanged runs, including the next day, skip inference and still reconcile operations and check health. Processed ignored history is not reanalyzed. An additive source-version ledger tracks content hash, deletion, retention and body availability; selected sources must be explicitly handled before their checkpoint commits with local materialization. Catalog-only or context-only sources cannot authorize a new automatic create. Successful own writes advance content and authority baselines together. Input overflow fails visibly before calling the model; nothing is silently truncated. Existing event/proposal/group IDs, ownership, approvals, edited hours, rejections and journals remain in the same SQLite database. Uncertain changes and cancellations require review; a missing source or plan item never authorizes deletion.
 

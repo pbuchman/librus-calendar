@@ -11,7 +11,7 @@ from .sync import SyncInterrupted, execution_deadline, sync_lock
 VERSION = 'librus-branding-v1'
 
 
-def refresh_metadata(state_path, event_ids, *, apply=False, runtime_factory=None, current=None, config=None):
+def refresh_metadata(state_path, event_ids, *, apply=False, runtime_factory=None, current=None, config=None, runtime_builder=None):
     """CLI entry locks before opening state or initializing Calendar access."""
     state_path = Path(state_path).expanduser()
     with sync_lock(state_path) as acquired:
@@ -21,7 +21,8 @@ def refresh_metadata(state_path, event_ids, *, apply=False, runtime_factory=None
             raise FileNotFoundError('Existing calendar state is required.')
         store = AppStore(state_path, config=config)
         try:
-            return MetadataRefreshController(store, runtime_factory=runtime_factory)._run_locked(event_ids, apply=apply, current=current)
+            factory = (lambda: runtime_builder(store)) if runtime_builder is not None else runtime_factory
+            return MetadataRefreshController(store, runtime_factory=factory)._run_locked(event_ids, apply=apply, current=current)
         finally:
             store.close()
 
@@ -37,7 +38,7 @@ class MetadataRefreshController:
             return self._run_locked(event_ids, apply=apply, current=current)
 
     def _event(self, event_id):
-        from .codex_runtime import event_fingerprint
+        from .runtime_contract import event_fingerprint
         row = self.store.db.execute('SELECT * FROM events WHERE id=?', (event_id,)).fetchone()
         if not row or row['state'] != 'active' or row['calendar_id'] != self.store.calendar_id:
             raise ValueError('Metadata refresh requires an active event on the allowed calendar.')
@@ -77,7 +78,7 @@ class MetadataRefreshController:
         return self.store.db.execute('SELECT * FROM metadata_refresh WHERE event_id=? AND version=?', (event_id, VERSION)).fetchone()
 
     def _prepare(self, event, stamp):
-        from .codex_runtime import normalize_event
+        from .runtime_contract import normalize_event
         normalized = normalize_event(event['snapshot'], owner_email=self.store.config.calendar_owner)
         desired = {key: normalized[key] for key in ('summary', 'description', 'location', 'start', 'end', 'reminders')}
         desired['summary'] = librus_title(normalized['summary'])
@@ -88,7 +89,39 @@ class MetadataRefreshController:
                 'marker': event['marker'], 'event_id': event['id'], 'expected_fingerprint': event['fingerprint'],
                 'event': desired, 'message_id': event['message_id'], 'proposal_id': event['proposal_id'],
                 'source_message_ids': [event['message_id']], 'deletion_approved': False,
-                'prior_snapshot': event['snapshot'], 'synchronization_started_at': stamp}
+                'prior_snapshot': event['snapshot'], 'prior_marker': event['marker'],
+                'synchronization_started_at': stamp}
+
+    def _prepare_direct_pending(self, event, journal):
+        """Freeze only verified *unattempted* legacy intents; never replay an old attempt."""
+        if journal['status'] != 'pending':
+            return journal
+        operation = json.loads(journal['payload'])
+        if operation.get('transport_contract') == 'google-rest-v1':
+            return journal
+        from .runtime_contract import event_fingerprint
+        with self.store.lock, self.store.db:
+            self.store.db.execute('BEGIN IMMEDIATE')
+            if journal['attempts'] or journal['result'] is not None:
+                self.store.db.execute("UPDATE metadata_refresh SET status='unknown',last_error=?,updated_at=? WHERE id=? AND status='pending'",
+                    ('Legacy metadata attempt requires read-only verification.', utcnow(), journal['id']))
+            else:
+                prior = operation.get('prior_snapshot')
+                verified = (operation.get('action') == 'update' and operation.get('calendar_id') == self.store.calendar_id
+                    and operation.get('event_id') == event['id']
+                    and operation.get('marker') == operation.get('prior_marker') == event['marker']
+                    and operation.get('expected_fingerprint') == event['fingerprint']
+                    and isinstance(prior, dict) and prior.get('id') == event['id']
+                    and contains_marker(prior.get('description'), event['marker'])
+                    and event_fingerprint(prior, self.store.config.calendar_owner) == event['fingerprint'])
+                if not verified:
+                    self.store.db.execute("UPDATE metadata_refresh SET status='review',last_error=?,updated_at=? WHERE id=? AND status='pending'",
+                        ('Legacy metadata preimage could not be verified.', utcnow(), journal['id']))
+                else:
+                    operation.update(transport_contract='google-rest-v1', prior_fingerprint=event['fingerprint'])
+                    self.store.db.execute("UPDATE metadata_refresh SET payload=?,updated_at=? WHERE id=? AND status='pending'",
+                        (json.dumps(operation, ensure_ascii=False), utcnow(), journal['id']))
+        return self._journal(event['id'])
 
     def _persist_intent(self, event_id, operation):
         stamp = utcnow()
@@ -109,7 +142,7 @@ class MetadataRefreshController:
             return bool(cursor.rowcount)
 
     def _record(self, journal, outcome):
-        from .codex_runtime import event_fingerprint
+        from .runtime_contract import event_fingerprint
         operation = json.loads(journal['payload'])
         status = outcome.get('status') if isinstance(outcome, dict) else None
         if status not in ('applied', 'review', 'unknown', 'failed'):
@@ -148,7 +181,7 @@ class MetadataRefreshController:
         return status
 
     def _run_locked(self, event_ids, *, apply=False, current=None):
-        from .codex_runtime import event_fingerprint
+        from .runtime_contract import event_fingerprint
         ids = list(dict.fromkeys(str(value).strip() for value in event_ids))
         if not ids or len(ids) > 30 or any(not value for value in ids):
             raise ValueError('Select one to thirty explicit event IDs.')
@@ -188,7 +221,16 @@ class MetadataRefreshController:
                     if journal['status'] == 'review':
                         result['status'] = 'partial'
                     continue
-                journal = journal or self._persist_intent(event['id'], operation)
+                if journal is None:
+                    if getattr(self.runtime, 'direct_calendar', False):
+                        operation.update(prior_fingerprint=event['fingerprint'], transport_contract='google-rest-v1')
+                    journal = self._persist_intent(event['id'], operation)
+                elif getattr(self.runtime, 'direct_calendar', False):
+                    journal = self._prepare_direct_pending(event, journal)
+                    operation = json.loads(journal['payload'])
+                    if journal['status'] == 'review':
+                        result['status'], result['events'][index]['status'] = 'partial', 'review'
+                        continue
                 if journal['status'] == 'inflight':
                     with self.store.lock, self.store.db:
                         self.store.db.execute("UPDATE metadata_refresh SET status='unknown',last_error='Interrupted metadata update; read-only reconciliation required.',updated_at=? WHERE id=? AND status='inflight'", (utcnow(), journal['id']))
@@ -199,7 +241,9 @@ class MetadataRefreshController:
                     result['status'] = 'paused'
                     continue
                 try:
-                    outcome = self.runtime.execute({**operation, 'reconcile_only': True} if reconcile else operation)
+                    read_reconciliation = getattr(self.runtime, 'reconcile', None)
+                    outcome = (read_reconciliation(operation) if reconcile and read_reconciliation is not None
+                               else self.runtime.execute({**operation, 'reconcile_only': True} if reconcile else operation))
                 except (SyncInterrupted, KeyboardInterrupt, SystemExit):
                     with self.store.lock, self.store.db:
                         self.store.db.execute("UPDATE metadata_refresh SET status='unknown',last_error='Interrupted metadata update; read-only reconciliation required.',updated_at=? WHERE id=? AND status='inflight'", (utcnow(), journal['id']))
@@ -209,7 +253,7 @@ class MetadataRefreshController:
                     outcome = {'status': 'unknown', 'error': 'Metadata execution failed; reconcile before retry.'}
                 status = self._record(journal, outcome)
                 result['events'][index]['status'] = status
-                result['calendar_writes'] += int(status == 'applied' and not reconcile)
+                result['calendar_writes'] += int(status == 'applied' and not reconcile and not outcome.get('reconciled', False))
                 if status != 'applied':
                     result['status'] = 'partial'
         return result

@@ -7,7 +7,7 @@ import unittest
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from app.codex_runtime import RuntimeFailure, marker_present
+from legacy_codex_runtime import RuntimeFailure, marker_present
 
 
 def sample_event():
@@ -128,7 +128,7 @@ class RuntimeTests(unittest.TestCase):
         from app.sync import SyncInterrupted
         process = MagicMock(pid=12345)
         process.communicate.return_value = ('', '')
-        with patch('app.codex_runtime.subprocess.Popen', return_value=process), patch('app.codex_runtime.CodexRuntime._pump_process', side_effect=SyncInterrupted('sync_interrupted')), patch('app.codex_runtime.os.killpg') as kill:
+        with patch('legacy_codex_runtime.subprocess.Popen', return_value=process), patch('legacy_codex_runtime.CodexRuntime._pump_process', side_effect=SyncInterrupted('sync_interrupted')), patch('legacy_codex_runtime.os.killpg') as kill:
             with self.assertRaises(SyncInterrupted):
                 CodexRuntime()._run_process(['codex'], 'private input', 300)
             kill.assert_called_once_with(12345, signal.SIGKILL)
@@ -214,30 +214,38 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["status"], "applied")
         self.assertEqual([x[0] for x in runtime.calls], ["read_event"])
 
-    def test_resume_test_stops_read_only_when_reconciliation_unknown(self):
-        from scripts.probe_runtime import calendar_test
-        class Runtime:
-            def __init__(self):
-                self.calls = []
-            def execute(self, op):
-                self.calls.append(op)
-                return {"status": "unknown", "error": "read_failed", "event_id": None}
+    def test_active_probe_is_read_only_without_legacy_writing_test(self):
+        from contextlib import redirect_stdout
+        import io
+        import sqlite3
+        from types import SimpleNamespace
+        from scripts import probe_runtime
+
+        self.assertFalse(hasattr(probe_runtime, 'calendar_test'))
         with tempfile.TemporaryDirectory() as folder:
-            recovery = Path(folder) / ".local/share/librus-calendar/runtime-test-recovery.json"
-            recovery.parent.mkdir(parents=True)
-            op = operation()
-            op["operation_id"] = "test_existing123"
-            op["marker"] = "librus-calendar:test_existing123"
-            op["event"]["description"] = op["marker"]
-            recovery.write_text(json.dumps({"operation": op, "result": {"event_id": "exact-existing-id"}, "stage": "created"}))
-            runtime = Runtime()
-            runtime.config = replace(TEST_CONFIG, state_path=recovery.parent / "state.sqlite3")
-            result = calendar_test(runtime, resume=True)
-            self.assertEqual(result["status"], "unknown")
-            self.assertEqual(len(runtime.calls), 1)
-            self.assertTrue(runtime.calls[0]["reconcile_only"])
-            self.assertEqual(runtime.calls[0]["event_id"], "exact-existing-id")
-            self.assertEqual(json.loads(recovery.read_text())["known_event_id"], "exact-existing-id")
+            state = Path(folder) / 'fixture.sqlite3'
+            with sqlite3.connect(state) as db:
+                db.execute('CREATE TABLE settings(key,value)')
+                db.execute("INSERT INTO settings VALUES ('calendar_binding',?)", (CALENDAR_ID,))
+            instance = SimpleNamespace(config=replace(TEST_CONFIG, state_path=state), dev=False)
+            before = state.read_bytes()
+            class Runtime:
+                def probe(self):
+                    return {'calendar_id': CALENDAR_ID, 'access_role': 'owner'}
+
+            def fake_builder(instance, store, *, read_only):
+                self.assertTrue(read_only)
+                self.assertEqual(store.db.execute('PRAGMA query_only').fetchone()[0], 1)
+                self.assertEqual(store._setting('calendar_binding'), CALENDAR_ID)
+                with self.assertRaises(sqlite3.OperationalError):
+                    store.db.execute('CREATE TABLE not_permitted(id)')
+                return Runtime()
+
+            with patch('sys.argv', ['probe_runtime']), patch.object(probe_runtime, 'load_instance', return_value=instance), \
+                    patch.object(probe_runtime, 'build_runtime', side_effect=fake_builder), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(probe_runtime.main(), 0)
+            self.assertEqual(json.loads(out.getvalue()), {'status': 'ok', 'calendar_writes': 0})
+            self.assertEqual(state.read_bytes(), before)
 
     def test_plain_mcp_404_is_authoritative_missing_event(self):
         args = {"calendar_id": CALENDAR_ID, "event_id": "deleted-id"}
@@ -374,7 +382,7 @@ class CalendarProbeTests(unittest.TestCase):
                                 self.output(self.call())])
         sink = []
         runtime.probe_attempt_sink = lambda record: sink.append(record)
-        with patch('app.codex_runtime.time.sleep') as sleep:
+        with patch('legacy_codex_runtime.time.sleep') as sleep:
             result = runtime.probe()
         sleep.assert_called_once_with(5)
         self.assertEqual((result['attempts'], result['recovered']), (2, True))
@@ -399,7 +407,7 @@ class CalendarProbeTests(unittest.TestCase):
         first = self.output(self.call(identity='a'), self.call(identity='b'))
         for second, succeeded in ((self.output(self.call()), True), (first, False)):
             runtime = self.runtime([first, second, self.output(self.call())])
-            with patch('app.codex_runtime.time.sleep') as sleep:
+            with patch('legacy_codex_runtime.time.sleep') as sleep:
                 if succeeded:
                     self.assertTrue(runtime.probe()['recovered'])
                 else:
@@ -412,7 +420,7 @@ class CalendarProbeTests(unittest.TestCase):
         for record in (self.call(tool='google_calendar.create_event'), self.call(arguments={'max_results': 99}),
                        self.call(arguments={'max_results': 100, 'page': 1})):
             runtime = self.runtime([self.output(self.call(), record)])
-            with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'unexpected_tool_arguments'):
+            with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'unexpected_tool_arguments'):
                 runtime.probe()
             sleep.assert_not_called()
             self.assertEqual(len(self.invocations), 1)
@@ -428,7 +436,7 @@ class CalendarProbeTests(unittest.TestCase):
             malformed.append(json.dumps(record))
         for stdout in malformed:
             runtime = self.runtime([(0, stdout, '')])
-            with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'codex_protocol_invalid'):
+            with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'codex_protocol_invalid'):
                 runtime.probe()
             sleep.assert_not_called()
             self.assertNotIn('PRIVATE', json.dumps(runtime.last_probe_attempts))
@@ -440,7 +448,7 @@ class CalendarProbeTests(unittest.TestCase):
                         (self.call(kind='item.updated'),),
                         (self.call(status='in_progress'),)):
             runtime = self.runtime([self.output(*records)])
-            with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_incomplete'):
+            with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_incomplete'):
                 runtime.probe()
             self.assertGreater(runtime.last_probe_attempts[0]['incomplete_count'], 0)
             sleep.assert_not_called()
@@ -450,7 +458,7 @@ class CalendarProbeTests(unittest.TestCase):
         self.assertFalse(runtime.probe()['recovered'])
         self.assertEqual(runtime.last_probe_attempts[0]['started_count'], 1)
         runtime = self.runtime([self.output(self.call(identity='a'), self.call(identity='a'))])
-        with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'codex_protocol_invalid'):
+        with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'codex_protocol_invalid'):
             runtime.probe()
         sleep.assert_not_called()
 
@@ -462,7 +470,7 @@ class CalendarProbeTests(unittest.TestCase):
                 failed['item'].update(changes)
                 for completed in ((self.call(identity='a'),), (self.call(identity='a'), self.call(identity='b'))):
                     runtime = self.runtime([self.output(failed, *completed)])
-                    with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_failed'):
+                    with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, 'calendar_tool_failed'):
                         runtime.probe()
                     sleep.assert_not_called()
 
@@ -476,7 +484,7 @@ class CalendarProbeTests(unittest.TestCase):
                         self.output(stderr=hint, code=0 if code != 'codex_failed' else 1)]
             for output in variants:
                 runtime = self.runtime([output])
-                with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, code):
+                with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, code):
                     runtime.probe()
                 sleep.assert_not_called()
                 self.assertNotIn('PRIVATE', json.dumps(runtime.last_probe_attempts))
@@ -502,7 +510,7 @@ class CalendarProbeTests(unittest.TestCase):
             (self.output(self.call(), self.call(result={'structured_content': []})), 'calendar_result_unreadable')]
         for output, code in variants:
             runtime = self.runtime([output])
-            with patch('app.codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, code):
+            with patch('legacy_codex_runtime.time.sleep') as sleep, self.assertRaisesRegex(RuntimeFailure, code):
                 runtime.probe()
             sleep.assert_not_called()
 
@@ -515,7 +523,7 @@ class CalendarProbeTests(unittest.TestCase):
                 if len(records) == fail_on:
                     raise OSError('PRIVATE storage failure')
             runtime.probe_attempt_sink = persist
-            with patch('app.codex_runtime.time.sleep'), self.assertRaisesRegex(RuntimeFailure, 'calendar_probe_audit_failed'):
+            with patch('legacy_codex_runtime.time.sleep'), self.assertRaisesRegex(RuntimeFailure, 'calendar_probe_audit_failed'):
                 runtime.probe()
             self.assertEqual(len(self.invocations), (0, 1, 1, 2)[fail_on - 1])
 
@@ -530,18 +538,18 @@ class CalendarProbeTests(unittest.TestCase):
             runtime.probe()
         self.assertEqual((records[-1]['result'], records[-1]['safe_code']), ('interrupted', 'sync_timeout'))
         runtime = self.runtime([self.output(), self.output(self.call())])
-        with patch('app.codex_runtime.time.sleep', side_effect=SyncInterrupted('sync_timeout')), self.assertRaises(SyncInterrupted):
+        with patch('legacy_codex_runtime.time.sleep', side_effect=SyncInterrupted('sync_timeout')), self.assertRaises(SyncInterrupted):
             runtime.probe()
         self.assertEqual(len(self.invocations), 1)
 
     def test_timeout_captures_emitted_call_counts_and_process_exit_without_private_output(self):
         import subprocess
-        from app.codex_runtime import CodexRuntime as ActualRuntime
+        from legacy_codex_runtime import CodexRuntime as ActualRuntime
         process = MagicMock(pid=12345, returncode=-9)
         started = json.dumps(self.call(identity='a', kind='item.started'))
         process.communicate.return_value = (started, 'PRIVATE stderr')
         runtime = ActualRuntime(TEST_CONFIG)
-        with patch.object(runtime, '_cli_version', return_value=None), patch('app.codex_runtime.subprocess.Popen', return_value=process), patch.object(runtime, '_pump_process', side_effect=subprocess.TimeoutExpired('codex',300)), patch('app.codex_runtime.os.killpg'), patch('app.codex_runtime.time.sleep'), self.assertRaisesRegex(RuntimeFailure, 'codex_timeout'):
+        with patch.object(runtime, '_cli_version', return_value=None), patch('legacy_codex_runtime.subprocess.Popen', return_value=process), patch.object(runtime, '_pump_process', side_effect=subprocess.TimeoutExpired('codex',300)), patch('legacy_codex_runtime.os.killpg'), patch('legacy_codex_runtime.time.sleep'), self.assertRaisesRegex(RuntimeFailure, 'codex_timeout'):
             runtime.probe()
         attempt = runtime.last_probe_attempts[0]
         self.assertEqual((attempt['started_count'], attempt['completed_count'], attempt['process_code']), (1, 0, -9))
@@ -554,7 +562,7 @@ class CalendarProbeTests(unittest.TestCase):
             runtime = self.runtime([])
             runtime._injected_runner = False
             process = MagicMock(returncode=0, stdout=output)
-            with patch('app.codex_runtime.subprocess.run', return_value=process):
+            with patch('legacy_codex_runtime.subprocess.run', return_value=process):
                 self.assertEqual(runtime._cli_version(), expected)
 
     def test_write_tool_count_is_never_retryable(self):

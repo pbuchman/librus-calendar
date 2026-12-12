@@ -15,7 +15,7 @@ class DemoTests(unittest.TestCase):
                                           'LIBRUS_CALENDAR_ID': 'must-not-use@example.test'}), \
                  patch('pathlib.Path.home', side_effect=AssertionError('Home access forbidden')), \
                  patch('app.config.load_config', side_effect=AssertionError('Config discovery forbidden')), \
-                 patch('app.codex_runtime.CodexRuntime', side_effect=AssertionError('No runtime allowed')), \
+                 patch('legacy_codex_runtime.CodexRuntime', side_effect=AssertionError('No runtime allowed')), \
                  patch('app.librus_client.LibrusClient', side_effect=AssertionError('No Librus allowed')), \
                  patch('requests.sessions.Session.request', side_effect=AssertionError('No external requests')):
                 store = seed_store(Path(directory)/'state.sqlite3')

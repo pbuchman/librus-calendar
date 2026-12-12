@@ -1,7 +1,7 @@
 """Explicit synthetic configuration shared by offline tests."""
 from dataclasses import replace
 from app.config import AppConfig
-from app.codex_runtime import event_fingerprint as _fingerprint, external_attendees as _attendees
+from legacy_codex_runtime import event_fingerprint as _fingerprint, external_attendees as _attendees
 
 CALENDAR_ID = 'calendar@example.test'
 TEST_CONFIG = AppConfig(calendar_id=CALENDAR_ID, calendar_owner=CALENDAR_ID,
@@ -17,7 +17,7 @@ def external_attendees(event):
     return _attendees(event, owner_email=TEST_CONFIG.calendar_owner)
 
 
-from app.codex_runtime import CodexRuntime as _Runtime
+from legacy_codex_runtime import CodexRuntime as _Runtime
 
 
 class CodexRuntime(_Runtime):

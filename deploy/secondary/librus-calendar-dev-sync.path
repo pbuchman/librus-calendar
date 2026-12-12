@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the secondary sync on a request from its panel
+After=librus-calendar-dev-web.service
+
+[Path]
+PathChanged=/run/librus-calendar-dev-web/sync.request
+
+[Install]
+WantedBy=multi-user.target

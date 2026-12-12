@@ -157,14 +157,14 @@ class IncidentReports(unittest.TestCase):
 
     def test_pre_run_journal_never_interpolates_error(self):
         from app.config import ConfigurationError
-        with patch('app.cli.load_config',side_effect=ConfigurationError('private-canary')), redirect_stdout(io.StringIO()) as output:
+        with patch('app.instance.load_instance',side_effect=ConfigurationError('private-canary')), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(['sync']),2)
         receipt = json.loads(output.getvalue())
         self.assertEqual(receipt['stage'],'configuration')
         self.assertNotIn('private-canary',str(receipt))
 
     def test_full_controller_failure_next_success_and_replay_from_cli_only(self):
-        from app.codex_runtime import CodexRuntime, RuntimeFailure
+        from legacy_codex_runtime import CodexRuntime, RuntimeFailure
         from app.sync import SyncController
         from app.monitoring import sanitize_state
         from app.health_state import read_monitoring_state
@@ -215,7 +215,7 @@ class IncidentReports(unittest.TestCase):
             replay.read_events(dict.fromkeys(comparison['expected'],{}))
 
     def test_full_controller_persists_calendar_lifecycle_failure_after_success(self):
-        from app.codex_runtime import CodexRuntime
+        from legacy_codex_runtime import CodexRuntime
         from app.sync import SyncController
         from test_core import NOW
         from test_sync import FakeClient, FakeRuntime
@@ -237,7 +237,7 @@ class IncidentReports(unittest.TestCase):
             return 0, '\n'.join(map(json.dumps, records)), ''
 
         runtime = CodexRuntime(TEST_CONFIG, run_process=runner, read_only=True)
-        with patch('app.codex_runtime.time.sleep') as sleep:
+        with patch('legacy_codex_runtime.time.sleep') as sleep:
             failed = SyncController(self.store, FakeClient(count=0), runtime).run(current=NOW)
         self.assertEqual((failed['status'], failed['error_code']), ('failed', 'calendar_tool_failed'))
         sleep.assert_not_called()

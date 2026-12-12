@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from app.codex_runtime import CodexRuntime, RuntimeFailure
+from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 from app.health_state import sync_diagnostics
 from test_support import TEST_CONFIG
 
@@ -170,7 +170,7 @@ thread.join()
             id='fictional-call', tool='google_calendar.create_event', arguments=args))
         code = 'import time; print('+repr(json.dumps(started))+',flush=True); time.sleep(10)'
         runtime = self.runtime()
-        with patch.object(runtime, '_args', return_value=['fictional-codex']), patch('app.codex_runtime.subprocess.Popen', side_effect=OSError('SCHOOL_SENTINEL')):
+        with patch.object(runtime, '_args', return_value=['fictional-codex']), patch('legacy_codex_runtime.subprocess.Popen', side_effect=OSError('SCHOOL_SENTINEL')):
             with self.assertRaises(RuntimeFailure) as caught:
                 runtime._invoke('Fictional input', 'tool.json', ('create_event',), 'create_event', args)
         self.assertEqual(caught.exception.code, 'codex_unavailable')
@@ -248,7 +248,7 @@ thread.join()
             launched.append(process)
             return process
         runtime = self.runtime()
-        with patch('app.codex_runtime.subprocess.Popen', side_effect=launch), patch('app.codex_diagnostics.ProcessObservation.process_started', side_effect=SyncInterrupted('sync_timeout')):
+        with patch('legacy_codex_runtime.subprocess.Popen', side_effect=launch), patch('app.codex_diagnostics.ProcessObservation.process_started', side_effect=SyncInterrupted('sync_timeout')):
             with self.assertRaises(SyncInterrupted):
                 self.child(runtime, 'import time; time.sleep(10)', timeout=5)
         self.assertEqual(launched[0].poll(), -9)
