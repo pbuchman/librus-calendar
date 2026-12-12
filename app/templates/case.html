@@ -1,0 +1,87 @@
+{% macro comparison(case, changes) %}
+  {% if case.current %}
+    <div class="confirmed">
+      <h3>{{ 'Wpis odwołany' if case.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }}</h3>
+      <p><strong>{{ case.current.title|title_text }}</strong></p>
+      <p>{{ case.current|when }}</p>
+      <p class="hint">Stan z {{ case.current.observed_at|human_date }}. Zapisane wydarzenie możesz zmienić w Kalendarzu Google.</p>
+    </div>
+  {% endif %}
+  {% if case.proposed %}
+    <div class="proposed">
+      <h3>{{ 'Proponowane odwołanie' if case.kind == 'cancel' else 'Propozycja' }}</h3>
+      <p>{{ case.proposed.title|title_text }}</p>
+      <p>{{ case.proposed|when }}</p>
+      {% if case.kind == 'cancel' %}<p>Odwołanie wymaga Twojego potwierdzenia.</p>{% endif %}
+    </div>
+    {% if case.kind in ('update', 'cancel') or case.current %}
+      <div class="changes">
+        <h3>{{ 'Obecny zapis → po potwierdzeniu odwołania' if case.kind == 'cancel' else 'Obecny zapis → proponowane wartości' }}</h3>
+        <p class="hint">Porównanie z ostatnim zapisanym odczytem kalendarza.</p>
+        {% for change in changes %}<p><strong>{{ change.label }}</strong> {{ change.before }} → {{ change.after }}</p>
+        {% else %}<p>{{ 'Brak różnic w porównywanych polach.' if case.current else 'Brak zapisanego stanu wpisu do porównania.' }}</p>{% endfor %}
+      </div>
+    {% endif %}
+  {% endif %}
+{% endmacro %}
+
+{% if section == 'case' %}
+<article id="detail" class="case" tabindex="-1" data-action-id="{{ case.id }}">
+  <a class="back" data-return-row href="{{ back }}">{{ back_label }}</a>
+  <header class="page-heading">
+    <h1>{{ case.title|title_text }}</h1>
+    {% if case.decision_url %}<a class="button" href="{{ case.decision_url }}" data-decision="{{ case.id }}"
+         aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}">Otwórz decyzję</a>{% endif %}
+  </header>
+  <p class="state {{ case.delivery }}">{{ case|delivery }}</p>
+  {% if case.delivery == 'unknown' %}<p>Odpowiedź nie potwierdziła zapisu. Najpierw sprawdzimy wpis w kalendarzu.</p>
+  {% elif case.delivery == 'missing' %}<p class="warning">Nie można potwierdzić aktualnej wersji propozycji. Sprawdź materiał w Librusie.</p>
+  {% elif case.delivery == 'conflict' %}<p class="warning">Wpis różni się od propozycji. Sprawdź zmiany przed podjęciem decyzji.</p>
+  {% elif case.delivery == 'error' %}<p class="warning">Nie udało się zapisać zmiany. Sprawdź połączenie z kalendarzem.</p>{% endif %}
+  <div class="case-grid">
+    <section class="paper">
+      <h2>Termin</h2>
+      {% if not case.current and not case.proposed %}<p>{{ case|when }}</p>{% endif %}
+      {{ comparison(case, changes) }}
+      {% if case.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
+      <h2>Podstawa działania</h2>
+      <p>{{ reasons.get(case.reason, case.reason) if case.reason else 'Brak zapisanego uzasadnienia.' }}</p>
+      <p>Pewność: {{ case.confidence|source_label('confidence') }}</p>
+      {% if case.decision %}<p>Zachowana decyzja rodzica: {{ decisions.get(case.decision,'zapisana') }}.</p>{% endif %}
+      {% if case.preference_count %}<p>Automatyczny wybór na podstawie wcześniejszych decyzji. Liczba przykładów {{ case.preference_count }}.</p>
+      {% elif case.automatic %}<p>Termin wybrano automatycznie.</p>{% endif %}
+      {% if case.history %}
+        <h2>Poprzednie wersje</h2>
+        {% for previous in case.history %}
+          <div class="history-entry">
+            <h3>{{ previous.title|title_text }}</h3><p>{{ previous|when }}</p>
+            <p>{{ decisions.get(previous.decision, 'Zastąpiono nowszą propozycją') }}</p>
+            {% if previous.reason %}<p>{{ reasons.get(previous.reason, previous.reason) }}</p>{% endif %}
+            {% for source in previous.sources %}
+              {% if source.quote %}<blockquote>{{ source.quote }}</blockquote>{% endif %}
+              {% if not source.version_matches %}<p>Poprzednia treść jest niedostępna.</p>{% endif %}
+            {% endfor %}
+          </div>
+        {% endfor %}
+      {% endif %}
+    </section>
+    <section class="paper evidence">
+      <h2>Wszystkie źródła działania</h2>
+      {% for source in case.sources %}
+        <article>
+          <p class="byline">{{ kinds.get(source.kind, 'Źródło') }}{% if source.date %}, {{ source.date_label|lower }} {{ source.date|human_date }}{% endif %}</p>
+          {% if source.missing %}<p>Nie znaleziono materiału.</p>
+          {% else %}
+            <h3><a data-open-source="{{ source.id }}" href="{{ link('/sources', source.id, from_action=case.id, anchor='detail') }}">{{ source.title or 'Otwórz materiał' }}</a></h3>
+            <p>{{ source.relation|source_label('relation') }}</p>
+            {% if source.quote %}<p>{{ 'Zachowany cytat' if source.quote_current else 'Cytat ze starszej wersji' }}</p><blockquote>{{ source.quote }}</blockquote>{% endif %}
+            {% if not source.version_matches %}<p>Treść wersji użytej przy tej propozycji jest niedostępna.</p>
+            {% elif source.text|default('', true)|trim %}<details><summary>Przeczytaj treść</summary><p class="verbatim">{{ source.text }}</p></details>
+            {% else %}<p>Brak dostępnego tekstu. Sprawdź oryginał w Librusie.</p>{% endif %}
+          {% endif %}
+        </article>
+      {% else %}<p>Brak dostępnego źródła dla tego wpisu.</p>{% endfor %}
+    </section>
+  </div>
+</article>
+{% endif %}

@@ -15,6 +15,9 @@ from .core import deadline_datetime, without_deadline_title_label
 from .dev_socket import is_unix_request, unix_serve_authority
 from .google_oauth import CALLBACK_PATH, FLOW_LIFETIME, CalendarPanel, GoogleOAuthError
 from .runtime_contract import RuntimeFailure
+from . import panel
+from .agenda_view import read_agenda
+from .activity_view import activity_view
 from .review_form import PastReview, check_revision, form_values, parse_review, revision_for
 from .sentrybox import OAUTH_FAILURES
 
@@ -113,7 +116,7 @@ def human_date(value):
         parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
         if parsed.tzinfo:
             parsed = parsed.astimezone(WARSAW)
-        return parsed.strftime('%d.%m.%Y, %H:%M')
+        return parsed.strftime('%d.%m.%Y, ') + panel.wall_time(value)
     except (ValueError, TypeError):
         return str(value)
 
@@ -216,6 +219,14 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
     templates.env.filters['source_outcome'] = source_outcome
     templates.env.filters['source_label'] = source_label
     templates.env.filters['retained_decision'] = retained_decision
+    templates.env.filters.update(when=panel.when_label, wall_time=panel.wall_time,
+                                 title_text=panel.display_title, delivery=panel.delivery,
+                                 row_id=panel.row_id)
+    templates.env.globals.update(link=panel.link, day_heading=panel.day_heading, source_kinds=SOURCE_KINDS,
+                                 kinds=panel.KINDS, reasons=panel.REASONS, decisions=panel.DECISIONS,
+                                 result_labels=panel.RESULT_LABELS, periods=panel.PERIOD_LABELS,
+                                 metrics=panel.METRIC_LABELS, fact_labels=panel.FACT_LABELS,
+                                 triggers=panel.TRIGGERS, fact_link=panel.fact_link, timeline_slots=panel.timeline_slots)
 
     @application.middleware('http')
     async def private_access(request: Request, call_next):
@@ -337,113 +348,130 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             response.delete_cookie(google_integration.session_cookie, httponly=True, secure=True, samesite='lax')
             return response
 
-    def page(request, section='messages', selected=None, notice=None, extra=None, review_offset=0,
-             status_code=200, draft=None):
+    def reviews(view, offset, draft):
+        cards = view['decisions']
+        if draft:
+            aid = view['by_proposal'].get(draft['id'])
+            if aid in view['positions']:
+                offset = view['positions'][aid] // REVIEW_PAGE_SIZE * REVIEW_PAGE_SIZE
+        visible = cards[offset:offset + REVIEW_PAGE_SIZE]
+        for card in visible:
+            if card['type'] != 'proposal':
+                continue
+            item = card['proposal']
+            group_id = item.get('blocked_by_offer_group')
+            group = next((g for g in view['groups'] if g['id'] == group_id), None)
+            item['selected_for_offer'] = card['selected_for_offer']
+            card['changes'] = preview_changes(card['case']['current'], {} if item.get('kind') == 'cancel' else item)
+            item['blocked_offer'] = bool(group_id or (item.get('alternative_group') and not card['selected_for_offer']))
+            item['blocked_offer_message_id'] = group['message_id'] if group else item.get('message_id')
+            item['revision'] = revision_for(item)
+            invalid = draft and draft['id'] == item['id'] and draft['revision'] == item['revision']
+            item['errors'] = draft['errors'] if invalid else {}
+            item['original'] = form_values(item)
+            item['fields'] = form_values(item, draft['form']) if invalid else item['original']
+        return dict(cards=visible, review_offset=offset,
+                    review_previous=max(0, offset - REVIEW_PAGE_SIZE) if offset else None,
+                    review_next=offset + REVIEW_PAGE_SIZE if offset + REVIEW_PAGE_SIZE < len(cards) else None)
+
+    def summary(now):
+        return dict(now=now, status=store.status(), sync_minute=sync_minute,
+                    live=activity_view(store, at=now, period='24h', sync_minute=sync_minute))
+
+    def page(request, section='agenda', *, selected=None, extra=None, review_offset=0,
+             status_code=200, draft=None, offset=0):
         cookie_name = csrf_cookie(request.state.serve_authority)
         csrf = request.cookies.get(cookie_name) or secrets.token_urlsafe(32)
-        decision_at = clock()
-        current_utc = decision_at.astimezone(timezone.utc)
-        next_sync = current_utc.replace(minute=sync_minute, second=0, microsecond=0)
-        if next_sync <= current_utc:
-            next_sync += timedelta(hours=1)
-        events = store.list_events()
-        groups = store.list_proposal_groups(current=decision_at)
-        review_more = False
-        if section == 'review':
-            proposals = store.list_proposals(status='review', limit=REVIEW_PAGE_SIZE + 1,
-                                             offset=review_offset, exclude_grouped=True)
-            review_more = len(proposals) > REVIEW_PAGE_SIZE
-            proposals = proposals[:REVIEW_PAGE_SIZE]
-        else:
-            grouped_ids = {member['id'] for group in groups for member in group['members']}
-            proposals = [item for item in store.list_proposals() if item['id'] not in grouped_ids]
-        selected_reviews = [{**member, 'selected_for_offer': True} for group in groups
-                            for member in group['members'] if group['status'] == 'selected'
-                            and member['id'] == group['selected_proposal_id'] and member['status'] == 'review']
-        proposals.extend(selected_reviews)
-        for item in proposals:
-            if section == 'review' and item['status'] == 'review':
-                snapshot = store.review_snapshot(item['id'])
-                if snapshot:
-                    item.update(snapshot)
-                item['revision'] = revision_for(item)
-                invalid = draft and draft['id'] == item['id'] and draft['revision'] == item['revision']
-                item['errors'] = draft['errors'] if invalid else {}
-                item['original'] = form_values(item)
-                item['fields'] = form_values(item, draft['form']) if invalid else item['original']
-            group_id = item.get('blocked_by_offer_group')
-            original = store.get_proposal_group(group_id, current=decision_at) if group_id else None
-            membership = store.get_proposal_group_for_proposal(item['id'], current=decision_at) if item.get('alternative_group') else None
-            item['blocked_offer'] = bool(group_id or (item.get('alternative_group') and membership is None))
-            item['blocked_offer_message_id'] = original['message_id'] if original else item.get('message_id')
-            if item['status'] == 'review' and item.get('canonical_action_id'):
-                event = next((event for event in events if event.get('id') == item.get('event_id')), None)
-                snapshot = (event or {}).get('snapshot') or {}
-                def boundary(value):
-                    return (value.get('dateTime') or value.get('date_time') or value.get('date')) if isinstance(value, dict) else value
-                previous = {'title': snapshot.get('summary') or snapshot.get('title'),
-                            'start': boundary(snapshot.get('start') or snapshot.get('start_time') or snapshot.get('start_date')),
-                            'end': boundary(snapshot.get('end') or snapshot.get('end_time') or snapshot.get('end_date')),
-                            'all_day': len(str(boundary(snapshot.get('start') or snapshot.get('start_time') or snapshot.get('start_date')) or '')) == 10,
-                            'description': snapshot.get('description')} if snapshot else {}
-                item['agenda_context'] = present_agenda_item(
-                    {'action_id': item['canonical_action_id'], 'action': {key: value for key, value in item.items() if key != 'agenda_context'},
-                     'sources': item.get('agenda_sources') or [], 'operation': item['kind'],
-                     'review_change': item['kind']}, previous=previous)
-                item['agenda_context']['has_baseline'] = bool(previous)
-
-        selected_review_ids = {member['id'] for member in selected_reviews}
-        status = store.status()
-        grouped_review_count = sum(member['status'] == 'review' and member['id'] not in selected_review_ids
-                                   for group in groups for member in group['members'])
-        open_groups = [group for group in groups if group['status'] == 'open']
-        review_count = max(0, status.get('proposals_review', 0) - grouped_review_count) + len(open_groups)
-        selected_groups = [group for group in groups if selected and group['message_id'] == selected['id']]
-        context = {'next_sync': next_sync.isoformat(), 'sync_minute': sync_minute, 'request': request, 'csrf': csrf, 'section': section,
-                   'status': status, 'review_count': review_count, 'messages': store.list_messages(),
-                   'events': events, 'proposals': proposals, 'proposal_groups': open_groups,
-                   'selected_groups': selected_groups,
-                   'review_offset': review_offset,
-                   'review_previous': max(0, review_offset - REVIEW_PAGE_SIZE) if review_offset else None,
-                   'review_next': review_offset + REVIEW_PAGE_SIZE if review_more else None,
-                   'selected': selected, 'notice': notice or request.query_params.get('notice'),
-                   'demo_mode': demo_mode, 'demo_banner': 'Demo — dane fikcyjne / fictional data',
-                   'calendar_label': 'calendar@example.test' if demo_mode else (config.calendar_id or 'Nie skonfigurowano'),
-                   'selected_proposals': [item for item in proposals if selected and item.get('message_id') == selected.get('id') and not item.get('selected_for_offer')]}
-        context.update({'source_kinds': SOURCE_KINDS, 'source_outcomes': SOURCE_OUTCOMES,
-                        'source_health': status.get('sources') or {}, 'selected_source': None,
-                        'selected_action': None, 'source_items': [], 'agenda_preview': None})
+        now = clock()
+        query = request.query_params
+        notice = query.get('notice')
+        if any(len(query.getlist(k)) > 1 for k in ('kind', 'offset', 'from_action', 'source', 'via', 'history')):
+            raise HTTPException(400, 'Podaj jedno ustawienie widoku.')
+        kind = source_kind(query.get('kind') or None)
+        with store.lock, store._group_snapshot():
+            view = read_agenda(store, at=now)
+            panel.prepare_agenda(view, REVIEW_PAGE_SIZE)
+            context = dict(summary(now), view=view, request=request, csrf=csrf, section=section, notice=notice,
+                           review_count=len(view['decisions']), demo_mode=demo_mode,
+                           dev_mode=dev_unix_transport and not demo_mode,
+                           demo_banner='Demo — dane fikcyjne / fictional data',
+                           calendar_label='calendar@example.test' if demo_mode else
+                           (config.calendar_id or 'Nie skonfigurowano'), allow_write_resume=allow_write_resume)
+            if section == 'agenda':
+                history = query.get('history', '0')
+                if history not in ('0', '1'):
+                    raise HTTPException(400, 'Nieznany widok terminarza.')
+                context['history'] = history == '1'
+            elif section == 'review':
+                context.update(reviews(view, review_offset, draft))
+            elif section in ('sources', 'messages'):
+                sid = view['by_message'].get(selected) if section == 'messages' else selected
+                if selected and sid not in view['source_by_id']:
+                    raise HTTPException(404, 'Nie znaleziono materiału. Wróć do listy źródeł.')
+                context.update(panel.source_page(view, messages=section == 'messages', kind=kind,
+                                                 offset=offset, source_id=sid, from_action=query.get('from_action')))
+                context['gap_history'] = store.collection_gap_history()
+            elif section == 'case':
+                case = view['by_action'].get(selected)
+                if not case:
+                    raise HTTPException(404, 'Nie znaleziono działania.')
+                source = view['source_by_id'].get(query.get('source'))
+                back = panel.link('/', history='1' if case in view['past'] else None, anchor=panel.row_id(case['id']))
+                back_label = 'Wróć do terminarza'
+                if source and selected in source['action_ids']:
+                    inbox = query.get('via') == 'messages' and source['kind'] == 'message'
+                    back = panel.link('/messages' if inbox else '/sources',
+                                      source['upstream_id'] if inbox else source['id'],
+                                      kind=kind, offset=offset, anchor='detail')
+                    back_label = 'Wróć do materiału'
+                context.update(case=case, back=back, back_label=back_label,
+                               changes=preview_changes(case['current'], {} if case['kind'] == 'cancel'
+                                                       else case['proposed']) if case['proposed'] else [])
+            elif section == 'preview':
+                context['agenda_preview'] = present_agenda(store.latest_agenda_plan(preview=True))
+            elif section == 'activity':
+                try:
+                    window = panel.activity_window(query, now)
+                except (ValueError, OverflowError):
+                    raise HTTPException(400, 'Sprawdź okres, rodzaj wyniku i czas odczytu.') from None
+                context['activity'] = activity_view(store, sync_minute=sync_minute, **window)
+                context['fixed_time'] = 'at' in query
+                context['selected_run_id'] = window['run_id']
         context.update(extra or {})
-        if google_integration is not None and request.state.serve_authority == google_integration.host:
+        if section != 'preview' and google_integration is not None and request.state.serve_authority == google_integration.host:
             try:
-                panel = google_integration.panel(owner, request.cookies.get(google_integration.session_cookie))
+                connection = google_integration.panel(owner, request.cookies.get(google_integration.session_cookie))
             except GoogleOAuthError:
-                panel = CalendarPanel('unavailable')
-            context['google_calendar'] = panel
-            context['calendar_label'] = panel.calendar_id or 'Nie skonfigurowano'
+                connection = CalendarPanel('unavailable')
+            context.update(google_calendar=connection, calendar_label=connection.calendar_id or 'Nie skonfigurowano')
         response = templates.TemplateResponse(request=request, name='inbox.html', context=context, status_code=status_code)
         response.set_cookie(cookie_name, csrf, httponly=True, secure=not allow_local,
                             samesite='strict', max_age=86400)
         return response
 
     @application.get('/', response_class=HTMLResponse)
-    def inbox(request: Request):
+    @application.get('/events', response_class=HTMLResponse)
+    def home(request: Request):
         return page(request)
 
-    @application.get('/messages/{message_id}', response_class=HTMLResponse)
-    def message(request: Request, message_id: str):
-        selected = store.get_message(message_id)
-        if not selected:
-            raise HTTPException(404, 'Nie znaleziono wiadomości.')
-        return page(request, selected=selected)
-
-    @application.get('/events', response_class=HTMLResponse)
-    def events(request: Request):
-        return page(request, section='events')
+    @application.get('/messages', response_class=HTMLResponse)
+    @application.get('/messages/{message_id:path}', response_class=HTMLResponse)
+    def message(request: Request, message_id: str | None = None, offset: int = Query(0, ge=0, le=2**63-1)):
+        return page(request, section='messages', selected=message_id, offset=offset)
 
     @application.get('/review', response_class=HTMLResponse)
-    def review(request: Request, offset: int = Query(0, ge=0, le=2**63 - 1)):
+    def review(request: Request, offset: int = Query(0, ge=0, le=2**63-1)):
         return page(request, section='review', review_offset=offset)
+
+    @application.get('/activity', response_class=HTMLResponse)
+    def history_page(request: Request):
+        return page(request, section='activity')
+
+    @application.get('/activity/summary', response_class=HTMLResponse)
+    def refresh(request: Request):
+        with store.lock, store._group_snapshot():
+            data = summary(clock())
+        return templates.TemplateResponse(request=request, name='summary.html', context=data)
 
     def source_kind(kind):
         if kind == 'school_calendar':
@@ -470,45 +498,18 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         return {**plan, 'planned_items': [present_agenda_item(item)
                 for item in (plan.get('payload') or {}).get('items') or []]}
 
-    def sources_page(request, *, selected_source=None, selected_action=None):
-        kind = source_kind(request.query_params.get('kind') or None)
-        try:
-            offset = int(request.query_params.get('offset', '0'))
-        except ValueError:
-            raise HTTPException(400, 'Nieprawidłowa strona.') from None
-        if offset < 0:
-            raise HTTPException(400, 'Nieprawidłowa strona.')
-        items = store.list_sources(limit=51, offset=offset, kind=kind)
-        visible = items[:50]
-        return page(request, section='sources', extra={
-            'source_items': visible, 'source_kind': kind, 'source_offset': offset,
-            'gap_history': store.collection_gap_history(),
-            'source_more': len(items) > 50, 'selected_source': selected_source,
-            'selected_action': selected_action,
-            'source_actions': [store.get_action(key) for key in (selected_source or {}).get('action_ids', [])]})
-
     @application.get('/sources', response_class=HTMLResponse)
-    def sources(request: Request):
-        return sources_page(request)
-
-    @application.get('/sources/{source_id}', response_class=HTMLResponse)
-    def source_detail(request: Request, source_id: str):
-        item = store.get_source(source_id)
-        if item is None:
-            raise HTTPException(404, 'Nie znaleziono źródła.')
-        return sources_page(request, selected_source=item)
+    @application.get('/sources/{source_id:path}', response_class=HTMLResponse)
+    def sources(request: Request, source_id: str | None = None, offset: int = Query(0, ge=0, le=2**63-1)):
+        return page(request, section='sources', selected=source_id, offset=offset)
 
     @application.get('/actions/{action_id}', response_class=HTMLResponse)
-    def action_detail(request: Request, action_id: str):
-        action = store.get_action(action_id)
-        if action is None:
-            raise HTTPException(404, 'Nie znaleziono działania.')
-        action = {**action, 'sources': [store.get_source(link['source_id']) for link in action.get('source_links', [])]}
-        return sources_page(request, selected_action=action)
+    def action_detail(request: Request, action_id: str, offset: int = Query(0, ge=0, le=2**63-1)):
+        return page(request, section='case', selected=action_id, offset=offset)
 
     @application.get('/preview', response_class=HTMLResponse)
     def preview(request: Request):
-        return page(request, section='preview', extra={'agenda_preview': present_agenda(store.latest_agenda_plan(preview=True)) if hasattr(store, 'latest_agenda_plan') else None})
+        return page(request, section='preview')
 
     @application.get('/api/sources')
     def sources_api(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
@@ -676,7 +677,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                     if scope['type'] == 'http' and isinstance(route, APIRoute) and route.endpoint.__module__ == __name__:
                         component = 'api' if route.path.startswith('/api/') else 'web'
                         await run_in_threadpool(sentrybox.capture, component, 'unhandled_exception',
-                                                stage='request', route=route.path, error=error)
+                                                stage='request', route=route.path_format, error=error)
                     raise
 
         application.add_middleware(CaptureUnhandled)

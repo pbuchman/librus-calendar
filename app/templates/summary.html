@@ -1,0 +1,33 @@
+<section id="sync-summary" class="sync-summary" data-as-of="{{ live.at }}" data-coverage="{{ live.coverage }}"
+         aria-label="Aktualność danych">
+  <div class="freshness">
+    {% if live.freshness.state == 'never' %}
+      <strong class="attention">Brak pełnej synchronizacji</strong>
+    {% elif live.freshness.stale %}
+      <strong class="attention">Dane starsze niż 90 minut</strong>
+    {% elif live.freshness.recovered %}
+      <strong class="good">Dostęp odzyskany</strong>
+    {% else %}
+      <strong class="good">Ostatni pełny sukces</strong>
+    {% endif %}
+    {% if live.last_ok %}<time datetime="{{ live.last_ok }}">{{ live.last_ok|human_date }}</time>{% endif %}
+    <span class="next">Następne sprawdzenie planowane o {{ live.next_planned|wall_time }}</span>
+  </div>
+  {% set result = live.last_attempt.result if live.last_attempt else status.last_result %}
+  {% if result in ('failed','interrupted','partial','running') %}
+    <p class="warning">{{ {'failed':'Ostatnie sprawdzenie nie powiodło się. Część danych może być nieaktualna.',
+                           'interrupted':'Sprawdzanie zostało przerwane. Nie wszystkie dane są aktualne.',
+                           'partial':'Pobrano tylko część danych. Sprawdź stan źródeł.',
+                           'running':'Sprawdzanie trwa. Wyniki pojawią się po zakończeniu.'}[result] }}</p>
+  {% elif status.last_error %}<p class="warning">Ostatnie sprawdzenie nie powiodło się. Sprawdź diagnostykę.</p>{% endif %}
+  {% if live.freshness.fetch == 'disabled' %}<p class="warning">Pobieranie danych jest wyłączone.</p>
+  {% elif live.timer == 'unconfirmed' %}
+    <p class="warning">Brak potwierdzenia planowego uruchomienia o {{ live.planned|wall_time }}.</p>
+  {% endif %}
+  {% if status.writes_paused %}<p class="warning">Zapisy do kalendarza są wstrzymane. Pobieranie ma osobny harmonogram.</p>{% endif %}
+  {% if status.operations_unknown %}<p class="warning">Wynik zapisu nieznany ({{ status.operations_unknown }}). Najpierw sprawdzimy kalendarz.</p>{% endif %}
+  {% if status.agenda and status.agenda.latest_plan and status.agenda.latest_plan.error_code %}
+    <p class="warning">Nie udało się przygotować nowych terminów. Szczegóły są w diagnostyce.</p>
+  {% endif %}
+  <small class="refresh-error" role="status" hidden>Nie odświeżono danych. Ostatni odczyt <time datetime="{{ live.at }}">{{ live.at|human_date }}</time></small>
+</section>

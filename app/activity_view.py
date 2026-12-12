@@ -64,6 +64,8 @@ def _members(runs, facts):
         member['facts'].append(fact)
         member['stamp'] = fact['stamp']
 
+    # Insertion order breaks ties when an observation and processing share a stamp.
+    handled_versions = {}
     for fact in facts:
         kind, subject, source = fact['kind'], fact['subject'], fact['source_kind']
         if kind in EFFECTS:
@@ -71,14 +73,18 @@ def _members(runs, facts):
         elif kind == 'human_decision':
             add(kind, fact['key'], fact)
         elif kind in ('new', 'changed', 'processed') and source in SOURCES:
+            if source == 'message':
+                if kind == 'processed':
+                    handled_versions[subject] = fact['version']
+                else:
+                    handled_versions.pop(subject, None)
             # Group a later correction with its first observation in this period.
             if kind == 'changed' and subject in members[source + '_new']:
                 kind = 'new'
             add(source + '_' + kind, subject, fact)
     for mid, member in members['message_new'].items():
         latest = member['facts'][-1]
-        processed = members['message_processed'].get(mid)
-        handled = processed and processed['facts'][-1]['version'] == latest['version']
+        handled = mid in handled_versions and handled_versions[mid] == latest['version']
         members['message_handled_new' if handled else 'message_waiting'][mid] = member
     return members
 

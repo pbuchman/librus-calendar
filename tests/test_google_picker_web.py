@@ -43,6 +43,16 @@ class GooglePickerWebTests(unittest.TestCase):
         return self.client.post(path,data={'csrf':self.client.cookies[self.csrf_name],**(data or {})},
                                 headers={'origin':origin}, follow_redirects=False)
 
+    def test_status_refresh_does_not_open_oauth_or_read_google(self):
+        with patch.object(self.oauth_fixture.grants, 'panel', side_effect=AssertionError('status only')):
+            response = self.page('/activity/summary')
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        self.assertNotIn('form', response.text)
+        self.assertFalse(self.oauth_fixture.calls)
+        self.assertFalse(self.sync)
+        self.assertNotIn('class="environment"', self.page().text)
+        self.assertIn('tabindex="-1" aria-labelledby="google-calendar-title"', self.page().text)
+
     def start_callback(self):
         home = self.page()
         self.assertIn('Połącz Google',home.text)
@@ -89,6 +99,7 @@ class GooglePickerWebTests(unittest.TestCase):
 
                 with TestClient(emulate_uds_asgi, base_url=ORIGIN, headers=headers) as client:
                     self.client = client
+                    self.assertIn('class="environment">DEV</strong>', self.page().text)
                     state = self.start_callback()
                     self.assertEqual(self.callback(state).status_code, 303)
                     self.assertIn('Wybierz kalendarz', self.page().text)

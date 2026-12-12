@@ -10,35 +10,31 @@
   </label>
 {% endmacro %}
 <article class="proposal" data-proposal-id="{{ p.id }}" {% if card %}id="{{ card.anchor }}" tabindex="-1"{% endif %}>
+  {% set case = card.case %}
   <div class="proposal-heading">
     <div>
-      <span class="status-tag">{{ 'Wybrany termin wymaga sprawdzenia' if p.selected_for_offer else
-          ('Odwołanie wydarzenia' if p.kind == 'cancel' else 'Do sprawdzenia') }}</span>
-      <h2>{{ p.title or 'Termin do ustalenia' }}</h2>
+      <span class="state {{ case.delivery }}">{{ 'Wybrany termin wymaga sprawdzenia' if p.selected_for_offer else
+          ('Odwołanie wydarzenia' if p.kind == 'cancel' else case|delivery) }}</span>
+      <h2>{{ p.title|title_text }}</h2>
       {% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}
     </div>
-    <a href="/messages/{{ p.message_id|urlencode }}">Otwórz wiadomość</a>
+    <a href="{{ link('/actions', case.id, anchor='detail') }}">Szczegóły sprawy</a>
   </div>
-  <p>{{ p.review_reason or 'Potwierdź szczegóły przed zapisaniem w kalendarzu.' }}</p>
-  {% if p.source_quote %}<blockquote>{{ p.source_quote }}</blockquote>{% endif %}
-  {% if p.agenda_context %}
-    {% set agenda = p.agenda_context %}
-    <section aria-label="Źródła i proponowana zmiana działania">
-      {% if agenda.existing %}<p><a href="/actions/{{ agenda.existing.id|urlencode }}">Wspólne działanie i zachowane decyzje</a></p>{% endif %}
-      <h3>Wszystkie źródła działania</h3>
-      {% for source in agenda.sources if source %}
-        <p><a href="/sources/{{ source.id|urlencode }}">{{ source_kinds.get(source.kind, 'Źródło') }} · {{ source.title }}</a></p>
-      {% else %}<p>Brak dostępnych źródeł do wyświetlenia.</p>{% endfor %}
-      {% if p.kind in ('update', 'cancel') %}
-        <h3>{{ 'Obecny zapis → po potwierdzeniu odwołania' if p.kind == 'cancel' else 'Obecny zapis → proponowane wartości' }}</h3>
-        <p class="muted">Porównanie z ostatnim zapisanym odczytem kalendarza. Synchronizacja sprawdzi wpis przed wykonaniem decyzji.</p>
-        {% if agenda.has_baseline %}
-          {% for change in agenda.changes %}<p>{{ change.label }} · {{ change.before }} → {{ change.after }}</p>
-          {% else %}<p>Brak różnic w porównywanych polach.</p>{% endfor %}
-        {% else %}<p>Brak zapisanego stanu wpisu do porównania.</p>{% endif %}
-      {% endif %}
-    </section>
-  {% endif %}
+  {% if case.past %}<p class="warning">Termin już minął. Sprawdź datę przed podjęciem decyzji.</p>{% endif %}
+  <p>{{ reasons.get(case.reason, case.reason) if case.reason else 'Brak zapisanego uzasadnienia. Sprawdź źródła.' }}</p>
+  {% if case.current or p.kind in ('update','cancel') %}{{ comparison(case, card.changes) }}{% endif %}
+  <details class="evidence">
+    <summary>Źródła i cytaty ({{ case.sources|length }})</summary>
+    {% for source in case.sources %}
+      {% if not source.missing %}
+        <p><a data-open-source="{{ source.id }}" href="{{ link('/sources', source.id, from_action=case.id, anchor='detail') }}">{{ kinds.get(source.kind, 'Źródło') }} · {{ source.title or 'Brak tytułu' }}</a></p>
+        {% if source.quote %}<blockquote>{{ source.quote }}</blockquote>{% endif %}
+        {% if source.version_matches and source.text|default('',true)|trim %}<div class="verbatim">{{ source.text }}</div>
+        {% elif not source.version_matches %}<p>Treść tej wersji jest niedostępna.</p>{% endif %}
+      {% else %}<p>Nie znaleziono materiału.</p>{% endif %}
+    {% else %}<p>Brak źródeł do wyświetlenia.</p>
+    {% endfor %}
+  </details>
   {% if p._stale %}
     <p role="alert">Źródło lub powiązanie tej propozycji nie jest już aktualne. Sprawdź najnowszą analizę.</p>
   {% else %}
@@ -81,11 +77,11 @@
     {% endif %}
     <div class="actions">
       {% if not blocked %}
-        <button class="primary" name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
+        <button class="primary" aria-label="{{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}, {{ p.title|title_text }}, {{ p|when }}, pozycja {{ position }}" name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
           {{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}
         </button>
       {% endif %}
-      <button class="subtle" name="action" value="reject" formnovalidate>Odrzuć propozycję</button>
+      <button class="subtle" aria-label="Odrzuć propozycję, {{ p.title|title_text }}, {{ p|when }}, pozycja {{ position }}" name="action" value="reject" formnovalidate>Odrzuć propozycję</button>
       {% if not blocked and p.kind != 'cancel' %}<button type="reset" class="subtle">Przywróć wartości</button>{% endif %}
     </div>
   </form>

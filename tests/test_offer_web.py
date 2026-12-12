@@ -11,7 +11,7 @@ from app.web import create_app
 class OfferStore(FakeStore):
     def __init__(self):
         super().__init__()
-        self.group = dict(id='offer1', message_id='m1', status='open', revision=1, stale=False,
+        self.group = dict(id='offer1', message_id='m1', status='open', revision=1, stale=False, created_at='2026-10-08T08:00:00+00:00',
                           selected_proposal_id=None, source_evidence='Wybierz jeden termin', members=[
             dict(id=f'option{index}', message_id='m1', title='Szkolenie demo', status='review',
                  start=f'2030-03-{day}T10:00:00+01:00', end=f'2030-03-{day}T12:00:00+01:00',
@@ -56,7 +56,9 @@ class OfferWebTests(unittest.TestCase):
                                 data={'csrf': self.client.cookies['librus_csrf'], 'expected_revision': '1', **data},
                                 headers={'origin': 'http://testserver'}, follow_redirects=False, **kwargs)
     def test_groups_are_complete_independent_of_legacy_proposal_limit_and_no_default(self):
-        self.store.list_proposals = lambda **kwargs: [dict(id=f'noise{i}', message_id='m1', title='Other', status='ignored') for i in range(100)]
+        noise = [dict(id=f'noise{i}', message_id='m1', title='Other', status='ignored') for i in range(100)]
+        standalone = self.store.list_proposals()
+        self.store.list_proposals = lambda limit=100, **kwargs: (noise + standalone)[:limit]
         page = self.client.get('/review').text
         self.assertEqual(page.count('data-offer-id='), 1)
         self.assertEqual(page.count('type="radio"'), 3)
@@ -64,7 +66,8 @@ class OfferWebTests(unittest.TestCase):
         self.assertIn('value="option0" required disabled', page)
         self.assertIn('Termin minął', page)
         self.assertIn('Sala 2', page)
-        self.assertIn('Do sprawdzenia <span>2</span>', page)
+        self.assertIn('Decyzje <span class="count">2</span>', page)
+        self.assertIn('action="/proposals/p1"', page)
         self.assertEqual(len(self.client.get('/api/proposals').json()), 100)
         self.assertEqual(len(self.client.get('/api/proposal-groups').json()[0]['members']), 3)
         self.assertIn('data-offer-id=', self.client.get('/messages/m1').text)
@@ -87,12 +90,12 @@ class OfferWebTests(unittest.TestCase):
         status = self.store.status()
         self.store.status = lambda: {**status, 'proposals_review': 1}
         page = self.client.get('/review').text
-        self.assertIn('Do sprawdzenia <span>1</span>', page)
+        self.assertIn('Decyzje <span class="count">1</span>', page)
         self.assertIn('Wybrany termin wymaga sprawdzenia', page)
         self.assertIn('action="/proposals/option1"', page)
         self.assertNotIn('action="/proposals/option0"', page)
         self.assertNotIn('action="/proposals/option2"', page)
-        self.assertNotIn('Wszystko sprawdzone', page)
+        self.assertNotIn('Brak otwartych decyzji', page)
         self.assertNotIn('type="radio"', page)
         token = self.client.cookies['librus_csrf']
         fields = ProposalInputs('/proposals/option1', page).fields
@@ -109,8 +112,8 @@ class OfferWebTests(unittest.TestCase):
         status = self.store.status()
         self.store.status = lambda: {**status, 'proposals_review': 0}
         page = self.client.get('/review').text
-        self.assertIn('Do sprawdzenia <span>0</span>', page)
-        self.assertIn('Wszystko sprawdzone', page)
+        self.assertIn('Decyzje <span class="count">0</span>', page)
+        self.assertIn('Brak otwartych decyzji', page)
         self.assertNotIn('action="/proposals/option1"', page)
         self.assertNotIn('Wybrany termin wymaga sprawdzenia', page)
 

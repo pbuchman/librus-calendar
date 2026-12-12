@@ -174,7 +174,8 @@ class SourcesWebTests(unittest.TestCase):
         proposal=self.store.list_proposals()[0]
         proposal.update(kind='create',blocked_by_offer_group='original-group',alternative_group='new-option')
         self.store.list_proposals=lambda **kwargs:[proposal]
-        self.store.get_proposal_group=lambda key,**kw:{'message_id':'original-offer-message'}
+        self.store.list_proposal_groups=lambda **kw:[dict(id='original-group', status='rejected',
+            message_id='original-offer-message', members=[], selected_proposal_id=None, stale=False)]
         page=self.client.get('/review')
         self.assertEqual(page.status_code,200)
         self.assertIn('Nie można zatwierdzić jej osobno',page.text)

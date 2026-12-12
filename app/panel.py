@@ -1,0 +1,249 @@
+"""Polish presentation helpers for the server-rendered parent panel."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+import re
+from urllib.parse import quote, urlencode
+
+from .activity_view import METRICS, PERIODS
+from .agenda_view import decision_target
+from .core import WARSAW, as_datetime, digest
+
+MONTHS = ('stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca',
+          'lipca', 'sierpnia', 'września', 'października', 'listopada', 'grudnia')
+WEEKDAYS = ('Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota', 'Niedziela')
+DELIVERIES = {
+    'confirmed': 'W kalendarzu', 'cancelled': 'Odwołano w kalendarzu',
+    'review': 'Do sprawdzenia', 'offer': 'Jeden z terminów do wyboru',
+    'paused': 'Zapis wstrzymany', 'pending': 'Czeka na zapis', 'ignored': 'Pominięto',
+    'conflict': 'Konflikt zapisu', 'unknown': 'Wynik zapisu nieznany', 'error': 'Błąd zapisu',
+    'missing': 'Brak aktualnego powiązania', 'unconfirmed': 'Brak potwierdzenia zapisu',
+}
+DECISIONS = {
+    'edit': 'zachowano edycję', 'approve': 'zatwierdzono', 'select': 'wybrano termin',
+    'reject': 'odrzucono', 'ignore': 'odrzucono', 'reject_group': 'odrzucono całą ofertę',
+    'not_selected': 'wybrano inny termin', 'confirm_cancel': 'potwierdzono odwołanie',
+}
+RESULT_LABELS = {
+    'ok': 'Pełny sukces', 'failed': 'Błąd', 'interrupted': 'Przerwano',
+    'running': 'W toku', 'partial': 'Częściowo wykonano', 'paused': 'Zapisy wstrzymane',
+    'dry_run': 'Próba bez zapisu', 'idle': 'Jeszcze nie wykonano',
+}
+KINDS = {'message': 'Wiadomość', 'announcement': 'Ogłoszenie', 'school_event': 'Terminarz',
+         'substitution': 'Zastępstwo', 'missing': 'Niedostępny materiał'}
+PERIOD_LABELS = {'24h': '24 godziny', '7d': '7 dni', '30d': '30 dni', 'all': 'Cała dostępna historia'}
+METRIC_LABELS = {
+    'attempts': 'Wszystkie próby', 'ok': 'Udane', 'failed': 'Błędy', 'interrupted': 'Przerwane',
+    'running': 'W toku', 'partial': 'Częściowe', 'paused': 'Wstrzymane',
+    'message_handled_new': 'Nowe z obsłużoną wersją', 'message_waiting': 'Nowe w oczekiwaniu',
+    'create': 'Utworzone', 'update': 'Zmienione', 'cancel': 'Odwołane',
+    'external': 'Zmiany poza aplikacją', 'human_decision': 'Decyzje rodzica',
+    **{kind + '_' + metric: label + ' · ' + name.lower()
+       for kind, label in KINDS.items() if kind != 'missing'
+       for metric, name in [('new', 'Nowe'), ('changed', 'Zmienione'), ('processed', 'Przetworzone')]},
+}
+FACT_LABELS = {**METRIC_LABELS, 'new': 'Pierwszy odczyt', 'changed': 'Nowa wersja',
+               'supports': 'Powiązanie z terminem', 'processed': 'Przetworzono',
+               'create': 'Utworzono wpis', 'update': 'Zmieniono wpis', 'cancel': 'Odwołano wpis',
+               'external': 'Zmiana poza aplikacją', 'human_decision': 'Decyzja rodzica'}
+TRIGGERS = {'timer': 'Z harmonogramu', 'manual': 'Ręcznie', 'unknown': 'Sposób uruchomienia nieznany'}
+REASONS = {
+    'Invalid or ambiguous event date; manual correction required.': 'Uzupełnij datę i sprawdź godziny.',
+    'Source quote is missing or does not match the message text.': 'Brakuje zgodnego cytatu. Sprawdź treść źródła.',
+    'Cancellation requires manual review; no automatic deletion.': 'Potwierdź odwołanie, aby usunąć wpis.',
+    'Another school event starts at the same time; confirm duplicate, overlap, or update.':
+        'Inny termin zaczyna się o tej samej porze. Sprawdź, czy to dwa różne wydarzenia.',
+    'Choose one alternative from the complete offer group.': 'Wybierz jeden z dostępnych terminów.',
+    'Date or meaning needs confirmation.': 'Sprawdź datę i treść propozycji.',
+    'Extra activity or unclassified participation requires confirmation.': 'Potwierdź udział w zajęciach.',
+    'Past date: no calendar write.': 'Termin już minął.',
+    'Another alternative was chosen.': 'Wybrano inny termin.',
+    'Entire offer rejected by the user.': 'Odrzucono całą ofertę.',
+    'Target event is not owned by this application.': 'Nie można potwierdzić, że wpis należy do aplikacji.',
+    'Source content retention expired; explicit review required.': 'Minął okres przechowywania treści.',
+    'This message offers an optional activity or requires sign-up; participation must be confirmed.':
+        'Udział wymaga potwierdzenia lub osobnego zapisu.',
+    'This source already has an event; confirm whether this is a new date or an update.':
+        'To źródło ma już wpis. Sprawdź, czy podano nowy termin.',
+}
+
+
+def link(path, identity=None, *, anchor=None, **params):
+    if identity is not None:
+        path += '/' + quote(str(identity), safe='')
+    query = urlencode({k: v for k, v in params.items() if v is not None})
+    return path + ('?' + query if query else '') + ('#' + quote(anchor, safe='') if anchor else '')
+
+
+def row_id(identity):
+    return 'row-' + digest(identity)[:24]
+
+
+def review_url(view, aid, size):
+    target = decision_target(view, aid, size)
+    if target:
+        return link('/review', offset=target[0], anchor=target[1])
+    return None
+
+
+def display_title(value, due_at=None):
+    title = str(value or '').strip()
+    if due_at:
+        due = local(due_at)
+        if due:
+            title = title.removesuffix(due.strftime(' — do %H:%M')).rstrip()
+    return re.sub(r'^(?:\[(?:Librus|Szkoła)\]\s*)+', '', title) or 'Termin do ustalenia'
+
+
+def day_heading(day, now):
+    local = date.fromisoformat(day)
+    delta = (local - now.astimezone(WARSAW).date()).days
+    return dict(number=local.day, month=MONTHS[local.month - 1], year=local.year,
+                weekday=WEEKDAYS[local.weekday()], relative={0: 'Dziś', 1: 'Jutro', -1: 'Wczoraj'}.get(delta))
+
+
+def local(value):
+    try:
+        return as_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def wall_time(value):
+    when = local(value)
+    if not when:
+        return 'Brak godziny'
+    stamp = when.strftime('%H:%M')
+    if when.replace(fold=0).utcoffset() != when.replace(fold=1).utcoffset():
+        stamp += ' ' + when.tzname()
+    return stamp
+
+
+def when_label(item, full=True):
+    start, end = local(item.get('start')), local(item.get('end'))
+    due = local(item.get('due_at'))
+    if not start:
+        return 'Brak daty rozpoczęcia'
+    day = start.strftime('%d.%m.%Y')
+    prefix = day + ', ' if full else ''
+    if due:
+        return prefix + 'do ' + wall_time(item['due_at'])
+    if item.get('all_day'):
+        if end and (end.date() - start.date()).days > 1:
+            return day + ' – ' + (end.date() - timedelta(days=1)).strftime('%d.%m.%Y') + ' włącznie'
+        return prefix + 'cały dzień'
+    text = prefix + wall_time(item['start'])
+    if end:
+        text += ' – ' + (end.strftime('%d.%m.%Y, ') if end.date() != start.date() else '') + wall_time(item['end'])
+    return text
+
+
+def activity_window(query, now):
+    if any(len(query.getlist(key)) > 1 for key in ('at', 'period', 'metric', 'run_id')):
+        raise ValueError()
+    period, metric, run_id = query.get('period', '24h'), query.get('metric'), query.get('run_id')
+    if (period not in PERIODS or metric is not None and metric not in METRICS
+            or run_id is not None and not re.fullmatch('[a-zA-Z0-9_-]{1,128}', run_id)):
+        raise ValueError()
+    at = datetime.fromisoformat(query['at'].replace('Z', '+00:00')) if 'at' in query else now
+    if at.tzinfo is None or at.astimezone(timezone.utc) > now.astimezone(timezone.utc) or at.year < 1970:
+        raise ValueError()
+    return dict(at=at, period=period, metric=metric, run_id=run_id)
+
+
+def delivery(case):
+    label = DELIVERIES[case['delivery']]
+    if case['delivery'] == 'review':
+        return {'cancel': 'Odwołanie do potwierdzenia', 'update': 'Zmiana do sprawdzenia'}.get(case['kind'], label)
+    return label
+
+
+def fact_link(view, fact):
+    subject = fact['subject']
+    if fact['source_kind'] in KINDS:
+        source = view['source_by_id'].get(subject)
+        if source:
+            return link('/sources', subject, anchor='detail'), source.get('title') or KINDS[source['kind']]
+    if fact['source_kind'] == 'group':
+        group = next((g for g in view['groups'] if g['id'] == subject), None)
+        if group:
+            return link('/messages', group['message_id'], anchor='detail'), 'Oferta z terminami'
+    aid = view['by_event'].get(subject) or view['by_proposal'].get(subject)
+    if aid and aid in view['by_action']:
+        return link('/actions', aid, anchor='detail'), display_title(view['by_action'][aid]['title'])
+    return None
+
+
+def timeline_slots(data):
+    """Equal elapsed-time bins. A blank means no recorded attempt, not a timer failure."""
+    start = datetime.fromisoformat(data['start'])
+    step = (datetime.fromisoformat(data['at']) - start) / 24
+    slots = [dict(begin=(start + step * index).isoformat(), end=(start + step * (index + 1)).isoformat(),
+                  count=0, latest=None, problem=False) for index in range(24)]
+    for run in data['runs']:
+        elapsed = datetime.fromisoformat(run['started_at']) - start
+        # Like the counters, each interval is open on the left and closed on the right.
+        slot = slots[max(0, (elapsed - timedelta(microseconds=1)) // step)]
+        slot['count'] += 1
+        slot['latest'] = slot['latest'] or run
+        slot['problem'] |= run['result'] in ('failed', 'interrupted', 'partial')
+    return slots
+
+
+def prepare_agenda(view, page_size):
+    for case in view['by_action'].values():
+        case['decision_url'] = review_url(view, case['id'], page_size)
+    for source in view['sources']:
+        source['cases'] = [view['by_action'][aid] for aid in source['action_ids']]
+        source['decisions'] = list(dict.fromkeys(c['decision_url'] for c in source['cases'] if c['decision_url']))
+        if source.get('deleted'):
+            outcome = 'Usunięto u źródła'
+        elif source.get('retained'):
+            outcome = 'Treść wygasła'
+        elif source['status'] in ('failed', 'analysis_failed', 'fetch_failed'):
+            outcome = 'Analiza niepełna'
+        elif source['status'] in ('pending', 'fetch_pending', 'analysis_pending'):
+            outcome = 'Czeka na analizę'
+        elif source['decisions']:
+            outcome = 'Do sprawdzenia'
+        elif source.get('outcome') in ('linked', 'enriched', 'added'):
+            outcome = {'added': 'Dodano', 'linked': 'Powiązano', 'enriched': 'Uzupełniono'}[source['outcome']]
+        elif any(c['delivery'] == 'missing' for c in source['cases']):
+            outcome = 'Brak aktualnego powiązania'
+        elif source['cases'] and all(c['delivery'] == 'ignored' for c in source['cases']):
+            outcome = 'Pominięto'
+        elif source['cases']:
+            outcome = 'Rozpoznano termin'
+        elif source.get('outcome') == 'review':
+            outcome = 'Niejasność bez aktywnej decyzji'
+        elif source.get('outcome') == 'ignored':
+            outcome = 'Pominięto'
+        elif source.get('analyzed_at') or source['status'] == 'analyzed':
+            outcome = 'Przetworzono bez działania'
+        else:
+            outcome = 'Brak wyniku analizy'
+        source['result'] = outcome
+
+
+def source_page(view, *, messages, kind, offset, source_id, from_action):
+    selected = view['source_by_id'].get(source_id)
+    if selected and selected['kind'] != 'message':
+        messages = False
+    if selected and kind and selected['kind'] != kind:
+        kind = None
+    base = '/messages' if messages else '/sources'
+    items = view['messages'] if messages else [s for s in view['sources'] if not kind or s['kind'] == kind]
+    if selected and selected not in items[offset:offset + 50]:
+        offset = next((i // 50 * 50 for i, item in enumerate(items) if item['id'] == source_id), 0)
+    rows = items[offset:offset + 50]
+    for source in rows:
+        key = source['upstream_id'] if messages else source['id']
+        source['url'] = link(base, key, kind=kind, offset=offset, anchor='detail')
+    back = link(base, kind=kind, offset=offset, anchor=row_id(source_id) if selected else 'directory')
+    parent = view['by_action'].get(from_action) if selected and from_action in selected['action_ids'] else None
+    return dict(section=base[1:], selected_source=selected, source_items=rows,
+                source_kind=kind, source_offset=offset, source_total=len(items), back=back,
+                previous=link(base, kind=kind, offset=max(0, offset-50), anchor='directory') if offset else None,
+                following=link(base, kind=kind, offset=offset+50, anchor='directory') if offset+50 < len(items) else None,
+                parent=parent, source_groups=[g for g in view['groups']
+                                             if selected and view['by_message'].get(g['message_id']) == source_id])

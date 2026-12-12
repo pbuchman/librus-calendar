@@ -2,7 +2,8 @@ from test_support import TEST_CONFIG
 import unittest
 import tempfile
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
+from threading import RLock
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
@@ -12,9 +13,70 @@ from test_review_forms import ProposalInputs
 
 class FakeStore:
     def __init__(self):
+        self.lock = RLock()
+        self.db = None
         self.paused = True
         self.decisions = []
         self.requested = False
+    def collection_gap_history(self):
+        return {'open': [], 'recovered': []}
+
+    @contextmanager
+    def _group_snapshot(self):
+        # Give middleware, diagnostics and OAuth doubles the actual read schema.
+        # All SQL stays in a disposable store. Nested reads share the same view.
+        from app.core import AppStore
+        if self.db is not None:
+            yield
+            return
+        with tempfile.TemporaryDirectory() as folder, closing(
+                AppStore(Path(folder) / 'panel.sqlite3', config=TEST_CONFIG)) as fixture:
+            for message in self.list_messages():
+                fixture.save_message(message)
+            self._setting = fixture._setting
+            self._proposal = fixture._proposal
+            self.db = fixture.db
+            try:
+                with self.db:
+                    self._seed_panel()
+                yield
+            finally:
+                self.db = None
+
+    def _seed_panel(self):
+        stamp = '2026-10-08T08:00:00+00:00'
+        db = self.db
+        for item in getattr(self, 'items', ()):
+            db.execute("""INSERT INTO sources(id,kind,upstream_id,learner_id,payload,content_hash,
+                         published_at,fetched_at,status,outcome,reason) VALUES (?,?,?,'demo',?,?,?,?,?,?,?)""",
+                       (item['id'], item['kind'], item['id'], json.dumps(item), item['content_hash'],
+                        item['published_at'], stamp, item['status'], item.get('outcome'), item.get('reason')))
+        proposals = {item['id']: item for item in self.list_proposals(limit=500)}
+        for group in self.list_proposal_groups():
+            proposals.update({member['id']: member for member in group['members']})
+        for aid in {a for item in getattr(self, 'items', ()) for a in item.get('action_ids', [])}:
+            action = self.get_action(aid)
+            if not action:
+                continue
+            active = next((p for p in proposals.values() if p.get('canonical_action_id') == aid), None)
+            if not active:
+                pid = action['proposal_id']
+                proposals[pid] = {**action['payload'], **proposals.get(pid, {}), 'id': pid,
+                                  'status': action['status'], 'message_id': 'm1', 'canonical_action_id': aid}
+            db.execute('INSERT INTO canonical_decisions VALUES (?,?,?)', (aid, json.dumps(action['decision']), stamp))
+            for ref in action['source_links']:
+                db.execute("INSERT INTO action_sources VALUES (?,?,'current-hash',?,?,?)",
+                           (aid, ref['source_id'], ref.get('source_quote', ''), ref['relation'], stamp))
+        for pid, item in proposals.items():
+            db.execute("INSERT INTO proposals VALUES (?,?,'fixture',?,?,?,?,NULL)",
+                       (pid, item['message_id'], json.dumps(item), item['status'], stamp, stamp))
+            db.execute('INSERT INTO canonical_actions VALUES (?,?,?,?,?)',
+                       (item.get('canonical_action_id') or pid, pid, json.dumps(item), item['status'], stamp))
+        for index, event in enumerate(self.list_events()):
+            eid = event.get('id', f'event-{index}')
+            db.execute("INSERT INTO events VALUES (?,?,'m1',?,?,'fp','marker',?,'active')",
+                       (eid, TEST_CONFIG.calendar_id, eid, json.dumps(event['snapshot']), stamp))
+
     def status(self):
         return dict(messages=1, events=0, proposals_review=1, proposals_pending=0,
                     operations_unknown=0, writes_paused=self.paused, last_sync=None, last_error=None,
@@ -37,7 +99,7 @@ class FakeStore:
                       status='review',review_reason='Odwołano',source_quote='Nie jedziemy',start='',end='')]
         return [item for item in items if status is None or item['status'] == status]
     def get_proposal(self, key):
-        return next((item for item in self.list_proposals() if item['id'] == key), None)
+        return next((item for item in self.list_proposals(limit=500) if item['id'] == key), None)
     def set_writes_paused(self, paused):
         self.paused = paused
     def review_snapshot(self, key):
@@ -336,6 +398,10 @@ class RealStoreIntegrationTests(unittest.TestCase):
                 "VALUES (?,'target','synthetic',?,?,'2026-11-19','2026-11-19')",
                 ((f'newer-{index}', payload, newer_status) for index in range(100)),
             )
+            db = store.db
+            db.execute("UPDATE proposals SET source_hash=(SELECT payload_hash FROM messages WHERE id='target') WHERE id LIKE 'newer-%'")
+            db.execute("""INSERT INTO canonical_actions SELECT id,id,payload,status,updated_at
+                          FROM proposals WHERE id LIKE 'newer-%'""")
         client = self.enterContext(TestClient(
             create_app(store, lambda: None, allow_local=True, config=TEST_CONFIG),
             base_url='http://testserver', client=('127.0.0.1', 1234),
@@ -346,20 +412,20 @@ class RealStoreIntegrationTests(unittest.TestCase):
         _, client, endpoint = self.review_backlog('ignored')
         self.assertNotIn(endpoint.rsplit('/', 1)[1], {p['id'] for p in client.get('/api/proposals').json()})
         page = client.get('/review')
-        self.assertIn('Do sprawdzenia <span>1</span>', page.text)
+        self.assertIn('Decyzje <span class="count">1</span>', page.text)
         self.assertIn(f'action="{endpoint}"', page.text)
-        self.assertNotIn('Wszystko sprawdzone', page.text)
+        self.assertNotIn('Brak otwartych decyzji', page.text)
 
     def test_more_than_a_hundred_open_proposals_can_be_reached(self):
         _, client, endpoint = self.review_backlog('review')
         first = client.get('/review')
-        self.assertIn('Do sprawdzenia <span>101</span>', first.text)
+        self.assertIn('Decyzje <span class="count">101</span>', first.text)
         self.assertNotIn(f'action="{endpoint}"', first.text)
         self.assertIn('href="/review?offset=100"', first.text)
         second = client.get('/review?offset=100')
         self.assertIn(f'action="{endpoint}"', second.text)
         self.assertIn('href="/review?offset=0"', second.text)
-        self.assertNotIn('Wszystko sprawdzone', second.text)
+        self.assertNotIn('Brak otwartych decyzji', second.text)
 
     def test_older_proposal_approval_and_rejection_use_exact_id(self):
         for choice, status, flag in (('approve', 'pending', 'user_approved'),

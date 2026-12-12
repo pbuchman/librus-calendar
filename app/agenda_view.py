@@ -18,7 +18,9 @@ def _instant(value):
 
 
 def _point(value):
-    return value.get('dateTime') or value.get('date') if isinstance(value, dict) else value
+    if isinstance(value, dict):
+        return value.get('dateTime') or value.get('date_time') or value.get('date')
+    return value
 
 
 def _confirmed(event, owner, operation):
@@ -30,11 +32,12 @@ def _confirmed(event, owner, operation):
         observed = review.get('result', {}).get('snapshot') or {}
         if observed.get('id') == event['id']:
             snap = observed
-    start = _point(snap.get('start'))
+    start = _point(snap.get('start') or snap.get('start_time') or snap.get('start_date'))
     # A pending correction must never lend its proposed deadline to an older entry.
     due = owner.get('due_at') if owner.get('start') == start else None
     return dict(title=snap.get('summary') or snap.get('title') or 'Wpis w kalendarzu',
-                start=start, end=_point(snap.get('end')), all_day=len(str(start)) == 10, due_at=due,
+                start=start, end=_point(snap.get('end') or snap.get('end_time') or snap.get('end_date')),
+                all_day=len(str(start)) == 10, due_at=due,
                 temporal_kind=owner.get('temporal_kind'), observed_at=event['updated_at'],
                 state=event['state'], event_id=event['id'])
 
@@ -129,7 +132,7 @@ def _links(db, proposals, owners, by_message):
 
 def _evidence(item, links, sources):
     versions = {v['source_id']: digest(v) for v in item.get('agenda_source_versions') or ()}
-    refs = {r['source_id']: r['source_hash'] for r in item.get('agenda_sources') or ()}
+    refs = {r['source_id']: r.get('source_hash') for r in item.get('agenda_sources') or ()}
     materials = []
     for sid, link in links.items():
         source = sources.get(sid)
@@ -161,6 +164,8 @@ def _decision(value):
                        ('user_edited', 'edit'), ('user_approved', 'approve')):
         if data.get(flag) is True:
             return name
+    if value.get('action') or value.get('decision'):
+        return value.get('decision') or value.get('action')
     return None
 
 
@@ -303,6 +308,9 @@ def _project(store, at):
                     evidence=[src['quote'] for src in materials if src.get('quote')],
                     reason=reasons.get(pid) or item.get('review_reason'), status=item['status'],
                     preference_count=len(preference.get('example_ids', [])), group_id=group['id'] if group else None,
+                    optional=item.get('optional'), confidence=item.get('confidence'),
+                    automatic=bool(item.get('agenda_plan_id') and not _decision(item)
+                                   and item['status'] in ('pending', 'applied')),
                     history=[dict(id=p['id'], title=p.get('title'), start=p.get('start'), end=p.get('end'),
                                   status=p['status'], decision=intents.get(p['id']) or _decision(p),
                                   reason=reasons.get(p['id']),
@@ -337,7 +345,13 @@ def _project(store, at):
         group = membership.get(pid)
         if group and (group['status'] != 'selected' or group['selected_proposal_id'] != pid):
             continue
-        decisions.append(_card('proposal', pid, [aid], proposal=item, case=case, created_at=item['created_at'],
+        review = store.review_snapshot(pid)
+        if not review or review.get('_stale') or case['delivery'] == 'unknown':
+            if case['delivery'] != 'unknown':
+                case['delivery'] = 'missing'
+            issues.append(case)
+            continue
+        decisions.append(_card('proposal', pid, [aid], proposal=review, case=case, created_at=item['created_at'],
                                selected_for_offer=bool(group)))
     decisions.sort(key=lambda c: c['id'])
     decisions.sort(key=lambda c: _instant(c['created_at']) or at, reverse=True)

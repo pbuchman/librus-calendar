@@ -1,0 +1,44 @@
+
+<section class="source-health full-panel" aria-label="Stan źródeł">
+  <div class="section-title"><h2>Źródła Librusa</h2></div>
+  <div class="source-health-grid">
+    {% for kind, label in source_kinds.items() %}
+    {% set health = (source_health.health or {}).get(kind, {}) %}
+    {% set counts = (source_health.counts or {}).get(kind, {}) %}
+    {% set coverage = (status.collection or {}).get('coverage', {}).get(kind) %}
+    <article>
+      <strong>{{ label }}</strong>
+      <p>Ostatnie pełne pobranie: {{ health.last_successful_fetch|human_date }}</p>
+      {% if coverage %}
+      <p>Pełne: {{ coverage.complete }} · Częściowe: {{ coverage.partial }} · Pominięte: {{ coverage.skipped }}</p>
+      {% if not coverage.list_complete %}<p>Liczba pozostałych pozycji nieznana.</p>{% endif %}
+      {% endif %}
+      <small>Do planowania: {{ counts.active_pending|default(counts.pending)|default('Brak danych') }} · Błędy: {{ counts.failed|default('Brak danych') }}</small>
+      {% if health.last_error %}<p class="error">{{ health.last_error }}</p>{% endif %}
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% if gap_history and (gap_history.open or gap_history.recovered) %}
+<section class="full-panel source-health" aria-label="Problemy z danymi">
+  {% for heading, rows in [('Otwarte problemy', gap_history.open), ('Ostatnio odzyskane', gap_history.recovered)] if rows %}
+  <div class="section-title"><h2>{{ heading }}</h2></div>
+  {% if loop.first and gap_history.open and status.collection and status.collection.open > rows|length %}
+  <p>Widoczne: {{ rows|length }} z {{ status.collection.open }} otwartych problemów.</p>
+  {% endif %}
+  <div class="source-health-grid">
+    {% for gap in rows %}
+    <article>
+      <strong>{{ source_kinds.get(gap.kind) or {'librus_login':'Dostęp do Librusa', 'librus_read':'Odczyt Librusa', 'calendar_read':'Odczyt Google Calendar', 'delivery':'Dostarczenie wpisu', 'planner':'Planowanie'}.get(gap.kind, 'Synchronizacja') }}</strong>
+      {% if gap.source_id %}<a href="/sources/{{ gap.source_id|urlencode }}">Otwórz źródło</a>{% endif %}
+      <p>{{ gap.code }}{% if gap.fields %} · {{ gap.fields|join(', ') }}{% endif %}</p>
+      <p>Pierwsza próba: {{ gap.first_at|human_date }}<br>Ostatnia próba: {{ gap.last_at|human_date }}<br>Liczba prób: {{ gap.attempts }}</p>
+      {% if gap.recovered_at %}<p>Odzyskano: {{ gap.recovered_at|human_date }}</p>
+      {% elif gap.blocking %}<p>Blokuje pobranie danych, decyzję lub zapis.</p>
+      {% else %}<p>Brak opcjonalnych szczegółów.</p>{% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

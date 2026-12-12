@@ -36,6 +36,13 @@ class ActivityViewTests(unittest.TestCase):
     def view(self, period='24h', at=None, **fields):
         return activity_view(self.store, at=at or self.at, period=period, sync_minute=15, **fields)
 
+    def test_repeated_content_is_waiting_until_the_latest_observation_was_handled(self):
+        for kind, version in [('new', 'a'), ('processed', 'a'), ('changed', 'b'), ('changed', 'a')]:
+            self.fact(self.at, kind, 'return', version)
+        self.assertEqual(self.view()['counts']['message_waiting'], 1)
+        self.fact(self.at, 'processed', 'return', 'a', key='confirmed-again')
+        self.assertEqual(self.view()['counts']['message_handled_new'], 1)
+
     def test_daily_summary_has_exact_members(self):
         for index in range(24):
             stamp = self.at - timedelta(hours=23 - index, minutes=5)
