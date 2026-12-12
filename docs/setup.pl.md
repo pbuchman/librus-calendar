@@ -8,6 +8,20 @@ Model i poziom rozumowania ustawia się w prywatnym pliku dostawcy. Aplikacja sa
 
 Prywatne `config.json`, `credentials.json`, `web.env` i `monitor.env` przechowuj w `$HOME/.config/librus-calendar`, w katalogu 0700 i plikach 0600. Baza pozostaje w `$HOME/.local/share/librus-calendar`. `deploy/config.json.example` dokumentuje ustawienia. Ustaw dokładny kalendarz, właściciela, konektor, właściciela Tailscale i dozwolony host; produkcyjne `allow_local` ma pozostać `false`. Automatyczne kopie bazy są celowo wyłączone przez `backup_enabled=false`. Nigdy nie zapisuj haseł w argumentach poleceń ani repozytorium.
 
+## Opcjonalne raportowanie błędów do SentryBox
+
+Zapisz `sentrybox.json` obok konfiguracji instancji, w katalogu właściciela o uprawnieniach `0700`. Użyj zwykłego pliku właściciela o uprawnieniach `0600`. Wpisz przydzielony DSN HTTPS w prywatnym edytorze i ustaw `environment` na `staging` lub `prod`. Poniższe dane są fikcyjne.
+
+```json
+{"dsn": "https://FictionalIngress@collector.example.test/1", "environment": "staging"}
+```
+
+Usługa WWW i każdy zwykły proces synchronizacji odczytują plik przy starcie. Usunięcie go wyłącza wysyłkę po następnym uruchomieniu WWW lub synchronizacji. Nieczytelny lub niepoprawny plik wyłącza raportowanie i daje ogólne ostrzeżenie w lokalnych logach.
+
+Raporty obejmują nieobsłużone błędy panelu i API, błędy uruchomienia synchronizacji, błędy zapisu uprawnień Google OAuth oraz nieudane, przerwane lub technicznie niekompletne synchronizacje. Zawierają kategorie błędów, etapy, szablony ścieżek, wersję wdrożenia, wybrane lokalizacje w kodzie i losowy identyfikator przebiegu zapisany jako `request_id`. Treść żądań, opisy wyjątków, dane szkolne i kalendarzowe oraz dane uwierzytelniające nie trafiają do raportu. Same zaległości, tryb próbny, demo ani polecenia administracyjne nie wysyłają raportów. Każdy raport ma jedną krótką próbę wysłania przez HTTPS bez przekierowań. Niedostępny kolektor powoduje ogólne ostrzeżenie. Raport przebiegu jest wysyłany po zwolnieniu jego blokady.
+
+## Wdrożenie pakietu
+
 Kod produkcyjny jest instalowany jako pakiet w `$HOME/.local/lib/librus-calendar/releases/FULL_SHA/.venv`. Dowiązanie `current` wybiera wersję. Checkout do rozwoju jest osobny; Każde polecenie uruchamiane Pythonem pakietu, także ręczne status/sync i administracja, musi zawierać `-I`: katalog roboczy, odziedziczony PYTHONPATH i user site nie mogą zastąpić kodu wdrożenia. Jednostki systemd wymuszają `-I`.
 
 ```sh

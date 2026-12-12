@@ -83,9 +83,10 @@ def reanalyze_cached(state_path, message_ids, *, apply=False, runtime_factory=No
 
 class SyncController:
     def __init__(self, store, client=None, runtime=None, max_messages=100, history_days=30,
-                 *, client_factory=None, runtime_factory=None, timeout_seconds=45*60):
+                 *, client_factory=None, runtime_factory=None, timeout_seconds=45*60, failure_observer=None):
         self.store, self.client, self.runtime = store, client, runtime
         self.client_factory, self.runtime_factory = client_factory, runtime_factory
+        self.failure_observer = failure_observer
         self.timeout_seconds = min(max(float(timeout_seconds), 0.01), 45*60)
         self.max_messages = min(max(int(max_messages), 1), 100)
         self.history_days = min(max(int(history_days), 1), 30)
@@ -382,14 +383,20 @@ class SyncController:
                     incidents.checkpoint('sync', 'retention')
                     result['retention'] = prune_state(self.store, days=self.history_days, apply=True, current=current)
         except SyncInterrupted as error:
+            if self.failure_observer is not None:
+                self.failure_observer(error)
             result.update(status='interrupted', error_code=error.code, error_stage=self.stage)
             if not dry_run:
                 self.store.recover_interrupted()
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit) as error:
+            if self.failure_observer is not None:
+                self.failure_observer(error)
             result.update(status='interrupted', error_code='sync_interrupted', error_stage=self.stage)
             if not dry_run:
                 self.store.recover_interrupted()
         except Exception as error:
+            if self.failure_observer is not None:
+                self.failure_observer(error)
             result.update(status='failed', error_code=error_code(error, self.stage), error_stage=self.stage)
             if not dry_run:
                 self.store.recover_interrupted()
@@ -585,6 +592,8 @@ class SyncController:
             self.recovery.add('planner')
             self._qualify_collection_gaps(current)
         except Exception as error:
+            if self.failure_observer is not None:
+                self.failure_observer(error)
             if error_code(error, 'analysis') != 'agenda_learner_unverified':
                 self.impact.add('calendar_read' if planner.phase in ('calendar_snapshot', 'calendar_recheck') else 'planner')
             result.update(status='partial', analysis_failures=1,

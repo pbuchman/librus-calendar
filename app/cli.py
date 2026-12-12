@@ -63,6 +63,14 @@ def main(argv=None, *, config=None):
     os.umask(0o077)
     store = None
     startup_stage = 'configuration'
+    sentrybox = controller = None
+    sync_completed = False
+
+    def report_startup(code, error):
+        if sentrybox is not None and not sync_completed:
+            sentrybox.capture('sync', code, stage=getattr(controller, 'stage', startup_stage),
+                              run_id=getattr(controller, 'run_id', None), error=error)
+
     try:
         if args.command == 'sync-diagnostics':
             from .incidents import read_incident
@@ -79,7 +87,10 @@ def main(argv=None, *, config=None):
                 return 2
             print(json.dumps(report, ensure_ascii=True, indent=2))
             return 0
-        from .instance import build_runtime, load_instance
+        from .instance import build_runtime, instance_directory, load_instance
+        if args.command == 'sync' and not args.dry_run and os.environ.get('LIBRUS_INSTANCE', 'production') == 'production':
+            from .sentrybox import load_reporter
+            sentrybox = load_reporter(instance_directory(args.config))
         instance = load_instance(args.config, config=config)
         config = instance.config
         if args.command in ('reanalyze', 'metadata-refresh'):
@@ -182,18 +193,26 @@ def main(argv=None, *, config=None):
                 scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') in {
                     'librus-sync.timer', 'librus-calendar-dev-sync.timer',
                 }
-                result = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
-                                        max_messages=getattr(args, 'limit', 100)).run(
-                                            dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)
+                controller = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
+                                            max_messages=getattr(args, 'limit', 100),
+                                            failure_observer=sentrybox.observe_sync_failure if sentrybox is not None else None)
+                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)
+                sync_completed = True
+                if sentrybox is not None:
+                    sentrybox.capture_sync(result, stage=getattr(controller, 'stage', None),
+                                           impacted=bool(getattr(controller, 'impact', ())))
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 1 if result.get('status') in ('partial', 'failed', 'interrupted', 'review', 'already_running') else 0
-    except ConfigurationError:
+    except ConfigurationError as error:
+        report_startup('configuration_required', error)
         print(json.dumps({'status': 'configuration_required', 'stage': startup_stage, 'private_response_logged': False}))
         return 2
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        report_startup('missing_private_file', error)
         print(json.dumps({'status': 'missing_required_private_file', 'stage': startup_stage, 'credentials_logged': False}))
         return 2
     except Exception as error:
+        report_startup('operation_failed', error)
         print(json.dumps({'status': 'failed', 'stage': startup_stage, 'error_type': type(error).__name__ if type(error) in (ValueError, OSError, RuntimeError) else 'other', 'private_response_logged': False}))
         return 1
     finally:
