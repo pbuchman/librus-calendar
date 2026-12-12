@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from .core import AppStore, WARSAW, analysis_metadata, as_datetime, digest, utcnow
-from . import incidents
+from . import activity, incidents
 from .health_state import ERROR_CODES, error_code, collection_attempt
 
 DISCOVERY_CURSOR_VERSION = '3'
@@ -328,7 +328,7 @@ class SyncController:
                 'messages': [{'message_id': str(mid), 'status': 'refused',
                               'reason': 'Use the complete agenda preview; cached subset analysis is retired.'} for mid in message_ids]}
 
-    def run(self, dry_run=False, current=None, *, scheduled=False):
+    def run(self, dry_run=False, current=None, *, scheduled=False, trigger='unknown'):
         current = current or datetime.now(WARSAW)
         lock_path = self.store.path.parent/'sync.lock'
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -338,11 +338,12 @@ class SyncController:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'status': 'already_running'}
-            self.run_id = self.store.start_sync_run()
+            self.run_id = self.store.start_sync_run(trigger=trigger, preview=dry_run)
             self.stage = 'starting'
             started = time.monotonic()
             self._run_deadline = started + self.timeout_seconds
-            with incidents.recording(self.store, self.run_id, lambda: self.stage):
+            with (incidents.recording(self.store, self.run_id, lambda: self.stage),
+                  activity.run_context(self.run_id, preview=dry_run)):
                 return self._run_locked(dry_run, current, started, scheduled)
         finally:
             os.close(fd)

@@ -289,7 +289,7 @@ class SourceStoreMixin:
             self.db.execute('INSERT OR IGNORE INTO canonical_actions VALUES (?,?,?,?,?)',(event['proposal_id'],event['proposal_id'],json.dumps(item,ensure_ascii=False),'applied',event['updated_at']))
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('source_schema_version','1')")
 
-    def _mirror_message_source(self, row):
+    def _mirror_message_source(self, row, *, observed=False):
         from .core import utcnow
         data = json.loads(row['payload'])
         if self.db.execute("SELECT 1 FROM sources WHERE id=? AND kind<>'message'",(row['id'],)).fetchone():
@@ -315,6 +315,10 @@ class SourceStoreMixin:
              payload['published_at'], None, fetch_stamp, row['analyzed_at']))
         if changed:
             self.db.execute('UPDATE sources SET content_since=? WHERE id=?', (fetch_stamp, sid))
+            if observed:
+                from . import activity
+                activity.observed(self.db, dict(payload, status=state, content_hash=row['payload_hash']),
+                                  first=previous is None, stamp=fetch_stamp)
 
     def _register_legacy_action(self, row):
         from .core import utcnow
@@ -507,6 +511,9 @@ class SourceStoreMixin:
                 self.db.execute('INSERT INTO sources(id,kind,upstream_id,learner_id,payload,content_hash,status,deleted,published_at,updated_at,fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,content_hash=excluded.content_hash,status=excluded.status,deleted=excluded.deleted,published_at=excluded.published_at,updated_at=excluded.updated_at,fetched_at=excluded.fetched_at,last_error=NULL',
                     (payload['id'],payload['kind'],payload['upstream_id'],learner_id,json.dumps(payload,ensure_ascii=False),hashed,state,int(payload['deleted']),payload.get('published_at'),payload.get('updated_at'),stamp))
                 if is_changed:
+                    from . import activity
+                    activity.observed(self.db, dict(payload, status=state, content_hash=hashed),
+                                      first=row is None, stamp=stamp)
                     self.db.execute('UPDATE sources SET content_since=? WHERE id=?',(stamp,payload['id']))
                     changed += 1
                     self.db.execute("UPDATE source_previews SET status='stale' WHERE source_id=? AND source_hash<>? AND status='ready'",(payload['id'],hashed))

@@ -10,6 +10,15 @@ from .core import AppStore
 from .config import ConfigurationError, load_config
 
 
+def sync_trigger(scheduled, unit):
+    """Only the system manager can attribute a run to a particular trigger."""
+    if scheduled and unit in {'librus-sync.timer', 'librus-calendar-dev-sync.timer'}:
+        return 'timer'
+    if scheduled and unit == 'librus-calendar-dev-sync.path':
+        return 'manual'
+    return 'unknown'
+
+
 def main(argv=None, *, config=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path)
@@ -190,13 +199,12 @@ def main(argv=None, *, config=None):
                 result = RebuildController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                            days=args.days).run()
             else:
-                scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') in {
-                    'librus-sync.timer', 'librus-calendar-dev-sync.timer',
-                }
+                trigger = sync_trigger(getattr(args, 'scheduled', False), os.environ.get('TRIGGER_UNIT'))
                 controller = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                             max_messages=getattr(args, 'limit', 100),
                                             failure_observer=sentrybox.observe_sync_failure if sentrybox is not None else None)
-                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)
+                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run,
+                                        scheduled=trigger == 'timer', trigger=trigger)
                 sync_completed = True
                 if sentrybox is not None:
                     sentrybox.capture_sync(result, stage=getattr(controller, 'stage', None),

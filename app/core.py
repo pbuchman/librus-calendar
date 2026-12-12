@@ -10,6 +10,7 @@ import stat
 import threading
 import uuid
 from zoneinfo import ZoneInfo
+from . import activity
 from .health_state import ERROR_CODES, RESULTS, STAGES, PROBE_FIELDS, probe_metadata, read_connection_state
 
 WARSAW = ZoneInfo('Europe/Warsaw')
@@ -417,6 +418,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     self.db.execute('UPDATE operations SET payload=? WHERE id=?', (json.dumps(payload, ensure_ascii=False), row['id']))
 
             self._initialize_sources()
+            activity.install(self.db, utcnow())
             from .collection_gaps import ensure_schema
             ensure_schema(self.db)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_engine','simple-agenda')")
@@ -454,7 +456,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 if own_snapshot:
                     self.db.rollback()
 
-    def start_sync_run(self):
+    def start_sync_run(self, *, trigger='unknown', preview=False):
         """Only called under sync.lock, so older running rows are abandoned workers."""
         stamp = utcnow()
         with self.lock, self.db:
@@ -474,6 +476,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             self.db.execute('DELETE FROM sync_runs WHERE started_at<? AND finished_at IS NOT NULL', (cutoff,))
             run_id = uuid.uuid4().hex
             self.db.execute("INSERT INTO sync_runs(id,started_at,stage,result) VALUES (?,?,'starting','running')", (run_id, stamp))
+            activity.start(self.db, run_id, trigger, preview, cutoff)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('last_sync',?)", (stamp,))
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('sync_requested_at','')")
             return run_id
@@ -654,7 +657,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     if not self._can_relink_pending_approval(self._proposal(proposal)):
                         self.db.execute("UPDATE proposals SET status='ignored',updated_at=?,pending_since=NULL WHERE id=?", (utcnow(), proposal['id']))
                 self.db.execute("UPDATE operations SET status='review',last_error=?,updated_at=? WHERE proposal_id IN (SELECT id FROM proposals WHERE message_id=?) AND status='pending'", (MESSAGE_RELINK_REQUIRED, utcnow(), message_id))
-            self._mirror_message_source(self.db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone())
+            self._mirror_message_source(self.db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone(),
+                                        observed=True)
         return changed
 
     def fail_message(self, message_id, stage, error):
