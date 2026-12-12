@@ -27,6 +27,7 @@ first run the read-only planning POC, then replace the old engine after its acce
 ## Complexity, models and privacy
 
 - Do not add blind model verification, certificates, lexical semantic rules, graph/vector databases, per-candidate calls or dynamic provider retry matrices.
-- Delegate implementation with explicit scope and validation to the newest available SOL/high; xhigh needs bounded demonstrated difficulty. Keep runtime explicitly configured as gpt-6.1-sol/high; no ASTRA, max or ultra without a later explicit request.
+- Delegate implementation with explicit scope and validation. Check the host catalog and choose the newest available Sol in Codex or Sonnet (`model: sonnet`) in Claude Code at `high`. Use `xhigh` only for demonstrated difficulty in a bounded task. Astra in Codex, Opus (`model: opus`) in Claude Code and efforts `max` or `ultra` require a later explicit request. Report any unavailable model or effort.
+- Keep the application runtime explicitly configured as `gpt-6.1-sol/high` on both hosts. Worker selection does not change the planner or preference-learning model.
 - Show a failed POC's concrete bad input/output and narrow cause before changing it; use a few meaningful acceptance scenarios.
 - Keep real school data, credentials and deployment identifiers private; public examples are fictional. Read the installed Home Dev secrets policy for configuration/deployment. Do not create hourly Codex acceptance automations; keep the app hourly sync.
