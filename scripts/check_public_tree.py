@@ -47,6 +47,8 @@ LEGACY_COMMIT_TIPS = (
     '95aeb36524bfd0c193dfdd5925b94173c4f4ae5f',
     '351f7c2e683859b1484d5a62875462345352572d',
 )
+# GitHub generated the identity headers of the published PR #29 merge.
+HISTORICAL_IDENTITY_EXCEPTION = 'e92d5216c965db6f3799b3ca6702f1f041325ae7'
 IPV4 = re.compile(r'(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])')
 HOME_PATH = re.compile(r'(?:/Use' + r'rs/|/ho' + r'me/|[A-Za-z]:\\Users\\)'
                        r'(?!USER\b|example\b|runner\b)[^\s/\\"\'<>]+', re.I)
@@ -115,7 +117,7 @@ class Scanner:
         self.refs = 0
         self._scanned_blobs: set[str] = set()
 
-    def text_categories(self, text: str, project_email_offsets: frozenset[int] = frozenset()):
+    def text_categories(self, text: str, allowed_email_spans: frozenset[tuple[int, int]] = frozenset()):
         for pattern in self.patterns:
             start = text.casefold().find(pattern)
             if start >= 0:
@@ -129,7 +131,7 @@ class Scanner:
             if not SYNTHETIC.match(value) and not value.startswith(('$', '${', '{{', '<')):
                 yield 'credential-assignment', match.start()
         for match in EMAIL.finditer(text):
-            if match.start() in project_email_offsets and match.group() == PROJECT_COMMIT_EMAIL:
+            if match.span() in allowed_email_spans:
                 continue
             address = match.group().lower()
             domain = address.rsplit('@', 1)[1]
@@ -160,19 +162,21 @@ class Scanner:
     def add(self, location: str, category: str, line: int = 0):
         self.findings.add(Finding(self.safe_location(location), category, line))
 
-    def scan_text(self, location: str, text: str, project_email_offsets: frozenset[int] = frozenset()):
-        for category, offset in self.text_categories(text, project_email_offsets):
+    def scan_text(self, location: str, text: str, allowed_email_spans: frozenset[tuple[int, int]] = frozenset()):
+        for category, offset in self.text_categories(text, allowed_email_spans):
             self.add(location, category, text.count('\n', 0, offset) + 1)
 
     def scan_commit(self, commit: str, require_identity: bool):
         location = 'commit:' + commit[:12]
-        text = git(self.root, 'cat-file', 'commit', commit).decode('utf-8', errors='replace')
+        text = git(self.root, '--no-replace-objects', 'cat-file', 'commit', commit).decode('utf-8', errors='replace')
         headers, _, _ = text.partition('\n\n')
         identities = list(COMMIT_IDENTITY.finditer(headers))
-        project_email_offsets = frozenset(match.start('email') for match in identities
-                                          if match['email'] == PROJECT_COMMIT_EMAIL)
-        self.scan_text(location, text, project_email_offsets)
-        if require_identity and [match.groups() for match in identities] != [
+        historical_identity = (commit == HISTORICAL_IDENTITY_EXCEPTION
+                               and [match[1] for match in identities] == ['author', 'committer'])
+        allowed_email_spans = frozenset(match.span('email') for match in identities
+                                        if historical_identity or match['email'] == PROJECT_COMMIT_EMAIL)
+        self.scan_text(location, text, allowed_email_spans)
+        if require_identity and not historical_identity and [match.groups() for match in identities] != [
             ('author', PROJECT_COMMIT_EMAIL), ('committer', PROJECT_COMMIT_EMAIL),
         ]:
             self.add(location, 'commit-identity')
