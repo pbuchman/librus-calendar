@@ -457,6 +457,61 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertEqual(ledger, [tuple(row) for row in self.store.db.execute('SELECT * FROM agenda_processed_sources ORDER BY source_id')])
         self.assertEqual(runtime.writes, [])
 
+    def saved_cancellation_preview(self, aid, events, proposed=None):
+        from fastapi.testclient import TestClient
+        from app.web import create_app
+        from scripts.agenda_fixture import fixed_time
+
+        snapshot = self.snapshot(events)
+        change = item(snapshot, 'review', action_id=aid, action=proposed, review_change='cancel',
+                      reason='Nowy komunikat organizatora.')
+        before = self.store.db.total_changes
+        with fixed_time(NOW):
+            saved = materialize_plan(self.store, snapshot, plan(snapshot, [change]), events,
+                                     current=NOW, preview=True)
+        self.assertEqual(saved['status'], 'preview')
+        self.assertEqual(self.store.db.total_changes, before + 1)
+        app = create_app(self.store, lambda: self.fail('preview requested sync'),
+                         config=TEST_CONFIG, demo_mode=True, now=lambda: NOW)
+        with TestClient(app, client=('127.0.0.1', 50001)) as client:
+            for _ in range(2):
+                page = client.get('/preview')
+                self.assertEqual(page.status_code, 200)
+                self.assertNotIn('<form', page.text)
+                self.assertIn('Historyczny podgląd', page.text)
+        self.assertEqual(self.store.db.total_changes, before + 1)
+        card = page.text.split('<article class="planned"', 1)[1].split('</article>', 1)[0]
+        self.assertIn('Proponowane odwołanie', card)
+        self.assertIn('Podgląd nie odwołał wydarzenia', card)
+        self.assertIn('/actions/' + aid, card)
+        self.assertNotIn('Proponowana zmiana wobec obecnego działania', card)
+        return card
+
+    def test_preview_cancellation_without_action_uses_confirmed_event(self):
+        result, runtime, planner = self.apply(lambda snapshot: [item(snapshot)])
+        self.store.set_writes_paused(False)
+        self.execute_pending(runtime, planner)
+        card = self.saved_cancellation_preview(result['items'][0]['action_id'], runtime.events)
+        self.assertIn('Przynieść papier', card)
+        self.assertIn('12.03.2030', card)
+        self.assertEqual(len(self.store.list_events()), 1)
+        self.assertEqual([op['action'] for op in runtime.writes], ['create'])
+        self.assertEqual(self.store.pending_operations(), [])
+
+    def test_preview_cancellation_with_action_does_not_misidentify_calendar_entry(self):
+        event = self.inventory()
+        card = self.saved_cancellation_preview('existing-action', {event['id']:event}, action())
+        self.assertIn('Uroczystość', card)
+        self.assertIn('12.03.2030, 10:30', card)
+        self.assertNotIn('Przynieść papier', card)
+
+    def test_preview_cancellation_without_record_is_explicit(self):
+        result, runtime, _ = self.apply(lambda snapshot: [item(snapshot)])
+        card = self.saved_cancellation_preview(result['items'][0]['action_id'], runtime.events)
+        self.assertIn('Brak potwierdzonych danych wpisu do odwołania', card)
+        self.assertNotIn('Ostatni znany wpis', card)
+        self.assertEqual(runtime.writes, [])
+
     def approved_cancel(self):
         result, runtime, planner = self.apply(lambda snapshot: [item(snapshot)])
         self.store.set_writes_paused(False)

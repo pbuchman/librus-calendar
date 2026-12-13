@@ -890,6 +890,25 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       assert.match(await source.innerText(), /source_collection_incomplete/);
     }
     report('U07 12', 'Incomplete collection explained before expanding technical codes', {sources:3});
+    const events = await api('events');
+    await visit('/preview');
+    const cancellation = get('.planned').filter({hasText:'Organizator odwołał próbę.'});
+    for (const [width,height] of [[390,844],[1280,720]]) {
+      await size(width,height);
+      const text = await cancellation.innerText();
+      assert.match(text, /Proponowane odwołanie/);
+      assert.match(text, /Próba zespołu/);
+      assert.match(text, /07.03.2030, 16:00/);
+      assert.match(text, /Podgląd nie odwołał wydarzenia/);
+      assert.equal(await get('form').count(),0);
+      assert.ok(await get('.planned').filter({hasText:'Proponowana zmiana'}).count());
+      assert.ok(await get('.planned').filter({hasText:'Proponowany nowy termin'}).count());
+      report('UX07 44', 'Saved cancellation without action, separate change and creation previews', {forms:0});
+    }
+    await cancellation.locator('a[href^="/actions/"]').click();
+    await focusIs(get('#detail'));
+    assert.match(await get('#detail h1').innerText(), /Próba zespołu/);
+    assert.deepEqual(await api('events'),events);
     await visit('/activity');
     assert.equal(await get('[data-metric=interrupted] strong').textContent(),'1');
     await visit('/');

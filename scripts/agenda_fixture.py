@@ -101,7 +101,7 @@ def _calendar(store):
     return {e['id']: e['snapshot'] for e in store.list_events(limit=500, include_cancelled=True)}
 
 
-def _plan(store, when, items):
+def _plan(store, when, items, *, preview=False):
     """Use the same checked local materialization as a complete fictional planner response."""
     calendar = _calendar(store)
     snapshot, contract = assemble_incremental_snapshot(store, calendar, current=when,
@@ -114,7 +114,7 @@ def _plan(store, when, items):
     complete = [dict(entry, sources=[dict(source_id=sid, source_hash=catalog[sid]) for sid in entry['sources']])
                 for entry in items]
     data = dict(snapshot_hash=snapshot['snapshot_hash'], decision_reason='Plan demonstracyjny.', items=complete)
-    return materialize_plan(store, snapshot, data, calendar, current=when, checkpoint=contract)['items']
+    return materialize_plan(store, snapshot, data, calendar, current=when, checkpoint=contract, preview=preview)['items']
 
 
 def _execute(store, operation, *, result='applied', replay=False):
@@ -376,6 +376,7 @@ def _failure(store, now):
         for i, title in enumerate(('Pracownia A', 'Pracownia B')):
             sid = _message(store, now, f'offer-{i}', title, 'Wybierz jedną z dwóch grup w pracowni.')
             items.extend(_options(sid, start + timedelta(days=15 + i), f'group-{i}', title))
+        _plan(store, now, items, preview=True)
         _plan(store, now, items)
     with _run(store, now - timedelta(hours=2), result='running'):
         pass  # The next attempt closes this interrupted worker in the real journal.

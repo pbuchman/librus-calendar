@@ -479,7 +479,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 context.update(case=case, back=back, back_label=back_label,
                                changes=calendar_changes(case))
             elif section == 'preview':
-                context['agenda_preview'] = present_agenda(store.latest_agenda_plan(preview=True))
+                context['agenda_preview'] = present_agenda(store.latest_agenda_plan(preview=True), view['by_action'])
             elif section == 'activity':
                 try:
                     window = panel.activity_window(query, now)
@@ -533,22 +533,28 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             raise HTTPException(400, 'Nieprawidłowy rodzaj źródła.')
         return kind
 
-    def present_agenda_item(item, previous=None):
+    def present_agenda_item(item, cases):
         action = item.get('action') or {}
-        existing = store.get_action(item.get('action_id')) if item.get('action_id') else None
+        aid = item.get('action_id')
+        existing = store.get_action(aid) if aid else None
         links = list(item.get('sources') or []) + list((existing or {}).get('source_links') or [])
         source_ids = dict.fromkeys(link['source_id'] for link in links)
-        baseline = (existing or {}).get('payload') if previous is None else previous
+        baseline = (existing or {}).get('payload')
         change = item.get('review_change') or item.get('operation')
-        return {**item, 'action': action, 'existing': existing,
+        # A cancellation can have no action, or an action with different details.
+        # Only the local calendar projection identifies the observed entry.
+        current = (cases.get(aid) or {}).get('current')
+        event_ids = (existing or {}).get('event_ids')
+        if current and event_ids and event_ids != [current['event_id']]:
+            current = None
+        return {**item, 'action': action, 'existing': existing, 'change': change, 'current': current,
                 'sources': [store.get_source(key) for key in source_ids],
-                'changes': preview_changes(baseline, {} if change == 'cancel' else action)
-                if baseline and action and change in ('update', 'cancel') else []}
+                'changes': preview_changes(baseline, action) if baseline and action and change == 'update' else []}
 
-    def present_agenda(plan):
+    def present_agenda(plan, cases):
         if not plan:
             return None
-        return {**plan, 'planned_items': [present_agenda_item(item)
+        return {**plan, 'planned_items': [present_agenda_item(item, cases)
                 for item in (plan.get('payload') or {}).get('items') or []]}
 
     @application.get('/sources', response_class=HTMLResponse)

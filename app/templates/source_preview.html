@@ -16,10 +16,20 @@
     {% if plan.payload.decision_reason %}<p>{{ plan.payload.decision_reason }}</p>{% endif %}
     {% for item in plan.planned_items %}
       <article class="planned">
-        <strong>{{ {'create':'Dodano','update':'Zmieniono','link':'Powiązano','ignore':'Pominięto','review':'Propozycja do oceny','cancel':'Odwołanie'}.get(item.operation, 'Wynik') }}</strong>
-        {% if item.action.title %}<h3>{{ item.action.title|title_text }}</h3>{% endif %}
-        {% if item.action.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
-        {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
+        <strong>{{ {'create':'Proponowany nowy termin','update':'Proponowana zmiana','link':'Powiązano',
+                    'ignore':'Pominięto','review':'Propozycja do oceny','cancel':'Proponowane odwołanie'}.get(item.change, 'Wynik') }}{% if item.operation == 'review' and item.change != 'review' %} · do oceny{% endif %}</strong>
+        {% if item.change == 'cancel' %}
+          <p>Podgląd nie odwołał wydarzenia.</p>
+          {% if item.current %}
+            <p>{{ 'Wpis odwołany w ostatnim znanym stanie' if item.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }} z {{ item.current.observed_at|human_date }}</p>
+            <h3>{{ item.current.title|title_text }}</h3>
+            <p>{{ item.current|when }}</p>
+          {% else %}<p>Brak potwierdzonych danych wpisu do odwołania. Sprawdź tytuł i termin w Kalendarzu Google.</p>{% endif %}
+        {% else %}
+          {% if item.action.title %}<h3>{{ item.action.title|title_text }}</h3>{% endif %}
+          {% if item.action.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
+          {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
+        {% endif %}
         {% if item.reason %}<p>{{ item.reason }}</p>{% endif %}
         {% if item.existing %}<a href="{{ link('/actions', item.existing.id, anchor='detail') }}">Otwórz powiązaną sprawę</a>{% endif %}
         {% if item.changes %}<h3>Proponowana zmiana wobec obecnego działania</h3>
