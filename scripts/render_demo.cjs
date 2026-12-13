@@ -84,8 +84,8 @@ async function testLateSummary(page) {
     if(await page.title() !== 'Agenda | Szkolny terminarz') throw Error('Wrong app page identity');
     await page.getByText('Demo — dane fikcyjne / fictional data', {exact:true}).waitFor();
     await page.getByRole('heading',{name:'Najbliższe terminy',exact:true}).waitFor();
-    const evidence = await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests,
-                                             scratch:path.dirname(calendarFile)});
+    const linkEvidence = await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests,
+                                                 scratch:path.dirname(calendarFile)});
     if (scenario !== 'default') return;
     await testLateSummary(page);
     await page.goto(baseURL+'/messages');
@@ -168,7 +168,7 @@ async function testLateSummary(page) {
     if(blockedRequests.length) throw Error('Unexpected remote requests attempted: '+blockedRequests.join('\n'));
     fs.writeFileSync(path.join(qaOutput,'checks.json'),JSON.stringify({
       browser:browser.version(),desktop:[1440,1080],mobile:[390,844],
-      identity:true,nonblank:true,noFrameworkOverlay:true,consoleErrors:errors,evidence,
+      identity:true,nonblank:true,noFrameworkOverlay:true,consoleErrors:errors,evidence:linkEvidence,
       interactions:['out-of-order status replies keep the latest summary, draft, focus and fixed history window','whole-agenda preview → one trip with three sources → shared action detail; preview has no mutation forms','inbox → source detail → recognized event','review → approve standalone → pending with user_approved=true','offer → no default, past disabled → select future → all siblings closed → same state in message detail','pause writes → paused','check now → demo-only request notice','mobile inbox → detail'],
       network:'Only localhost app assets and local illustration; no service/model/calendar calls.',
       blockedRequests,
