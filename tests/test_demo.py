@@ -224,6 +224,48 @@ class AcceptanceDemoTests(unittest.TestCase):
         self.assertEqual(store.db.execute('SELECT attempts FROM operations WHERE proposal_id=?',
                                           (chosen['id'],)).fetchone()[0], 1)
 
+    def test_offer_conflict_describes_only_the_chosen_option_on_both_paths(self):
+        from scripts.agenda_fixture import scenario_time
+        from test_review_forms import ProposalInputs
+
+        now = scenario_time('failure')
+        for outcome in ('approve', 'reject'):
+            with self.subTest(outcome=outcome):
+                store, client = self.fixture('failure')
+                group, = store.list_proposal_groups(message_id='offer-0', current=now)
+                other, chosen = group['members']
+                self.assertEqual(self.post(client, f"/api/proposal-groups/{group['id']}/decision",
+                                           decision='select', proposal_id=chosen['id'],
+                                           expected_revision=group['revision']).status_code, 303)
+                self.assertEqual(self.post(client, '/sync').status_code, 303)
+                action = '/actions/' + chosen['canonical_action_id']
+                review = client.get('/review').text
+                card = review.split('data-proposal-id="' + chosen['id'] + '"', 1)[1].split('</article>', 1)[0]
+                detail = client.get(action).text
+                for markup in (detail, card):
+                    self.assertIn('Pozostałe opcje są zamknięte', markup)
+                    self.assertIn('Odrzucenie dotyczy tylko wybranego terminu', markup)
+                    self.assertIn('Brak wiarygodnego wpisu do porównania', markup)
+                    self.assertIn('23.03.2030, 16:00', markup)
+                    self.assertNotIn('Wpis różni się od propozycji', markup)
+                    self.assertIn('Pierwotne uzasadnienie oferty', markup)
+                self.assertIn('>Odrzuć wybrany termin</button>', card)
+                self.assertNotIn('type="radio"', card)
+                endpoint = '/proposals/' + chosen['id']
+                fields = ProposalInputs(endpoint, review).fields
+                self.assertEqual(self.post(client, endpoint, action=outcome, **fields).status_code, 303)
+                for _ in range(2):
+                    self.assertEqual(self.post(client, '/sync').status_code, 303)
+                final = store.get_proposal_group(group['id'], current=now)
+                self.assertTrue(all(not item['eligible'] for item in final['members']))
+                self.assertEqual(final['selected_proposal_id'], chosen['id'])
+                self.assertEqual(store.get_proposal(other['id'])['status'], 'ignored')
+                self.assertNotIn(endpoint, client.get('/review').text)
+                self.assertNotIn('Odrzucenie dotyczy', client.get(action).text)
+                affected = [e['proposal_id'] for e in store.list_events()
+                            if e['proposal_id'] in (chosen['id'], other['id'])]
+                self.assertEqual(affected, [chosen['id']] if outcome == 'approve' else [])
+
     def test_fixture_replay_cannot_duplicate_effect(self):
         from app.review_form import form_values, revision_for
         store, client = self.fixture('failure')

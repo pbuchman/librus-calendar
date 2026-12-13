@@ -1,4 +1,20 @@
+{% macro reason(case, fallback='Brak zapisanego uzasadnienia.') %}
+  {% if case.closed_offer and case.reason %}
+    <details class="past-reason">
+      <summary>Pierwotne uzasadnienie oferty</summary>
+      <p>{{ reason_label(case.reason) }}</p>
+    </details>
+  {% else %}<p>{{ reason_label(case.reason) if case.reason else fallback }}</p>{% endif %}
+{% endmacro %}
+
+{% macro offer_scope() -%}
+  Wybrano jeden termin. Pozostałe opcje są zamknięte. Odrzucenie dotyczy tylko wybranego terminu.
+{%- endmacro %}
+
 {% macro comparison(case, changes) %}
+  {% if case.delivery == 'conflict' and not case.current %}
+    <p class="warning">Brak wiarygodnego wpisu do porównania. Przed decyzją sprawdź ten termin w Kalendarzu Google.</p>
+  {% endif %}
   {% if case.current %}
     <div class="confirmed">
       <h3>{{ 'Wpis odwołany' if case.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }}</h3>
@@ -21,7 +37,7 @@
       <p>{{ case.proposed|when }}</p>
       {% if case.kind == 'cancel' %}<p>Odwołanie wymaga Twojego potwierdzenia.</p>{% endif %}
     </div>
-    {% if case.kind in ('update', 'cancel') or case.current %}
+    {% if case.current or (case.kind in ('update', 'cancel') and case.delivery != 'conflict') %}
       <div class="changes">
         <h3>{{ 'Obecny zapis → po potwierdzeniu odwołania' if case.kind == 'cancel' else 'Obecny zapis → proponowane wartości' }}</h3>
         <p class="hint">Porównanie z ostatnim zapisanym odczytem kalendarza.</p>
@@ -55,9 +71,10 @@
          aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}
   </header>
   <p class="state {{ case.delivery }}">{{ case|delivery }}</p>
+  {% if case.selected_review %}<p>{{ offer_scope() }}</p>{% endif %}
   {% if case.delivery == 'unknown' %}<p>Odpowiedź nie potwierdziła zapisu. Najpierw sprawdzimy wpis w kalendarzu.</p>
   {% elif case.delivery == 'missing' %}<p class="warning">Nie można potwierdzić aktualnej wersji propozycji. Sprawdź materiał w Librusie.</p>
-  {% elif case.delivery == 'conflict' %}<p class="warning">Wpis różni się od propozycji. Sprawdź zmiany przed podjęciem decyzji.</p>
+  {% elif case.delivery == 'conflict' and case.current %}<p class="warning">Porównaj propozycję z ostatnim znanym wpisem przed podjęciem decyzji.</p>
   {% elif case.delivery == 'error' %}<p class="warning">Nie udało się zapisać zmiany. Sprawdź połączenie z kalendarzem.</p>{% endif %}
   <div class="case-grid">
     <section class="paper">
@@ -66,7 +83,7 @@
       {{ comparison(case, changes) }}
       {% if case.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
       <h2>Podstawa działania</h2>
-      <p>{{ reason_label(case.reason) if case.reason else 'Brak zapisanego uzasadnienia.' }}</p>
+      {{ reason(case) }}
       <p>Pewność: {{ case.confidence|source_label('confidence') }}</p>
       {% if case.decision %}<p>Zachowana decyzja rodzica: {{ decisions.get(case.decision,'zapisana') }}.</p>{% endif %}
       {% if case.preference_count %}<p>Automatyczny wybór na podstawie wcześniejszych decyzji. Liczba przykładów {{ case.preference_count }}.</p>

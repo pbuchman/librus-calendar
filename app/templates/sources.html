@@ -41,7 +41,11 @@
     <section aria-label="Wynik analizy">
       <h3>{{ s.result }}</h3>
       {% if s.analyzed_at %}<p>Ostatnia analiza {{ s.analyzed_at|human_date }}</p>{% endif %}
-      {% if s.reason|default('', true)|trim %}<p>{{ reason_label(s.reason) }}</p>{% endif %}
+      {% if s.reason|default('', true)|trim %}
+        {% if source_groups|selectattr('status', 'in', ('selected', 'rejected'))|list %}
+          <details><summary>Uzasadnienie z czasu analizy</summary><p>{{ reason_label(s.reason) }}</p></details>
+        {% else %}<p>{{ reason_label(s.reason) }}</p>{% endif %}
+      {% endif %}
       {% if s.cases %}<h3>Powiązane sprawy</h3>
         <ul class="related">
         {% for case in s.cases %}

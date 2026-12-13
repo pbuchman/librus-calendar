@@ -257,6 +257,8 @@ def reminder_labels(settings):
 
 
 def prepare_agenda(view, page_size):
+    closed_offers = {g['id'] for g in view['groups'] if g['status'] in ('selected', 'rejected')}
+    selected_reviews = {card['case']['id'] for card in view['decisions'] if card.get('selected_for_offer')}
     for group in view['groups']:
         group['selected_rejected'] = any(
             member['id'] == group['selected_proposal_id'] and member.get('user_rejected')
@@ -265,6 +267,8 @@ def prepare_agenda(view, page_size):
     repeats = Counter((c['title'], c['start']) for c in cases)
     for case in cases:
         case['decision_url'] = review_url(view, case['id'], page_size)
+        case['closed_offer'] = case.get('group_id') in closed_offers
+        case['selected_review'] = case['id'] in selected_reviews
         case['source_hint'] = ''
         case['reminder_labels'] = reminder_labels((case.get('current') or {}).get('reminders'))
         if repeats[case['title'], case['start']] > 1:

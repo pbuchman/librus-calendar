@@ -10,7 +10,10 @@
     <h2>{{ title }}</h2>
   </div>{% if return_to != 'message' %}<a href="/messages/{{ group.message_id|urlencode }}" aria-label="Otwórz wiadomość, {{ identity }}">Otwórz wiadomość</a>{% endif %}</div>
   <p>{% if group.status == 'open' %}To jedna oferta z alternatywnymi terminami. Wybierz jeden termin, aby dodać go do kalendarza, albo odrzuć całą ofertę.{% elif group.status == 'selected' %}{{ 'Wcześniejszy wybór został odrzucony.' if group.selected_rejected else 'Wybrano jeden termin tej oferty.' }} Pozostałe opcje są zamknięte.{% else %}Odrzucono wszystkie terminy tej oferty.{% endif %}</p>
-  {% if group.source_evidence|default('',true)|trim %}<blockquote>{{ group.source_evidence }}</blockquote>{% endif %}
+  {% if group.source_evidence|default('',true)|trim %}
+    {% if group.status == 'open' %}<blockquote>{{ group.source_evidence }}</blockquote>
+    {% else %}<details><summary>Pierwotna treść oferty</summary><blockquote>{{ group.source_evidence }}</blockquote></details>{% endif %}
+  {% endif %}
   {% if group.stale %}<p class="error">Treść wiadomości lub stan oferty się zmieniły. Oferta wymaga ponownej analizy.</p>{% endif %}
   {% if active %}<form class="decision-form" autocomplete="off" method="post" action="/api/proposal-groups/{{ group.id|urlencode }}/decision">
     <input type="hidden" name="csrf" value="{{ csrf }}">

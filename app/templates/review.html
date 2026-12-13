@@ -22,8 +22,10 @@
     <a href="{{ link('/actions', case.id, anchor='detail') }}" aria-label="Szczegóły sprawy, {{ identity }}">Szczegóły sprawy</a>
   </div>
   {% if case.past %}<p class="warning">Termin już minął. Sprawdź datę przed podjęciem decyzji.</p>{% endif %}
-  <p>{{ reason_label(case.reason) if case.reason else 'Brak zapisanego uzasadnienia. Sprawdź źródła.' }}</p>
-  {% if case.current or p.kind in ('update','cancel') %}{{ comparison(case, card.changes) }}{% endif %}
+  {{ reason(case, 'Brak zapisanego uzasadnienia. Sprawdź źródła.') }}
+  {% if case.current or p.kind in ('update','cancel') or case.delivery == 'conflict' %}
+    {{ comparison(case, card.changes) }}
+  {% endif %}
   <details class="evidence">
     <summary aria-label="Źródła i cytaty ({{ case.sources|length }}), {{ identity }}">Źródła i cytaty ({{ case.sources|length }})</summary>
     {% for source in case.sources %}
@@ -79,16 +81,19 @@
         {% if p.default_duration %}<p class="hint">Koniec oszacowano na godzinę po początku. Po zmianie początku przesunie się razem z nim.</p>{% endif %}
       {% endif %}
     {% endif %}
+    {% if case.selected_review %}<p id="scope-{{ position }}">{{ offer_scope() }}</p>{% endif %}
     {% if not blocked %}<p class="decision-effect" id="effect-{{ position }}">{{ decision_effect }}</p>{% endif %}
     <div class="actions">
       {% if not blocked %}
-        <button class="primary" aria-describedby="effect-{{ position }}"
+        <button class="primary" aria-describedby="effect-{{ position }}{% if case.selected_review %} scope-{{ position }}{% endif %}"
                 aria-label="{{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}, {{ identity }}"
                 name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
           {{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}
         </button>
       {% endif %}
-      <button class="subtle" aria-label="Odrzuć propozycję, {{ identity }}" name="action" value="reject" formnovalidate>Odrzuć propozycję</button>
+      {% set reject_label = 'Odrzuć wybrany termin' if case.selected_review else 'Odrzuć propozycję' %}
+      <button class="subtle" aria-label="{{ reject_label }}, {{ identity }}" {% if case.selected_review %}aria-describedby="scope-{{ position }}"{% endif %}
+              name="action" value="reject" formnovalidate>{{ reject_label }}</button>
       {% if not blocked and p.kind != 'cancel' %}<button type="reset" class="subtle" aria-label="Przywróć wartości, {{ identity }}">Przywróć wartości</button>{% endif %}
     </div>
   </form>
