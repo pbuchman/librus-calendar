@@ -315,6 +315,73 @@ class AcceptanceDemoTests(unittest.TestCase):
         self.assertIn('Organizator potwierdził wycieczkę w nowym terminie.', response.text)
         self.assertEqual(len(changed['history']), 1)
 
+    def test_offers_open_the_matching_message_detail(self):
+        from app.panel import link
+        from test_agenda_web import Markup
+
+        for scenario, count in [('audit', 1), ('default', 1), ('failure', 2)]:
+            with self.subTest(scenario=scenario):
+                _, client = self.fixture(scenario)
+                response = client.get('/review')
+                groups = [card['group'] for card in response.context['cards'] if card['type'] == 'group']
+                hrefs = [a['href'] for a in Markup(response.text).attrs('href')
+                         if a.get('id', '').startswith('message-')]
+                self.assertEqual(len(hrefs), count)
+                self.assertEqual(hrefs, [link('/messages', g['message_id'], anchor='detail') for g in groups])
+                for group, href in zip(groups, hrefs):
+                    detail, = Markup(client.get(href).text).attrs('data-selected-source')
+                    self.assertEqual((detail['id'], detail['tabindex']), ('detail', '-1'))
+                    self.assertEqual(detail['data-selected-source'], 'message:' + group['message_id'])
+
+    def test_blocked_offer_opens_the_message_detail_too(self):
+        from app.panel import link
+        from test_agenda_web import Markup
+
+        _, client = self.fixture('audit')
+        response = client.get('/review')
+        message = response.context['view']['groups'][0]['message_id']
+        cards = response.context['cards']
+        cards[0]['proposal'].update(blocked_offer=True, blocked_offer_message_id=message)
+        page = Markup(response.template.render(response.context))
+        self.assertEqual([a['href'] for a in page.attrs('href') if a.get('id', '').startswith('blocked-')],
+                         [link('/messages', message, anchor='detail')])
+
+    def test_related_case_names_distinguish_even_coincident_dates(self):
+        from app.panel import when_label
+        from test_agenda_web import Markup
+
+        _, client = self.fixture('audit')
+        for path in ('/messages/audit-2', '/sources/message%3Aaudit-2?kind=message'):
+            response = client.get(path)
+            source = response.context['selected_source']
+            first, second = source['cases']
+            self.assertNotEqual(first['id'], second['id'])
+            for other in (second, dict(first, id=second['id'])):
+                with self.subTest(path=path, coincident=first['start'] == other['start']):
+                    changed = dict(source, cases=[first, other])
+                    html = response.template.render(dict(response.context, selected_source=changed))
+                    links = Markup(html).attrs('data-open-action')
+                    self.assertEqual([a.get('aria-label') for a in links],
+                                     [f'Próba chóru, {when_label(case)}, pozycja {i}'
+                                      for i, case in enumerate(changed['cases'], 1)])
+
+    def test_preview_case_names_follow_the_shown_item_including_cancellation(self):
+        from test_agenda_web import Markup
+
+        _, client = self.fixture('failure')
+        response = client.get('/preview')
+        plan = response.context['agenda_preview']
+        items = list(plan['planned_items'])
+        self.assertEqual(items[1]['change'], 'cancel')
+        items[1] = dict(items[1], action={'title': 'Niewłaściwe dane propozycji'})
+        items.append(dict(items[1], current=None))
+        html = response.template.render(dict(response.context, agenda_preview=dict(plan, planned_items=items)))
+        names = [a.get('aria-label') for a in Markup(html).attrs('href')
+                 if a.get('id', '').startswith('preview-case-')]
+        self.assertEqual(names[:3], [f'Otwórz powiązaną sprawę, {title}, pozycja {i}'
+                                     for i, title in enumerate(['Wycieczka klasy', 'Próba zespołu', 'Turniej'], 1)])
+        self.assertEqual(names[-1], f'Otwórz powiązaną sprawę, Proponowane odwołanie, pozycja {len(items)}')
+
     def test_panel_links_have_unique_return_targets(self):
         from test_agenda_web import Markup
 

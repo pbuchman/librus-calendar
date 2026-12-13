@@ -59,6 +59,10 @@ async function panelReturnChecks({scenario, page, get, visit, size, report, exam
       assert.equal(destination.origin, origin.origin);
       await Promise.all([page.waitForURL(destination.href), activate(link)]);
       await settle();
+      if (destination.pathname.startsWith('/messages/')) {
+        assert.equal(destination.hash, '#detail', name);
+        assert.ok(await get('article#detail').evaluate(el => el === document.activeElement), name);
+      }
       if (destination.pathname === origin.pathname && destination.search === origin.search) {
         assert.ok(destination.hash && await get(destination.hash).evaluate(el => el === document.activeElement), name);
       }

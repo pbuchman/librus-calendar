@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {navigationChecks, decisionReturnChecks} = require('./agenda_navigation_checks.cjs');
 const {panelReturnChecks} = require('./agenda_return_checks.cjs');
+const {linkChecks} = require('./agenda_link_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
   const evidence = [];
@@ -92,6 +93,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
   }
 
   try {
+    await linkChecks({scenario, page, get, visit, size, report});
+    if (scenario === 'default') return evidence;
     if (scenario === 'empty') await empty();
     await panelReturnChecks({scenario, page, get, visit, size, report, example, post});
     if (scenario === 'history') await historyChecks();

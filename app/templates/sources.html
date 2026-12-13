@@ -50,7 +50,9 @@
         <ul class="related">
         {% for case in s.cases %}
           <li>
-            <a id="open-{{ case.id|row_id }}" data-open-action="{{ case.id }}" href="{{ link('/actions', case.id, source=s.id, via=section, kind=source_kind, offset=source_offset, anchor='detail') }}">{{ case.title|title_text }}</a>
+            <a id="open-{{ case.id|row_id }}" data-open-action="{{ case.id }}"
+               {% if s.cases|length > 1 %}aria-label="{{ case.title|title_text }}, {{ case|when }}, pozycja {{ loop.index }}"{% endif %}
+               href="{{ link('/actions', case.id, source=s.id, via=section, kind=source_kind, offset=source_offset, anchor='detail') }}">{{ case.title|title_text }}</a>
             <p>{{ case|when }}</p><span class="state {{ case.delivery }}">{{ case|delivery }}</span>
             {% if case.decision_url %}<a id="decide-{{ case.id|row_id }}" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
               aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}

@@ -16,8 +16,9 @@
     {% if plan.payload.decision_reason %}<p>{{ plan.payload.decision_reason }}</p>{% endif %}
     {% for item in plan.planned_items %}
       <article class="planned">
-        <strong>{{ {'create':'Proponowany nowy termin','update':'Proponowana zmiana','link':'Powiązano',
-                    'ignore':'Pominięto','review':'Propozycja do oceny','cancel':'Proponowane odwołanie'}.get(item.change, 'Wynik') }}{% if item.operation == 'review' and item.change != 'review' %} · do oceny{% endif %}</strong>
+        {% set label = {'create':'Proponowany nowy termin','update':'Proponowana zmiana','link':'Powiązano',
+                        'ignore':'Pominięto','review':'Propozycja do oceny','cancel':'Proponowane odwołanie'}.get(item.change, 'Wynik') %}
+        <strong>{{ label }}{% if item.operation == 'review' and item.change != 'review' %} · do oceny{% endif %}</strong>
         {% if item.change == 'cancel' %}
           <p>Podgląd nie odwołał wydarzenia.</p>
           {% if item.current %}
@@ -31,7 +32,11 @@
           {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
         {% endif %}
         {% if item.reason %}<p>{{ item.reason }}</p>{% endif %}
-        {% if item.existing %}<a id="preview-case-{{ item.return_id }}" href="{{ link('/actions', item.existing.id, anchor='detail') }}">Otwórz powiązaną sprawę</a>{% endif %}
+        {% if item.existing %}
+          {% set shown = item.current if item.change == 'cancel' else item.action %}
+          <a id="preview-case-{{ item.return_id }}" href="{{ link('/actions', item.existing.id, anchor='detail') }}"
+             aria-label="Otwórz powiązaną sprawę, {{ shown.title|title_text if shown and shown.title else label }}, pozycja {{ loop.index }}">Otwórz powiązaną sprawę</a>
+        {% endif %}
         {% if item.changes %}<h3>Proponowana zmiana wobec obecnego działania</h3>
           {% for change in item.changes %}<p>{{ change.label }} {{ change.before }} → {{ change.after }}</p>{% endfor %}
         {% endif %}
