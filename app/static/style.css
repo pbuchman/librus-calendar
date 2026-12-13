@@ -39,7 +39,8 @@ p, .verbatim { max-inline-size: 74ch; }
 :where(p, h2, h3, blockquote, .verbatim, .changes) + :where(p, h2, h3, blockquote, .verbatim, details, form) { margin-block-start: .65rem; }
 small, .hint, .muted, .byline, .total, .row-meta, .result { color: var(--note); font-size: .9rem; }
 time, .total, .count, .stat strong { font-variant-numeric: tabular-nums; }
-:where(a, button, summary, input, select, [tabindex], [id]) { scroll-margin: 1.25rem; }
+/* Leave room for the 6px outline and fractional scroll rounding. */
+:where(a, button, summary, label, input, select, [tabindex], [id]) { scroll-margin: 1.25rem 8px; }
 a { color: var(--blue); text-underline-offset: .18em; text-decoration-thickness: .09em; }
 a:hover { color: var(--deep); text-decoration-thickness: .15em; }
 button, summary, select, input[type="checkbox"], input[type="radio"] { cursor: pointer; }
@@ -289,7 +290,7 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
 .actions button[type="reset"] { margin-inline-start: auto; }
 .offer-options { margin-top: 1rem; }
 .offer-options legend { margin-bottom: .35rem; font-weight: 600; }
-.offer-option { border: 1px solid var(--edge); border-radius: .75rem; padding: 1rem; margin-top: .8rem; }
+.offer-option { align-items: flex-start; border: 1px solid var(--edge); border-radius: .75rem; padding: 1rem; margin-top: .8rem; }
 .offer-option:not(:has(input)), .offer-option.unavailable { cursor: default; }
 .offer-option.unavailable { background: var(--paper); }
 .offer-option:has(input:checked), .offer-option.chosen { border: 2px solid var(--blue); background: var(--blue-wash); }
@@ -299,6 +300,7 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
 /* Each statistic is also the link to all of its members. */
 .activity-layout { grid-template-columns: 1.08fr 1fr; }
 .range { margin-bottom: 1.1rem; }
+.range a, .settings a { display: inline-block; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.2rem), 1fr)); gap: .6rem; margin-block: .85rem; }
 .stat { display: flex; align-items: center; gap: .7rem; padding: .65rem .8rem; justify-content: space-between;
         color: var(--ink); background: var(--paper); border-radius: .5rem; line-height: 1.25; text-decoration: none; }
@@ -383,10 +385,19 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
   .compact, .form-grid { grid-template-columns: 1fr; }
   .actions { display: grid; }
   .checkbox, .offer-option { gap: .55rem; }
+  /* Keep short labels together with their controls at 2x visual zoom. */
+  .option-content strong { max-inline-size: 12ch; text-wrap: balance; }
+  .skip, .brand, .checkbox, .field > span:first-child, .proposal-heading a, .settings a, summary {
+    max-inline-size: calc(50vw - 1.5rem);
+    text-wrap: balance;
+  }
   .actions button { width: 100%; }
   .controls form { width: 100%; }
   .controls button { width: 100%; }
-  .directory a { gap: .35rem; padding: .95rem; }
+  .directory a { gap: .35rem; padding: .95rem .8rem; }
+}
+@media (max-width: 23rem) {
+  .actions button { padding-inline: max(1rem, 50% - 4.5rem); text-wrap: balance; }
 }
 @media (forced-colors: active) {
   :root { color-scheme: light dark; }

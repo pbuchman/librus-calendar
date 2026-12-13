@@ -131,19 +131,48 @@
   // Six pixels for the outline plus one for fractional scroll rounding.
   const focusInset = 7;
 
-  // After Chrome's native focus scroll, a magnified page may still show
-  // only part of a link. Adjust once per keyboard focus, never on manual pan.
-  document.addEventListener('focusin', ({target}) => {
+  // A magnified viewport can clip the native keyboard focus scroll. Inspect
+  // the destination once, after navigation, so later manual pans stay put.
+  function revealKeyboardTarget(event) {
     const view = window.visualViewport;
-    if (!view || view.scale <= 1 || !target.matches('.masthead a:focus-visible, .skip:focus-visible')) return;
+    if (!view || view.scale <= 1) return;
     requestAnimationFrame(() => {
-      if (target !== document.activeElement || view.scale <= 1) return;
-      const box = target.getBoundingClientRect();
-      if (box.left - focusInset < view.offsetLeft || box.right + focusInset > view.offsetLeft + view.width ||
-          box.top - focusInset < view.offsetTop || box.bottom + focusInset > view.offsetTop + view.height) {
-        target.scrollIntoView({inline:'center', block:'nearest', behavior:'instant'});
+      const target = document.activeElement;
+      if (event.defaultPrevented || view.scale <= 1 || !target?.matches('a[href], button, summary, input, select')) return;
+      const style = getComputedStyle(target);
+      const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const context = target.closest('label') || target;
+      const box = context.getBoundingClientRect();
+      const wide = box.width + 2 * inset > view.width;
+      const tall = box.height + 2 * inset > view.height;
+      const clippedX = box.left - inset < view.offsetLeft || box.right + inset > view.offsetLeft + view.width;
+      const clippedY = box.top - inset < view.offsetTop || box.bottom + inset > view.offsetTop + view.height;
+      if (!clippedX && !clippedY) return;
+
+      // A long field or row needs its beginning. A wide button needs its
+      // centered label. Neither has to fit across the whole viewport.
+      if (target !== context && (tall || (wide && target.type === 'radio'))) {
+        // The date sits beside the radio even if the description spans screens.
+        target.scrollIntoView({inline:'start', block:'center', behavior:'instant'});
+        return;
       }
+      // Use the nearest edge for small targets. Chrome can clip the leading
+      // outline of large targets when it rounds a nearest-edge scroll.
+      let inline = box.width > view.width / 2 ? 'start' : 'nearest';
+      if (wide && (style.textAlign === 'center' || target.matches('.filters a'))) inline = 'center';
+      context.scrollIntoView({inline, block:tall ? 'start' : 'nearest', behavior:'instant'});
     });
+  }
+
+  // Tab can move between segments of a native picker without a new focusin.
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Tab' || (event.key.startsWith('Arrow') && event.target.matches('input[type=radio]'))) {
+      revealKeyboardTarget(event);
+    }
+  });
+  // Expanding settings by keyboard moves its summary into a full-width row.
+  document.addEventListener('click', event => {
+    if (event.detail === 0 && event.target.matches('summary:focus-visible')) revealKeyboardTarget(event);
   });
 
   function placeInView(target, top) {
