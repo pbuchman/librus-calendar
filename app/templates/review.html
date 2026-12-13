@@ -86,6 +86,12 @@
     {% if case.selected_review %}<p id="scope-{{ position }}">{{ offer_scope() }}</p>{% endif %}
     {% if not blocked %}<p class="decision-effect" id="effect-{{ position }}">{{ decision_effect }}</p>{% endif %}
     <div class="actions">
+      <p class="action-context"><strong>Propozycja {{ position }} · {{ p.title|title_text|truncate(72) }}</strong>
+        <span>{{ p|when }}</span>
+        {% if not blocked and p.kind != 'cancel' %}
+          <small data-unsaved hidden>Zatwierdzenie uwzględni zmiany w formularzu.</small>
+        {% endif %}
+      </p>
       {% if not blocked %}
         <button class="primary" aria-describedby="effect-{{ position }}{% if case.selected_review %} scope-{{ position }}{% endif %}"
                 aria-label="{{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}, {{ identity }}"

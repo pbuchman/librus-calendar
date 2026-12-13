@@ -64,8 +64,15 @@
     const checkable = input => ['checkbox', 'radio'].includes(input.type);
     const original = input => input.dataset.original ?? String(input.defaultChecked);
     function check() {
+      const choice = form.querySelector('[data-choice-time]');
+      if (choice) {
+        const selected = form.querySelector('.offer-option input:checked + .option-content strong');
+        choice.textContent = selected?.textContent || '';
+      }
       const changed = fields.some(input =>
         (checkable(input) ? String(input.checked) : input.value) !== original(input));
+      const unsaved = form.querySelector('[data-unsaved]');
+      if (unsaved) unsaved.hidden = !changed;
       if (changed) drafts.add(form);
       else drafts.delete(form);
       if (drafts.size) window.addEventListener('beforeunload', beforeLeave);
@@ -178,14 +185,56 @@
     return null;
   }
 
+  // The only visible operations may belong to a card that ends above
+  // the middle of the screen. Keep their subject and buttons together.
+  function decisionPoint(list) {
+    const column = list.getBoundingClientRect();
+    const x = column.left + column.width / 3;
+    const y = height / 2;
+    const hit = document.elementFromPoint(x, y);
+    for (const point of [hit, document.elementFromPoint(x, 1), document.elementFromPoint(x, height - 1)]) {
+      const actions = point?.closest('.proposal')?.querySelector('.actions');
+      if (!actions) continue;
+      const first = actions.querySelector('button').getBoundingClientRect();
+      const last = actions.querySelector('button:last-of-type').getBoundingClientRect();
+      if (first.top + first.height / 2 < height && last.bottom - last.height / 2 > 0) return actions;
+    }
+    const card = hit?.closest('.proposal');
+    if (!card) return null;
+    const step = hit.closest('label, summary, .proposal-heading, .decision-effect');
+    if (step) return step;
+    // A gap between grid rows belongs to the form itself. Anchoring its
+    // top would discard the field the reader was just editing.
+    if (hit.matches('form, fieldset, .form-grid')) {
+      let nearest, distance = Infinity;
+      for (const label of hit.querySelectorAll('label')) {
+        const box = label.getBoundingClientRect();
+        if (!box.height || box.top >= height || box.bottom <= 0) continue;
+        const gap = Math.max(y - box.bottom, box.top - y, 0);
+        if (gap < distance) {
+          nearest = label;
+          distance = gap;
+        }
+      }
+      if (nearest) return nearest;
+    }
+    const text = readingCharacter(hit, x, y);
+    if (text) return text;
+    return hit.getBoundingClientRect().height <= height ? hit : card;
+  }
+
   function readingPoint(active) {
     if (active && active !== document.body) {
       const box = active.getBoundingClientRect();
       // Includes native picker buttons, whose input need not match :focus-visible.
       if (box.height && box.top < height && box.bottom > 0 &&
-          (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) return active;
+          (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) {
+        return active.closest('.decision-form .actions') || active;
+      }
     }
     if (!scrollY) return null;
+    const decisions = document.querySelector('.decisions');
+    if (decisions) return decisionPoint(decisions);
     // Keep a point near the top of the column being read, including the list
     // below a detail that will move to the other column in landscape.
     const y = Math.min(120, height / 3);

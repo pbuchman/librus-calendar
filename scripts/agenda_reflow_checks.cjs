@@ -69,11 +69,35 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
     }
   } else {
     await nativeFields();
+    await draftBetweenFields();
     await reading();
     await paragraphs();
   }
   await size(initial.width,initial.height);
   assert.deepEqual(failures, []);
+
+  async function draftBetweenFields() {
+    for (const [from,to] of bothWays(phone,rotated)) {
+      await size(...from);
+      await visit('/review');
+      const card = get('.decisions .proposal').nth(1);
+      const title = card.locator('[name=title]');
+      const time = card.locator('[name=start_time]');
+      await title.fill('Termin po zmianie');
+      await time.fill('17:15');
+      await page.mouse.click(3, 55);
+      // The reading line lands in the gap just below the edited field.
+      await wheelTo(title, from[1]/2 - (await title.boundingBox()).height - 3);
+      const before = await position(title);
+      assert.ok(before.visible && !before.focused);
+      await resize(from,to);
+      const after = await position(title);
+      record('33 46', 'Keep the edited field by a form gap', from, before, after,
+             after.visible && !after.focused && await title.inputValue() === 'Termin po zmianie' &&
+             await time.inputValue() === '17:15');
+      await card.locator('button[type=reset]').click();
+    }
+  }
 
   async function nativeFields() {
     for (const [type,index] of [['date',3],['time',1]]) {

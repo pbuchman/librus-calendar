@@ -6,6 +6,7 @@ const {navigationChecks, decisionReturnChecks} = require('./agenda_navigation_ch
 const {panelReturnChecks} = require('./agenda_return_checks.cjs');
 const {linkChecks} = require('./agenda_link_checks.cjs');
 const {reflowChecks} = require('./agenda_reflow_checks.cjs');
+const {decisionViewChecks} = require('./agenda_decision_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
   const evidence = [];
@@ -270,6 +271,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     report('A4 U02 05 44', 'UTC window boundaries, 10:16 manual without 10:15 receipt, repeated hour, independent queue', {attempts, decisions:101});
     // This exercise resolves fictional proposals, so run it after the full queue assertions.
     await decisionReturnChecks({page, get, visit, size, focusIs, report});
+    await decisionViewChecks({page, get, visit, size, report});
   }
 
   async function overview() {
