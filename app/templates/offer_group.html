@@ -36,10 +36,10 @@
     {% endfor %}</fieldset>
     {% if active %}
       {% set available = group.members|selectattr('eligible')|list %}
-      <p class="{{ 'decision-effect' if available else 'hint' }}" id="effect-{{ position }}">{{ decision_effect if available else 'Brak dostępnych terminów. Możesz odrzucić całą ofertę.' }}</p>
       <div class="actions">
         <p class="action-context"><strong>Oferta {{ position }} · {{ title|truncate(72) }}</strong>
           <span data-choice-time></span></p>
+        <p class="{{ 'decision-effect' if available else 'hint' }}" id="effect-{{ position }}">{{ decision_effect if available else 'Brak dostępnych terminów. Możesz odrzucić całą ofertę.' }}</p>
         <button class="primary" type="submit" aria-label="Dodaj wybrany termin, {{ identity }}" aria-describedby="effect-{{ position }}"
                 name="decision" value="select" {% if not available %}disabled{% endif %}>Dodaj wybrany termin</button>
         <button class="subtle" type="submit" aria-label="Odrzuć całą ofertę, {{ identity }}"

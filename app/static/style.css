@@ -274,17 +274,15 @@ input[aria-invalid] { border: 2px solid var(--red); }
 .checkbox { margin-top: .9rem; width: fit-content; }
 input:is([type="checkbox"], [type="radio"]) { margin: .15rem; flex-shrink: 0; width: 1.32rem; height: 1.32rem; }
 form:has(.checkbox input:checked) .field:has(input[type="time"]) { display: none; }
-.actions { margin-top: 1.35rem; gap: .85rem; }
+.actions { margin-top: .85rem; gap: .85rem; }
+.actions > p { flex-basis: 100%; max-inline-size: none; margin: 0; }
 .action-context {
-  flex-basis: 100%;
-  max-inline-size: none;
   padding-block-start: .75rem;
   border-block-start: 1px solid var(--line);
   font-size: .94rem;
 }
 .action-context span:not(:empty), .action-context [data-unsaved]:not([hidden]) { display: block; color: var(--note); }
-.decision-effect { margin: 1rem 0 0; font-size: .94rem; color: var(--note); }
-.decision-effect + .actions { margin-top: .65rem; }
+.decision-effect { font-size: .94rem; color: var(--note); }
 body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
   background: var(--sand); color: var(--ochre); padding: .6rem .8rem; border-radius: .5rem; font-weight: 600;
 }
