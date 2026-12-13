@@ -8,7 +8,7 @@ const {linkChecks} = require('./agenda_link_checks.cjs');
 const {reflowChecks} = require('./agenda_reflow_checks.cjs');
 const {focusChecks, keyboardContextChecks} = require('./agenda_focus_checks.cjs');
 const {decisionViewChecks} = require('./agenda_decision_checks.cjs');
-const {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks} = require('./agenda_interaction_checks.cjs');
+const {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks, zoomedQueueChecks} = require('./agenda_interaction_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests, display}) {
   const evidence = [];
@@ -283,6 +283,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await decisionReturnChecks({page, get, visit, size, focusIs, report});
     await decisionViewChecks({page, get, visit, size, report});
     await keyboardDecisionChecks({page, get, visit, size, report});
+    await zoomedQueueChecks({page, get, visit, size, report, display});
   }
 
   async function overview() {

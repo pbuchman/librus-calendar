@@ -307,4 +307,133 @@ async function keyboardDecisionChecks({page, get, visit, size, report}) {
   }
 }
 
-module.exports = {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks};
+// Run after checks that require an intact queue. Only the last case submits.
+async function zoomedQueueChecks({page, get, visit, size, report, display}) {
+  const cards = get('.decisions .proposal');
+  const ids = () => cards.evaluateAll(list => list.map(card => card.dataset.proposalId));
+  const posts = [];
+  const track = request => {
+    if (request.method() === 'POST') {
+      posts.push([new URL(request.url()).pathname, new URLSearchParams(request.postData()).get('action')]);
+    }
+  };
+  page.on('request', track);
+  try {
+    for (const {index, wheel, early, bars, heightOnly} of [
+      {index:0, wheel:520}, {index:3, wheel:520, early:true},
+      {index:0, wheel:404, bars:true}, {index:3, wheel:684, heightOnly:true},
+      // The center is in the next card's explanation, close to its top edge.
+      {index:0, wheel:300}, {index:3, wheel:-250}, {index:0, wheel:0}
+    ]) {
+      await display.send('Emulation.setScrollbarsHidden', {hidden:!bars});
+      await size(390,844);
+      await visit('/');
+      let release;
+      const pending = new Promise(done => { release = done; });
+      if (early) await page.route('**/static/agenda.js', async route => {
+        await pending;
+        await route.continue();
+      }, {times:1});
+      try {
+        await get('#menu-review').click({noWaitAfter:true});
+        await page.waitForURL('**/review', {waitUntil:'commit'});
+        if (early) await page.waitForFunction(() => document.readyState === 'interactive');
+        else await page.waitForLoadState('load');
+        await display.send('Emulation.setPageScaleFactor', {pageScaleFactor:2});
+        const before = await ids();
+        const reject = cards.nth(index).locator('button[value=reject]');
+        for (let i=0; !await reject.evaluate(el => el === document.activeElement); i++) {
+          assert.ok(i < 120);
+          await page.keyboard.press('Tab');
+        }
+        await settle(page);
+        // Use the visible section of the layout, including the pan offset.
+        const read = () => reject.evaluate(el => {
+          const v = visualViewport, rect = el.getBoundingClientRect();
+          const x = v.offsetLeft + v.width / 2, y = v.offsetTop + v.height / 2;
+          const card = document.elementFromPoint(x,y)?.closest('.proposal');
+          const oldActions = [...el.closest('.actions').querySelectorAll('button')].some(button => {
+            const box = button.getBoundingClientRect();
+            return box.top < v.offsetTop + v.height && box.bottom > v.offsetTop &&
+              box.left < v.offsetLeft + v.width && box.right > v.offsetLeft && box.width && box.height;
+          });
+          return {center:card?.dataset.proposalId, oldActions, scale:v.scale, scrollY, pan:v.offsetTop,
+                  pageTop:v.pageTop, height:v.height, top:rect.top-v.offsetTop, bottom:rect.bottom-v.offsetTop,
+                  focused:document.activeElement === el, ready:document.readyState};
+        });
+        const start = await read();
+        assert.ok(start.scale === 2 && start.focused && start.top >= 6 && start.bottom <= start.height-6);
+        if (wheel) {
+          await page.mouse.wheel(0,wheel);
+          await page.waitForFunction(y => Math.abs(visualViewport.pageTop-y) < 2, start.pageTop+wheel);
+          await settle(page);
+        }
+        const moved = await read();
+        const expected = before[wheel > 0 ? index+1 : index];
+        const reading = view => view.scale === 2 && view.center === expected &&
+          (wheel > 0 ? view.bottom < 0 : view.top > view.height);
+        if (wheel) {
+          assert.ok(reading(moved), JSON.stringify(moved));
+          if (wheel < 0) {
+            assert.equal(moved.scrollY,start.scrollY);
+            assert.notEqual(moved.pan,start.pan);
+          }
+          await page.keyboard.press('Enter');
+          await settle(page);
+          assert.deepEqual(posts,[]);
+        }
+        await size(...(heightOnly ? [390,666] : [844,390]));
+        const turned = await read();
+        if (early) assert.equal(turned.ready,'interactive');
+        release();
+        await page.waitForLoadState('load');
+        await settle(page);
+        const loaded = await read();
+        if (wheel) {
+          assert.ok(reading(turned) && reading(loaded), JSON.stringify({moved,turned,loaded}));
+          for (const key of ['Enter','Space']) {
+            await page.keyboard.press(key);
+            await settle(page);
+            assert.deepEqual(posts,[]);
+          }
+          await size(390,844);
+          const restored = await read();
+          assert.ok(reading(restored), JSON.stringify(restored));
+          if (wheel > 0) {
+            for (const view of [turned,loaded,restored]) assert.equal(view.oldActions,false,JSON.stringify(view));
+          }
+          assert.deepEqual(await ids(),before);
+          report('V07 33 35 46', 'Keep the manually panned decision in the visual viewport',
+                 {index,wheel,start,moved,turned,loaded,restored});
+        } else {
+          const focus = await page.evaluate(focusedControl);
+          assert.ok(loaded.focused && loaded.center === expected && focus.ring && focus.name);
+          const count = async () => Number.parseInt(await get('.page-heading .muted').innerText(),10);
+          const total = await count();
+          const response = page.waitForResponse(r => r.request().method() === 'POST');
+          await page.keyboard.press('Enter');
+          assert.equal((await response).status(),303);
+          await page.waitForURL('**/review?notice=resolved');
+          await page.reload();
+          assert.deepEqual(posts,[['/proposals/'+expected,'reject']]);
+          const after = await ids();
+          assert.equal(await count(), total-1);
+          assert.ok(!after.includes(expected));
+          // A full page can gain the first proposal from the next page.
+          assert.equal(after.length, Math.min(before.length,total-1));
+          assert.deepEqual(after.slice(0,before.length-1),before.slice(1));
+          report('V07 33 35 46', 'Enter still activates a visible decision after zoom and rotation',
+                 {index,start,loaded,focus,posts:posts.length});
+        }
+      } finally {
+        release();
+        await display.send('Emulation.setPageScaleFactor', {pageScaleFactor:1});
+      }
+    }
+  } finally {
+    page.off('request',track);
+    await display.send('Emulation.setScrollbarsHidden', {hidden:true});
+  }
+}
+
+module.exports = {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks, zoomedQueueChecks};

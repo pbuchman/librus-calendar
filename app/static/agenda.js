@@ -228,20 +228,9 @@
     if (event.detail === 0 && event.target.matches('summary:focus-visible')) revealKeyboardTarget(event);
   });
 
-  function placeInView(target, top, button) {
+  function placeInView(target, top) {
     const box = target.getBoundingClientRect();
     if (!box.height) return;
-    // Keep the group together when it fits. Otherwise show the operation
-    // that was actually in view, never an old focus left behind by a scroll.
-    const zoomed = window.visualViewport?.scale > 1;
-    if (button && (zoomed || box.height + 2 * focusInset > innerHeight)) {
-      button.scrollIntoView({inline:'center', block:'center', behavior:'instant'});
-      return;
-    }
-    if (zoomed && target.matches?.('.decisions .actions')) {
-      target.scrollIntoView({inline:'start', block:'center', behavior:'instant'});
-      return;
-    }
     // Oversized sections keep their heading near the top.
     const limit = innerHeight - box.height - focusInset;
     const y = Math.max(focusInset, Math.min(top, limit >= focusInset ? limit : 20));
@@ -294,56 +283,16 @@
     return null;
   }
 
-  // The only visible operations may belong to a card that ends above
-  // the middle of the screen. Keep their subject and buttons together.
-  function decisionPoint(list) {
-    const column = list.getBoundingClientRect();
-    const x = column.left + column.width / 3;
-    const y = height / 2;
-    const hit = document.elementFromPoint(x, y);
-    for (const point of [hit, document.elementFromPoint(x, 1), document.elementFromPoint(x, height - 1)]) {
-      const actions = point?.closest('.proposal')?.querySelector('.actions');
-      if (!actions) continue;
-      const first = actions.querySelector('button').getBoundingClientRect();
-      const last = actions.querySelector('button:last-of-type').getBoundingClientRect();
-      if (first.top + first.height / 2 < height && last.bottom - last.height / 2 > 0) return actions;
-    }
-    const card = hit?.closest('.proposal');
-    if (!card) return null;
-    const step = hit.closest('label, summary, .proposal-heading, .decision-effect');
-    if (step) return step;
-    // A gap between grid rows belongs to the form itself. Anchoring its
-    // top would discard the field the reader was just editing.
-    if (hit.matches('form, fieldset, .form-grid')) {
-      let nearest, distance = Infinity;
-      for (const label of hit.querySelectorAll('label')) {
-        const box = label.getBoundingClientRect();
-        if (!box.height || box.top >= height || box.bottom <= 0) continue;
-        const gap = Math.max(y - box.bottom, box.top - y, 0);
-        if (gap < distance) {
-          nearest = label;
-          distance = gap;
-        }
-      }
-      if (nearest) return nearest;
-    }
-    const text = readingCharacter(hit, x, y);
-    if (text) return text;
-    return hit.getBoundingClientRect().height <= height ? hit : card;
-  }
-
   function readingPoint(active) {
     if (active && active !== document.body) {
       const box = active.getBoundingClientRect();
       // Includes native picker buttons, whose input need not match :focus-visible.
       if (box.height && box.top < height && box.bottom > 0 &&
           (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) {
-        return active.closest('.decision-form :is(.field, .checkbox)') || active;
+        return active;
       }
     }
     if (!scrollY) return null;
-    const decisions = document.querySelector('.decisions');
-    if (decisions) return decisionPoint(decisions);
     // Keep a point near the top of the column being read, including the list
     // below a detail that will move to the other column in landscape.
     const y = Math.min(120, height / 3);
@@ -372,33 +321,32 @@
   function rememberPosition() {
     // Ignore automatic scroll adjustments from the new layout until restored.
     if (width !== innerWidth || height !== innerHeight) return;
-    const point = readingPoint(document.activeElement);
-    const button = point?.matches?.('.actions button') ? point : null;
-    const target = button?.closest('.actions') || point;
-    reading = target && {target, button, top:target.getBoundingClientRect().top, scroll:scrollY};
+    const target = readingPoint(document.activeElement);
+    reading = target && {target, top:target.getBoundingClientRect().top, scroll:scrollY};
   }
-  document.addEventListener('focusin', rememberPosition);
-  document.addEventListener('focusout', rememberPosition);
-  window.addEventListener('scroll', () => {
-    // Our own adjustment must not reselect a now-visible old focus on the next turn.
-    if (scrollY !== reading?.scroll) rememberPosition();
-  }, {passive:true});
-  window.addEventListener('resize', () => {
-    if (width === innerWidth && height === innerHeight) return;
-    width = innerWidth;
-    height = innerHeight;
-    if (reading) {
-      placeInView(reading.target, reading.top, reading.button);
-      reading.scroll = scrollY;
-    }
-  });
+
+  // The decision queue tracks its own position from the first paint.
+  if (document.body.dataset.section !== 'review') {
+    document.addEventListener('focusin', rememberPosition);
+    document.addEventListener('focusout', rememberPosition);
+    window.addEventListener('scroll', () => {
+      // Our own adjustment must not reselect a now-visible old focus on the next turn.
+      if (scrollY !== reading?.scroll) rememberPosition();
+    }, {passive:true});
+    window.addEventListener('resize', () => {
+      if (width === innerWidth && height === innerHeight) return;
+      width = innerWidth;
+      height = innerHeight;
+      if (reading) {
+        placeInView(reading.target, reading.top);
+        reading.scroll = scrollY;
+      }
+    });
+    rememberPosition();
+  }
 
   explainValidationReturn();
   for (const form of document.querySelectorAll('form.decision-form')) guardDecision(form);
-
-  // The queue can already be scrolled when this deferred script starts.
-  // Capture that position after the forms have settled, before the first resize.
-  rememberPosition();
 
   function refresh() {
     if (document.hidden) generation++;
