@@ -32,7 +32,11 @@ def start(db, run_id: str, trigger: str, preview: bool, cutoff: str) -> None:
     if trigger not in ('timer', 'manual', 'unknown'):
         raise ValueError('Unknown sync trigger.')
     # A late confirmation can be younger than the attempt it belongs to.
-    db.execute('DELETE FROM activity_facts WHERE stamp<?', (utc(cutoff),))
+    boundary = utc(cutoff)
+    db.execute('DELETE FROM activity_facts WHERE stamp<?', (boundary,))
+    # Once history expires, even a saved link to an old window must stop
+    # reporting full coverage. Never move a later installation boundary back.
+    db.execute('UPDATE activity_coverage SET since=? WHERE since<?', (boundary, boundary))
     db.execute('DELETE FROM activity_runs WHERE run_id NOT IN (SELECT id FROM sync_runs)')
     db.execute('INSERT INTO activity_runs VALUES (?,?,?)', (run_id, trigger, int(preview)))
 

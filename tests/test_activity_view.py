@@ -95,6 +95,34 @@ class ActivityViewTests(unittest.TestCase):
         self.run_at(self.at, trigger='timer')
         self.assertNotIn('timer_unconfirmed', self.view()['warnings'])
 
+    def test_retention_advances_coverage_without_turning_history_into_zero(self):
+        rid = self.run_at(self.at)
+        with run_context(rid, preview=False):
+            self.fact(self.at, 'new', 'notice')
+            self.fact(self.at, 'processed', 'notice')
+            self.fact(self.at, 'create', 'trip', source_kind=None)
+            self.fact(self.at, 'human_decision', 'choice', source_kind='proposal')
+        metrics = ('attempts', 'message_new', 'message_processed', 'message_handled_new',
+                   'create', 'human_decision')
+        before = self.view()
+        for metric in metrics:
+            self.assertEqual(before['coverage_by_metric'][metric], 'full', metric)
+            self.assertEqual(before['counts'][metric], 1, metric)
+
+        self.run_at(self.at + timedelta(days=91))
+        boundary = self.at + timedelta(days=1)
+        expired = self.view()
+        partial = self.view(at=boundary + timedelta(hours=12))
+        retained = self.view(at=boundary + timedelta(days=1))
+        for metric in metrics:
+            self.assertEqual(expired['coverage_by_metric'][metric], 'unknown', metric)
+            self.assertEqual(partial['coverage_by_metric'][metric], 'partial', metric)
+            self.assertEqual(partial['since'][metric], boundary.isoformat(), metric)
+            self.assertEqual(retained['coverage_by_metric'][metric], 'full', metric)
+            self.assertEqual(retained['counts'][metric], 0, metric)
+        self.assertEqual(expired['timer'], 'unknown')
+        self.assertNotIn('timer_unconfirmed', expired['warnings'])
+
     def test_partial_history_and_late_confirmation_keep_context(self):
         rid = self.run_at(self.at - timedelta(hours=25))
         self.store.db.execute("UPDATE activity_coverage SET since=? WHERE metric='sources'",
