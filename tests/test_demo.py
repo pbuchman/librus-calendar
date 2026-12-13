@@ -315,6 +315,31 @@ class AcceptanceDemoTests(unittest.TestCase):
         self.assertIn('Organizator potwierdził wycieczkę w nowym terminie.', response.text)
         self.assertEqual(len(changed['history']), 1)
 
+    def test_review_detail_links_stay_unique_when_the_queue_shifts(self):
+        from test_agenda_web import Markup
+        from test_review_forms import ProposalInputs
+
+        _, client = self.fixture('history')
+
+        def details(html):
+            return [a for tag, a in Markup(html).nodes if tag == 'a'
+                    and a.get('aria-label', '').startswith('Szczegóły sprawy, Spotkanie koła, ')]
+
+        html = client.get('/review').text
+        before = details(html)
+        self.assertEqual(len(before), 100)
+        first = Markup(html).attrs('data-proposal-id')[0]
+        endpoint = '/proposals/' + first['data-proposal-id']
+        fields = ProposalInputs(endpoint, html).fields
+        self.assertEqual(self.post(client, endpoint, action='reject', **fields).status_code, 303)
+        after = details(client.get('/review').text)
+        self.assertEqual(len(after), 100)
+        self.assertEqual([a['href'] for a in before[1:]], [a['href'] for a in after[:-1]])
+        all_links = before + [after[-1]]
+        self.assertTrue(all(a.get('id') for a in all_links))
+        self.assertEqual(len({a['id'] for a in all_links}), 101)
+        self.assertEqual([a['id'] for a in before[1:]], [a['id'] for a in after[:-1]])
+
     def test_history_and_empty_have_independent_windows(self):
         from app.activity_view import activity_view
         from app.agenda_view import read_agenda

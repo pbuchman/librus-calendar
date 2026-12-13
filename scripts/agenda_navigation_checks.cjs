@@ -105,4 +105,78 @@ async function navigationChecks({page, get, visit, size, focusIs, report}) {
   assert.deepEqual(errors, []);
 }
 
-module.exports = {navigationChecks};
+// Simulate another tab resolving a decision while the parent reads its details.
+async function decisionReturnChecks({page, get, visit, size, focusIs, report}) {
+  const errors = [];
+  const peer = await page.context().newPage();
+  peer.setDefaultTimeout(6000);
+  try {
+    for (const method of ['click','keyboard']) {
+      for (const change of ['unchanged','shifted','removed']) {
+        await visit('/');
+        await size(390,844);
+        const decision = page.getByRole('link', {name:/^Otwórz decyzję, Spotkanie koła, .*pozycja 2$/});
+        const action = await decision.getAttribute('data-decision');
+        const review = new URL(await decision.getAttribute('href'), page.url());
+        if (method === 'keyboard') {
+          await decision.focus();
+          await page.keyboard.press('Enter');
+        } else await decision.click();
+        const card = get(review.hash);
+        await focusIs(card);
+        const cards = get('.decisions .proposal');
+        assert.equal(await cards.nth(1).getAttribute('id'), review.hash.slice(1));
+        assert.deepEqual((await cards.locator('h2').allInnerTexts()).slice(0,3), Array(3).fill('Spotkanie koła'));
+        const detail = card.locator('.proposal-heading a');
+        const href = await detail.getAttribute('href');
+        if (method === 'keyboard') {
+          await page.keyboard.press('Tab');
+          await focusIs(detail);
+        }
+        const before = await detail.boundingBox();
+        if (method === 'keyboard') await page.keyboard.press('Enter');
+        else await detail.click();
+        await focusIs(get('#detail'));
+        assert.equal(await get('#detail').getAttribute('data-action-id'), action);
+
+        if (change !== 'unchanged') {
+          await peer.goto(review.href);
+          const target = peer.locator('.decisions .proposal').nth(change === 'shifted' ? 0 : 1);
+          assert.equal((await target.getAttribute('id')) === review.hash.slice(1), change === 'removed');
+          const posted = peer.waitForResponse(r => r.request().method() === 'POST');
+          await target.locator('button[value=reject]').click();
+          assert.equal((await posted).status(), 303);
+          await peer.waitForURL('**/review?notice=resolved');
+        }
+
+        await page.bringToFront();
+        await page.goBack();
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        assert.equal(page.url(), review.href);
+        const result = await page.evaluate(expected => {
+          const cards = [...document.querySelectorAll('.decisions .proposal')];
+          const target = document.getElementById(location.hash.slice(1));
+          const focus = document.activeElement;
+          const neutral = focus === document.querySelector('main');
+          const box = (neutral ? focus.querySelector('h1') : focus).getBoundingClientRect();
+          return {position:cards.indexOf(target)+1, focusedCard:cards.indexOf(focus.closest('.proposal'))+1,
+                  sameLink:focus.getAttribute('href') === expected, neutral, y:Math.round(box.top),
+                  visible:box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
+                          box.left >= 0 && box.right <= innerWidth};
+        }, href);
+        const position = {unchanged:2, shifted:1, removed:0}[change];
+        const correct = result.position === position && result.visible && (position
+          ? result.focusedCard === position && result.sameLink && Math.abs(result.y-before.y) <= 2
+          : result.neutral);
+        report('U03 UX01 23 33', 'Back restores the same case or the queue heading if gone',
+               {method,change,beforeY:Math.round(before.y),...result,correct});
+        if (!correct) errors.push({method,change,...result});
+      }
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await peer.close();
+  }
+}
+
+module.exports = {navigationChecks, decisionReturnChecks};

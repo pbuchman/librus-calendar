@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {navigationChecks} = require('./agenda_navigation_checks.cjs');
+const {navigationChecks, decisionReturnChecks} = require('./agenda_navigation_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
   const evidence = [];
@@ -261,6 +261,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       }
     }
     report('A4 U02 05 44', 'UTC window boundaries, 10:16 manual without 10:15 receipt, repeated hour, independent queue', {attempts, decisions:101});
+    // This exercise resolves fictional proposals, so run it after the full queue assertions.
+    await decisionReturnChecks({page, get, visit, size, focusIs, report});
   }
 
   async function overview() {

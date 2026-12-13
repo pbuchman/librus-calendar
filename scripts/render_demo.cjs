@@ -67,17 +67,18 @@ async function testLateSummary(page) {
   const browser = await chromium.launch({headless:true, ...(browserExecutable ? {executablePath:browserExecutable} : {channel:'chromium'})});
   try {
     assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
-    const page = await browser.newPage({viewport:{width:1440,height:1080}, deviceScaleFactor:1, hasTouch:true});
+    const context = await browser.newContext({viewport:{width:1440,height:1080}, deviceScaleFactor:1, hasTouch:true});
     const errors = [];
     const blockedRequests = [];
-    page.on('pageerror', error => errors.push(String(error)));
-    page.on('console', message => { if(message.type()==='error') errors.push({url:message.location().url, text:message.text()}); });
-    await page.route('**/*', route => {
+    context.on('weberror', error => errors.push(String(error.error())));
+    context.on('console', message => { if(message.type()==='error') errors.push({url:message.location().url, text:message.text()}); });
+    await context.route('**/*', route => {
       const url = route.request().url();
       if(url.startsWith(baseURL+'/') || url === pathToFileURL(calendarFile).href) return route.continue();
       blockedRequests.push(url);
       return route.abort();
     });
+    const page = await context.newPage();
     await page.goto(baseURL+'/');
     page.setDefaultTimeout(6000);
     if(await page.title() !== 'Agenda | Szkolny terminarz') throw Error('Wrong app page identity');

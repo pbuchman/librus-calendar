@@ -94,8 +94,9 @@
   }
 
   function focusSelection() {
-    const selected = document.getElementById(location.hash.slice(1));
-    const target = selected || document.querySelector('[aria-invalid=true],main > [role=alert]');
+    const anchor = location.hash.slice(1);
+    const target = document.getElementById(anchor) || document.querySelector('[aria-invalid=true],main > [role=alert]') ||
+      (anchor.startsWith('decision-') && document.getElementById('main'));
     if (!target) return;
     const settings = target.closest('details');
     if (settings) settings.open = true;
@@ -111,15 +112,18 @@
     const link = event.target.closest('a[href]');
     if (!link || link.target || link.hasAttribute('download') || link.origin !== location.origin ||
         (link.pathname === location.pathname && link.search === location.search && link.hash)) return;
-    const row = link.matches('[data-source-row],[data-open-action]') && link.closest('[id^="row-"]');
-    const departure = {id:link.id, index:[...document.links].indexOf(link), top:link.getBoundingClientRect().top};
-    history.replaceState({departure}, '', row ? '#' + row.id : location.href);
+    const anchor = link.matches('[data-source-row],[data-open-action]')
+      ? link.closest('[id^="row-"]') : link.closest('.proposal[id]');
+    const departure = link.id ? {id:link.id, top:link.getBoundingClientRect().top} : null;
+    history.replaceState({departure}, '', anchor ? '#' + anchor.id : location.href);
   });
 
   function restoreDeparture() {
     const point = history.state?.departure;
-    if (!point || !Number.isFinite(point.top)) return false;
-    const link = point.id ? document.getElementById(point.id) : document.links[point.index];
+    // A different decision can now occupy the old index, even with the same title.
+    // If the link is gone, use the card fragment or the start of the queue.
+    if (!point?.id || !Number.isFinite(point.top)) return false;
+    const link = document.getElementById(point.id);
     if (!link?.matches('a[href]')) return false;
     for (let parent = link.closest('details'); parent; parent = parent.parentElement.closest('details')) {
       parent.open = true;
