@@ -49,8 +49,11 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       const id = await card.getAttribute('data-proposal-id');
       const neighbor = await cards.nth(4).getAttribute('data-proposal-id');
       const title = card.locator('input[name=title]');
+      const time = card.locator('input[name=start_time]');
       if (mode === 'draft') {
+        assert.equal(await time.inputValue(), '11:00');
         await title.fill('Szkic terminu');
+        await time.fill('11:15');
         await page.mouse.click(3, 60);
       }
       // A short strip of this card can hold the only visible operations
@@ -74,10 +77,15 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       if (!correct) failures.push([from,mode]);
       if (mode === 'draft') {
         assert.equal(await title.inputValue(), 'Szkic terminu');
+        assert.equal(await time.inputValue(), '11:15');
         const note = card.locator('[data-unsaved]');
-        if (!await note.isVisible()) failures.push([from,'draft notice']);
+        const context = await card.locator('.action-context').innerText();
+        if (!await note.isVisible() || !/11:00.*sprzed edycji.*zmiany w formularzu/s.test(context)) {
+          failures.push([from,'distinguish the original time from the draft']);
+        }
         await card.getByRole('button',{name:/^Przywróć wartości/}).click();
         assert.ok(!await note.isVisible());
+        assert.equal(await time.inputValue(), '11:00');
       }
       if (mode === 'fragment' && to === landscape && correct) {
         const {x,y} = after.buttons.find(b => b.action === 'reject');

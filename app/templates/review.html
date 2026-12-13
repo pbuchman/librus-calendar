@@ -88,7 +88,7 @@
       <p class="action-context"><strong>Propozycja {{ position }} · {{ p.title|title_text|truncate(72) }}</strong>
         <span>{{ p|when }}</span>
         {% if not blocked and p.kind != 'cancel' %}
-          <small data-unsaved hidden>Zatwierdzenie uwzględni zmiany w formularzu.</small>
+          <small data-unsaved hidden>To dane sprzed edycji. Zatwierdzenie uwzględni zmiany w formularzu.</small>
         {% endif %}
       </p>
       {% if not blocked %}
