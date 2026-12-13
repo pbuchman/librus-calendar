@@ -7,7 +7,8 @@
   <title>{{ {'agenda':'Agenda', 'case':'Szczegóły terminu', 'review':'Decyzje', 'sources':'Źródła', 'messages':'Wiadomości', 'activity':'Aktywność', 'preview':'Podgląd'}.get(section) }} | Szkolny terminarz</title>
   <link rel="stylesheet" href="/static/style.css">
   {% if position_integrity %}
-  <script src="/static/review-position.js" integrity="{{ position_integrity }}"></script>
+  <script src="/static/review-position.js" integrity="{{ position_integrity }}"
+          {% if request.method == 'POST' %}data-review-offset="{{ review_offset }}" data-validation='{{ validation|tojson }}'{% endif %}></script>
   {% endif %}
   <script src="/static/agenda.js" defer integrity="{{ agenda_integrity }}"></script>
 </head>

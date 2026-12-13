@@ -282,4 +282,4 @@ async function keyboardContextChecks({page, scenario, visit, size, report}) {
   assert.deepEqual(missed, []);
 }
 
-module.exports = {focusChecks, keyboardContextChecks};
+module.exports = {focusChecks, keyboardContextChecks, focusedControl};

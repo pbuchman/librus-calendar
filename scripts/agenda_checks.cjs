@@ -8,8 +8,9 @@ const {linkChecks} = require('./agenda_link_checks.cjs');
 const {reflowChecks} = require('./agenda_reflow_checks.cjs');
 const {focusChecks, keyboardContextChecks} = require('./agenda_focus_checks.cjs');
 const {decisionViewChecks} = require('./agenda_decision_checks.cjs');
+const {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks} = require('./agenda_interaction_checks.cjs');
 
-async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
+async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests, display}) {
   const evidence = [];
   const report = (ids, expected, actual) => {
     evidence.push({ids: ids.split(' '), viewport:page.viewportSize(), entry:new URL(page.url()).pathname,
@@ -98,6 +99,11 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
   try {
     await linkChecks({scenario, page, get, visit, size, report});
     if (scenario === 'default') return evidence;
+    if (scenario === 'history' || scenario === 'audit') {
+      await actionResizeChecks({scenario, page, get, visit, size, report, display});
+      await validationReturnChecks({scenario, page, get, visit, size, focusIs, submit, report});
+    }
+    if (scenario === 'audit') await diagnosticChecks({page, get, visit, size, report});
     await reflowChecks({scenario, page, get, visit, size, focusIs, report});
     if (scenario === 'audit') await focusChecks({page, visit, size, report});
     if (scenario === 'audit' || scenario === 'failure') await keyboardContextChecks({page, scenario, visit, size, report});
@@ -179,6 +185,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     const selected = await get(anchor + ' button.primary').getAttribute('aria-label');
     assert.match(selected, /pozycja 101/);
     await get('.pagination a').click();
+    await get('#decisions-next').waitFor();
     const names = await get('.proposal button.primary').evaluateAll(list => list.map(e => e.getAttribute('aria-label')));
     assert.equal(new Set([...names,selected]).size, 101);
     const contextual = /Spotkanie koła, \d\d\.\d\d\.\d{4}, .+, pozycja \d+$/;
@@ -275,6 +282,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     // This exercise resolves fictional proposals, so run it after the full queue assertions.
     await decisionReturnChecks({page, get, visit, size, focusIs, report});
     await decisionViewChecks({page, get, visit, size, report});
+    await keyboardDecisionChecks({page, get, visit, size, report});
   }
 
   async function overview() {

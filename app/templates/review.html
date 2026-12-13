@@ -47,7 +47,8 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="expected_revision" value="{{ p.revision }}">
     <input type="hidden" name="offset" value="{{ review_offset }}">
-    {% if p.errors %}<p role="alert" class="error">Popraw zaznaczone pola. Decyzja nie została zapisana.</p>{% endif %}
+    {% if p.errors %}<p role="alert" class="error">Popraw zaznaczone pola. Decyzja nie została zapisana.
+      Po opuszczeniu lub odświeżeniu strony zobaczysz dane propozycji bez swoich zmian.</p>{% endif %}
     {% set protected_note = p.kind == 'update' and case.current and case.current.description_blocked %}
     {% set blocked = p.blocked_offer or p.blocked_by_group_decision or protected_note %}
     {% if p.blocked_offer %}

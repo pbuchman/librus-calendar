@@ -19,7 +19,7 @@ from .runtime_contract import RuntimeFailure
 from . import panel
 from .agenda_view import read_agenda
 from .activity_view import activity_view
-from .review_form import PastReview, check_revision, form_values, parse_review, revision_for
+from .review_form import PastReview, ReviewIssue, check_revision, form_values, parse_review, revision_for
 from .sentrybox import OAUTH_FAILURES
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -387,6 +387,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             aid = view['by_proposal'].get(draft['id'])
             if aid in view['positions']:
                 offset = view['positions'][aid] // REVIEW_PAGE_SIZE * REVIEW_PAGE_SIZE
+        validation = None
         visible = cards[offset:offset + REVIEW_PAGE_SIZE]
         for card in visible:
             if card['type'] != 'proposal':
@@ -403,7 +404,12 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             item['errors'] = draft['errors'] if invalid else {}
             item['original'] = form_values(item)
             item['fields'] = form_values(item, draft['form']) if invalid else item['original']
-        return dict(cards=visible, review_offset=offset,
+            if invalid:
+                # Exclude submitted names and values, revisions and private text from history.
+                fields = {k: item['errors'][k].name for k in item['original'] if k in item['errors']}
+                validation = dict(id=card['anchor'], fields=fields)
+        return dict(cards=visible, review_offset=offset, validation=validation,
+                    review_issues={error.name: error.value for error in ReviewIssue},
                     review_previous=max(0, offset - REVIEW_PAGE_SIZE) if offset else None,
                     review_next=offset + REVIEW_PAGE_SIZE if offset + REVIEW_PAGE_SIZE < len(cards) else None)
 
@@ -723,7 +729,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 store.resolve_proposal(proposal_id, 'ignore' if action == 'reject' else action, changes,
                                        current=clock(), expected_revision=revision)
         except PastReview:
-            errors = {'start': 'Termin już minął. Popraw datę albo odrzuć propozycję.'}
+            errors = {'start': ReviewIssue.PAST}
         except (ValueError, KeyError, OverflowError):
             return conflict(request, proposal_id)
         if errors:

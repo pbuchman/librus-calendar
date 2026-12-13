@@ -2,11 +2,28 @@
 from __future__ import annotations
 
 from datetime import date, timedelta, timezone
+from enum import StrEnum
 import hmac
 import re
 
 from .core import as_datetime, digest, librus_title, without_deadline_title_label
 from .source_store import source_identity
+
+
+class ReviewIssue(StrEnum):
+    """Only the stable keys are needed to describe a previous attempt."""
+
+    MISSING_DAY = 'Wpisz dzień.'
+    INVALID_DAY = 'Podaj prawidłową datę.'
+    TIME_FORMAT = 'Podaj godzinę w formacie GG:MM.'
+    TIME_CHANGE = 'Sprawdź godzinę. Wybierz czas poza zmianą czasu w Polsce.'
+    DUPLICATE = 'Podaj tylko jedną wartość.'
+    TITLE = 'Wpisz tytuł o długości od 1 do 300 znaków.'
+    ALL_DAY = 'Sprawdź ustawienie czasu.'
+    LAST_DAY = 'Wybierz wcześniejszy dzień.'
+    END_DAY = 'Ostatni dzień nie może wypadać przed początkiem.'
+    END_TIME = 'Koniec musi przypadać po początku.'
+    PAST = 'Termin już minął. Popraw datę albo odrzuć propozycję.'
 
 
 class PastReview(ValueError):
@@ -121,13 +138,13 @@ def _day(text, field, errors):
             raise ValueError()
         return date.fromisoformat(text)
     except ValueError:
-        errors[field] = 'Wpisz dzień.' if not text else 'Podaj prawidłową datę.'
+        errors[field] = ReviewIssue.MISSING_DAY if not text else ReviewIssue.INVALID_DAY
         return None
 
 
 def _time(day, text, field, errors, original=None):
     if not re.fullmatch(r'[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?', text):
-        errors[field] = 'Podaj godzinę w formacie GG:MM.'
+        errors[field] = ReviewIssue.TIME_FORMAT
     elif day:
         # An existing offset-qualified appointment is already unambiguous.
         # Preserve that exact instant only if neither of its fields changed.
@@ -137,23 +154,23 @@ def _time(day, text, field, errors, original=None):
         try:
             return as_datetime(day.isoformat() + 'T' + text)
         except (ValueError, OverflowError):
-            errors[field] = 'Sprawdź godzinę. Wybierz czas poza zmianą czasu w Polsce.'
+            errors[field] = ReviewIssue.TIME_CHANGE
     return None
 
 
-def parse_review(form, proposal: dict) -> tuple[dict, dict[str, str]]:
+def parse_review(form, proposal: dict) -> tuple[dict, dict[str, ReviewIssue]]:
     errors = {}
     for key in form:
         if hasattr(form, 'getlist') and len(form.getlist(key)) != 1:
-            errors[key] = 'Podaj tylko jedną wartość.'
+            errors[key] = ReviewIssue.DUPLICATE
     if form.get('action') in ('reject', 'confirm_cancel'):
         return {}, errors
     title = str(form.get('title', '')).strip()
     if not title or not librus_title(title).removeprefix('[Librus] ').strip() or len(title) > 300:
-        errors['title'] = 'Wpisz tytuł o długości od 1 do 300 znaków.'
+        errors['title'] = ReviewIssue.TITLE
     fixed = proposal.get('temporal_kind') in ('deadline', 'reminder')
     if form.get('all_day') not in (None, 'true'):
-        errors['all_day'] = 'Sprawdź ustawienie czasu.'
+        errors['all_day'] = ReviewIssue.ALL_DAY
     all_day = fixed or form.get('all_day') == 'true'
     day = _day(str(form.get('start', '')), 'start', errors)
     edit = dict(title=title, all_day=all_day)
@@ -161,7 +178,7 @@ def parse_review(form, proposal: dict) -> tuple[dict, dict[str, str]]:
         if day:
             edit['start'] = day.isoformat()
             if day == date.max:
-                errors['start'] = 'Wybierz wcześniejszy dzień.'
+                errors['start'] = ReviewIssue.LAST_DAY
     else:
         start = _time(day, str(form.get('start_time', '')), 'start_time', errors, proposal.get('start'))
         if start:
@@ -181,7 +198,7 @@ def parse_review(form, proposal: dict) -> tuple[dict, dict[str, str]]:
             if all_day:
                 if last and day:
                     if last < day or last == date.max:
-                        errors['end'] = 'Ostatni dzień nie może wypadać przed początkiem.'
+                        errors['end'] = ReviewIssue.END_DAY
                     else:
                         edit['end'] = (last + timedelta(days=1)).isoformat()
             else:
@@ -191,7 +208,7 @@ def parse_review(form, proposal: dict) -> tuple[dict, dict[str, str]]:
                     if proposal.get('default_duration') and end.isoformat() == proposal.get('end'):
                         pass
                     elif end.astimezone(timezone.utc) <= start.astimezone(timezone.utc):
-                        errors['end_time'] = 'Koniec musi przypadać po początku.'
+                        errors['end_time'] = ReviewIssue.END_TIME
                     else:
                         edit['end'] = end.isoformat()
     return ({} if errors else edit), errors

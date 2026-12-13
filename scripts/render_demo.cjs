@@ -64,7 +64,12 @@ async function testLateSummary(page) {
 }
 
 (async () => {
-  const browser = await chromium.launch({headless:true, ...(browserExecutable ? {executablePath:browserExecutable} : {channel:'chromium'})});
+  // The review checks switch between normal and hidden scrollbars. A launch
+  // flag hiding them globally would silently exercise the same layout twice.
+  const measureBars = scenario === 'audit' || scenario === 'history';
+  const browser = await chromium.launch({headless:true,
+    ...(measureBars ? {ignoreDefaultArgs:['--hide-scrollbars']} : {}),
+    ...(browserExecutable ? {executablePath:browserExecutable} : {channel:'chromium'})});
   try {
     assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
     const context = await browser.newContext({viewport:{width:1440,height:1080}, deviceScaleFactor:1, hasTouch:true});
@@ -79,12 +84,14 @@ async function testLateSummary(page) {
       return route.abort();
     });
     const page = await context.newPage();
+    const display = measureBars && await context.newCDPSession(page);
+    if (display) await display.send('Emulation.setScrollbarsHidden',{hidden:true});
     await page.goto(baseURL+'/');
     page.setDefaultTimeout(6000);
     if(await page.title() !== 'Agenda | Szkolny terminarz') throw Error('Wrong app page identity');
     await page.getByText('Demo — dane fikcyjne / fictional data', {exact:true}).waitFor();
     await page.getByRole('heading',{name:'Najbliższe terminy',exact:true}).waitFor();
-    const linkEvidence = await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests,
+    const linkEvidence = await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests, display,
                                                  scratch:path.dirname(calendarFile)});
     if (scenario !== 'default') return;
     await testLateSummary(page);

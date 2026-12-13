@@ -25,7 +25,7 @@
     {% else %}<p>Brak aktualnego powiązania z tą propozycją.</p>{% endif %}
   </section>
 {% endif %}
-<div class="decisions">
+<div class="decisions" data-review-issues='{{ review_issues|tojson }}'>
   {% for card in cards %}
     {% set position = review_offset + loop.index %}
     {% if card.type == 'group' %}{{ offer_card(card.group, 'review', card.anchor, position) }}

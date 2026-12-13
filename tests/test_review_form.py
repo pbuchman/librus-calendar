@@ -1,5 +1,6 @@
 """Decision forms use exact revisions, local civil times and the normal store transaction."""
 from contextlib import closing
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.core import AppStore
 from app.web import create_app
+from test_agenda_web import Markup
 from test_core import NOW, message, proposal
 from test_review_forms import ProposalInputs
 from test_support import TEST_CONFIG
@@ -53,6 +55,25 @@ class ReviewSubmissionTests(TestCase):
         saved = self.store.get_proposal(self.pid)
         self.assertTrue(saved['user_rejected'])
         self.assertFalse(saved.get('user_edited'))
+
+    def test_validation_return_contains_only_public_field_keys_and_a_stable_anchor(self):
+        self.prepare(end='2030-11-10T11:30:00+01:00')
+        original = Markup(self.page)
+        self.assertFalse(original.attrs('data-review-offset'))
+        anchor, = [a['id'] for a in original.attrs('data-proposal-id')]
+        self.assertRegex(anchor, r'^decision-proposal-[a-f0-9]{24}$')
+        # The queue determines the page, even when a previously open form
+        # came from a different offset. The attempted values stay on the 422.
+        result = self.post(title='Tytuł roboczy', offset='100', start='', start_time='po południu')
+        self.assertEqual(result.status_code, 422)
+        script, = Markup(result.text).attrs('data-review-offset')
+        self.assertEqual(script['data-review-offset'], '0')
+        self.assertEqual(json.loads(script['data-validation']), {
+            'id': anchor, 'fields': {'start': 'MISSING_DAY', 'start_time': 'TIME_FORMAT'}})
+        self.assertIn('value="Tytuł roboczy"', result.text)
+        self.assertNotIn('Tytuł roboczy', self.client.get('/review').text)
+        self.assertEqual(self.counts(), [0, 0, 0])
+        self.assertEqual(self.store.get_proposal(self.pid)['status'], 'review')
 
     def test_exact_time_and_invalid_range(self):
         self.prepare(end='2030-11-10T11:30:00+01:00')

@@ -59,6 +59,33 @@
     }
   }
 
+  function explainValidationReturn() {
+    const invalid = history.state?.validation;
+    if (!invalid) return;
+    const form = document.getElementById(invalid.id)?.querySelector('form.decision-form');
+    // The original 422 already has the attempted values and field-level errors.
+    if (form?.querySelector('[role=alert]')) return;
+    const note = document.createElement('p');
+    note.className = 'error';
+    note.setAttribute('role', 'alert');
+    note.tabIndex = -1;
+    note.textContent = 'Decyzja nie została zapisana. ';
+    if (form) {
+      const issues = JSON.parse(form.closest('.decisions').dataset.reviewIssues);
+      const errors = [];
+      for (const input of form.querySelectorAll('.field input')) {
+        const message = issues[invalid.fields[input.name]];
+        const label = input.closest('label').querySelector('span').textContent;
+        if (message) errors.push(label + ' — ' + message);
+      }
+      note.textContent += 'Poprzedni formularz zawierał błąd. ' + errors.join(' ') + ' ';
+      note.textContent += 'Wczytano aktualne dane propozycji bez Twoich zmian.';
+    } else {
+      note.textContent += 'Tej propozycji nie ma już na tej stronie.';
+    }
+    (form || document.getElementById('main')).prepend(note);
+  }
+
   function guardDecision(form) {
     const fields = [...form.querySelectorAll('[data-original],input[type=radio]')];
     const checkable = input => ['checkbox', 'radio'].includes(input.type);
@@ -94,6 +121,9 @@
         input.removeAttribute('aria-describedby');
       }
       for (const message of form.querySelectorAll('.field-error,[role=alert]')) message.hidden = true;
+      if (history.state?.validation?.id === form.closest('.proposal').id) {
+        history.replaceState({departure:history.state.departure}, '');
+      }
       check();
     });
     window.addEventListener('pageshow', check);
@@ -105,12 +135,24 @@
     if (point && restoreDeparture(point)) return;
     // If the link disappeared, prefer the original fragment to the start of the panel.
     const anchor = location.hash.slice(1);
-    const target = document.getElementById(anchor) || document.querySelector('[aria-invalid=true],main > [role=alert]') ||
+    const target = document.getElementById(anchor) ||
+      document.querySelector('[aria-invalid=true], main > [role=alert], .decision-form [role=alert][tabindex]:not([hidden])') ||
       ((point?.id || anchor.startsWith('decision-')) && document.getElementById('main'));
     if (!target) return;
     const settings = target.closest('details');
     if (settings) settings.open = true;
     target.focus({preventScroll: true});
+    // On a rejected edit, show the explanation and the field together
+    // if possible. In a short window keep the field label and error.
+    const field = target.closest('.field');
+    const warning = target.form?.querySelector('[role=alert]');
+    if (field && warning) {
+      const span = field.getBoundingClientRect().bottom - warning.getBoundingClientRect().top;
+      if (span + 2 * focusInset <= innerHeight && !(window.visualViewport?.scale > 1)) {
+        placeInView(warning, focusInset);
+      } else field.scrollIntoView({block:'start'});
+      return;
+    }
     target.scrollIntoView({block: target.id.startsWith('row-') ? 'center' : 'start'});
   }
 
@@ -125,7 +167,7 @@
     const anchor = link.matches('[data-source-row],[data-open-action]')
       ? link.closest('[id^="row-"]') : link.closest('.proposal[id]');
     const departure = link.id ? {id:link.id, top:link.getBoundingClientRect().top} : null;
-    history.replaceState({departure}, '', anchor ? '#' + anchor.id : location.href);
+    history.replaceState({...history.state, departure}, '', anchor ? '#' + anchor.id : location.href);
   });
 
   // Six pixels for the outline plus one for fractional scroll rounding.
@@ -140,7 +182,7 @@
     requestAnimationFrame(() => {
       const target = document.activeElement;
       if (event.defaultPrevented || !target?.matches('a[href], button, summary, input, select')) return;
-      if (view.scale <= 1 && !target.matches('input[type=date], input[type=time]')) return;
+      if (view.scale <= 1 && !target.matches('input[type=date], input[type=time], .actions button')) return;
       const style = getComputedStyle(target);
       const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
       const context = target.closest('label') || target;
@@ -174,18 +216,30 @@
   });
   // Expanding settings by keyboard moves its summary into a full-width row.
   document.addEventListener('click', event => {
+    const summary = event.target.closest('.technical details > summary');
+    if (summary) {
+      // Closing a long table can make the browser restore a scroll position
+      // from its previous collapse. Anchor this toggle, not later reading.
+      const top = summary.getBoundingClientRect().top;
+      requestAnimationFrame(() => {
+        if (!event.defaultPrevented && document.activeElement === summary) placeInView(summary, top);
+      });
+    }
     if (event.detail === 0 && event.target.matches('summary:focus-visible')) revealKeyboardTarget(event);
   });
 
-  function placeInView(target, top) {
+  function placeInView(target, top, button) {
     const box = target.getBoundingClientRect();
     if (!box.height) return;
-    // Under pinch zoom the layout viewport can include an entire group of
-    // buttons while the visual viewport shows only its bottom edge.
-    if (window.visualViewport?.scale > 1 && target.matches?.('.decisions .actions')) {
-      const active = document.activeElement;
-      const point = target.contains(active) ? active : target;
-      point.scrollIntoView({inline:'start', block:'center', behavior:'instant'});
+    // Keep the group together when it fits. Otherwise show the operation
+    // that was actually in view, never an old focus left behind by a scroll.
+    const zoomed = window.visualViewport?.scale > 1;
+    if (button && (zoomed || box.height + 2 * focusInset > innerHeight)) {
+      button.scrollIntoView({inline:'center', block:'center', behavior:'instant'});
+      return;
+    }
+    if (zoomed && target.matches?.('.decisions .actions')) {
+      target.scrollIntoView({inline:'start', block:'center', behavior:'instant'});
       return;
     }
     // Oversized sections keep their heading near the top.
@@ -284,7 +338,7 @@
       // Includes native picker buttons, whose input need not match :focus-visible.
       if (box.height && box.top < height && box.bottom > 0 &&
           (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) {
-        return active.closest('.decision-form :is(.actions, .field, .checkbox)') || active;
+        return active.closest('.decision-form :is(.field, .checkbox)') || active;
       }
     }
     if (!scrollY) return null;
@@ -318,8 +372,10 @@
   function rememberPosition() {
     // Ignore automatic scroll adjustments from the new layout until restored.
     if (width !== innerWidth || height !== innerHeight) return;
-    const target = readingPoint(document.activeElement);
-    reading = target && {target, top:target.getBoundingClientRect().top, scroll:scrollY};
+    const point = readingPoint(document.activeElement);
+    const button = point?.matches?.('.actions button') ? point : null;
+    const target = button?.closest('.actions') || point;
+    reading = target && {target, button, top:target.getBoundingClientRect().top, scroll:scrollY};
   }
   document.addEventListener('focusin', rememberPosition);
   document.addEventListener('focusout', rememberPosition);
@@ -332,11 +388,12 @@
     width = innerWidth;
     height = innerHeight;
     if (reading) {
-      placeInView(reading.target, reading.top);
+      placeInView(reading.target, reading.top, reading.button);
       reading.scroll = scrollY;
     }
   });
 
+  explainValidationReturn();
   for (const form of document.querySelectorAll('form.decision-form')) guardDecision(form);
 
   // The queue can already be scrolled when this deferred script starts.
