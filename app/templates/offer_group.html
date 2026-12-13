@@ -3,10 +3,11 @@
 {% set active = return_to == 'review' and group.status == 'open' and not group.stale %}
 <article class="proposal offer-group" {% if anchor %}id="{{ anchor }}" tabindex="-1"{% endif %} aria-label="Oferta z terminami do wyboru" data-offer-id="{{ group.id }}">
   <div class="proposal-heading"><div>
-    <span class="status-tag">{{ {'open':'Wybierz jeden termin', 'selected':'Wybrano termin', 'rejected':'Odrzucono całą ofertę'}.get(group.status, 'Do sprawdzenia') }}</span>
+    <span class="status-tag">{{ 'Odrzucono wybrany termin' if group.selected_rejected else
+      {'open':'Wybierz jeden termin', 'selected':'Wybrano termin', 'rejected':'Odrzucono całą ofertę'}.get(group.status, 'Do sprawdzenia') }}</span>
     <h2>{{ title }}</h2>
   </div>{% if return_to != 'message' %}<a href="/messages/{{ group.message_id|urlencode }}">Otwórz wiadomość</a>{% endif %}</div>
-  <p>{% if group.status == 'open' %}To jedna oferta z alternatywnymi terminami. Wybierz jeden termin, aby dodać go do kalendarza, albo odrzuć całą ofertę.{% elif group.status == 'selected' %}Wybrano jeden termin tej oferty. Pozostałe opcje są zamknięte.{% else %}Odrzucono wszystkie terminy tej oferty.{% endif %}</p>
+  <p>{% if group.status == 'open' %}To jedna oferta z alternatywnymi terminami. Wybierz jeden termin, aby dodać go do kalendarza, albo odrzuć całą ofertę.{% elif group.status == 'selected' %}{{ 'Wcześniejszy wybór został odrzucony.' if group.selected_rejected else 'Wybrano jeden termin tej oferty.' }} Pozostałe opcje są zamknięte.{% else %}Odrzucono wszystkie terminy tej oferty.{% endif %}</p>
   {% if group.source_evidence|default('',true)|trim %}<blockquote>{{ group.source_evidence }}</blockquote>{% endif %}
   {% if group.stale %}<p class="error">Treść wiadomości lub stan oferty się zmieniły. Oferta wymaga ponownej analizy.</p>{% endif %}
   {% if active %}<form class="decision-form" autocomplete="off" method="post" action="/api/proposal-groups/{{ group.id|urlencode }}/decision">
@@ -16,12 +17,13 @@
   {% endif %}
     <fieldset class="offer-options"><legend>{{ 'Dostępne terminy — wybierz jeden' if group.status == 'open' else 'Terminy oferty' }}</legend>
     {% for option in group.members %}
-      <label class="offer-option {{ 'unavailable' if not option.eligible and group.status == 'open' }} {{ 'chosen' if group.selected_proposal_id == option.id }}">
+      <label class="offer-option {{ 'unavailable' if not option.eligible and group.status == 'open' }} {{ 'chosen' if group.selected_proposal_id == option.id and not group.selected_rejected }}">
         {% if active %}<input type="radio" name="proposal_id" value="{{ option.id }}" required {% if not option.eligible or group.stale %}disabled{% endif %}>{% endif %}
         <span class="option-content"><strong>{{ option|when }}</strong>
         {% if option.description %}<span class="option-description">{{ option.description }}</span>{% endif %}
         {% if option.source_quote and option.source_quote != group.source_evidence %}<span class="option-quote">{{ option.source_quote }}</span>{% endif %}
-        {% if group.selected_proposal_id == option.id %}<span class="status-tag">Wybrany · {{ {'pending':'Czeka na zapis', 'applied':'W kalendarzu','review':'Do sprawdzenia'}.get(option.status, option.status) }}</span>
+        {% if group.selected_proposal_id == option.id and group.selected_rejected %}<span class="status-tag">Wybrany wcześniej · odrzucono</span>
+        {% elif group.selected_proposal_id == option.id %}<span class="status-tag">Wybrany · {{ {'pending':'Czeka na zapis', 'applied':'W kalendarzu','review':'Do sprawdzenia','ignored':'Pominięto'}.get(option.status, 'Zamknięty') }}</span>
         {% elif group.status == 'selected' %}<span class="status-tag">Niewybrany — zamknięty</span>
         {% elif group.status == 'rejected' %}<span class="status-tag">Odrzucony</span>
         {% elif not option.eligible %}<span class="status-tag">{{ 'Termin minął — niedostępny' if option.ineligible_reason == 'past' else 'Termin niedostępny' }}</span>{% endif %}</span>

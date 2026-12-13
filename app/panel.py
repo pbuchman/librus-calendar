@@ -218,6 +218,10 @@ def timeline_slots(data):
 
 
 def prepare_agenda(view, page_size):
+    for group in view['groups']:
+        group['selected_rejected'] = any(
+            member['id'] == group['selected_proposal_id'] and member.get('user_rejected')
+            for member in group['members'])
     cases = view['by_action'].values()
     repeats = Counter((c['title'], c['start']) for c in cases)
     for case in cases:

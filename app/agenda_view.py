@@ -320,9 +320,15 @@ def _project(store, at):
         changes = [k for k in ('title', 'start', 'end', 'due_at', 'all_day')
                    if current and proposed and proposed.get(k) != current.get(k)]
         decision = choices.get(aid) or intents.get(pid) or _decision(item)
-        if group and group['status'] in ('selected', 'rejected'):
-            decision = ('select' if group['selected_proposal_id'] == pid else
-                        'not_selected' if group['status'] == 'selected' else 'reject_group')
+        if group and group['status'] == 'rejected':
+            decision = 'reject_group'
+        elif group and group['status'] == 'selected':
+            if group['selected_proposal_id'] != pid:
+                decision = 'not_selected'
+            elif decision in (None, 'approve'):
+                # Selection sets user_approved. Later edits or a rejection
+                # concern this one option and take precedence over selection.
+                decision = 'select'
         preference = item.get('preference_decision') or {}
         case = dict(id=aid, proposal_id=pid, event_id=current['event_id'] if current else None,
                     title=display.get('title') or item.get('title') or 'Termin do ustalenia',

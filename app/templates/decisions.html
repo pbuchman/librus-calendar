@@ -15,7 +15,7 @@
       <a href="{{ link('/actions', current.id, anchor='detail') }}">Sprawdź aktualny stan</a>
     {% elif offer %}
       {% set selected = offer.members|selectattr('id', 'equalto', offer.selected_proposal_id)|first %}
-      {% if selected %}<p>Wybrano termin <strong>{{ selected.title|title_text }}</strong> {{ selected|when }}.</p>
+      {% if selected %}<p>{{ 'Odrzucono wybrany termin' if offer.selected_rejected else 'Wybrano termin' }} <strong>{{ selected.title|title_text }}</strong> {{ selected|when }}.</p>
       {% elif offer.status == 'rejected' %}<p>Odrzucono całą ofertę.</p>
       {% elif offer.stale or offer.status != 'open' %}<p>Ta wersja oferty jest nieaktualna.</p>
       {% else %}<p>Oferta nadal czeka na decyzję. Sprawdź aktualne terminy.</p>{% endif %}

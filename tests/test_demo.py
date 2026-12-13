@@ -184,6 +184,46 @@ class AcceptanceDemoTests(unittest.TestCase):
         self.assertEqual(self.post(client, '/sync').status_code, 303)
         self.assertEqual(client.app.state.demo_time(), (stamp + timedelta(seconds=1)).isoformat())
 
+    def test_rejecting_selected_option_after_conflict_keeps_offer_closed(self):
+        from scripts.agenda_fixture import scenario_time
+        from test_review_forms import ProposalInputs
+
+        store, client = self.fixture('failure')
+        now = scenario_time('failure')
+        offer, = store.list_proposal_groups(message_id='offer-0', current=now)
+        chosen, other = offer['members']
+        selection = f"/api/proposal-groups/{offer['id']}/decision"
+        values = dict(decision='select', proposal_id=chosen['id'], expected_revision=offer['revision'])
+        self.assertEqual(self.post(client, selection, **values).status_code, 303)
+        self.assertEqual(self.post(client, '/sync').status_code, 303)
+        endpoint = '/proposals/' + chosen['id']
+        fields = ProposalInputs(endpoint, client.get('/review').text).fields
+        self.assertEqual(self.post(client, endpoint, action='reject', **fields).status_code, 303)
+        self.assertTrue(store.get_proposal(chosen['id'])['user_rejected'])
+
+        detail = client.get('/actions/' + chosen['canonical_action_id']).text
+        self.assertIn('Zachowana decyzja rodzica: odrzucono', detail)
+        self.assertNotIn('Zachowana decyzja rodzica: wybrano termin', detail)
+        message = client.get('/messages/offer-0').text
+        self.assertIn('Odrzucono wybrany termin', message)
+        self.assertIn('Niewybrany — zamknięty', message)
+        self.assertNotIn('Wybrany · ignored', message)
+        self.assertNotIn('type="radio"', message)
+        replay = self.post(client, selection, **values)
+        self.assertEqual(replay.status_code, 409)
+        self.assertIn('Odrzucono wybrany termin', replay.text)
+        self.assertNotIn(endpoint, client.get('/review').text)
+
+        self.assertEqual(self.post(client, '/sync').status_code, 303)
+        closed = store.get_proposal_group(offer['id'], current=now)
+        self.assertEqual(closed['selected_proposal_id'], chosen['id'])
+        self.assertTrue(all(not member['eligible'] for member in closed['members']))
+        self.assertEqual(store.get_proposal(other['id'])['status'], 'ignored')
+        self.assertFalse(store.pending_operations())
+        self.assertFalse(any(e['proposal_id'] in (chosen['id'], other['id']) for e in store.list_events()))
+        self.assertEqual(store.db.execute('SELECT attempts FROM operations WHERE proposal_id=?',
+                                          (chosen['id'],)).fetchone()[0], 1)
+
     def test_fixture_replay_cannot_duplicate_effect(self):
         from app.review_form import form_values, revision_for
         store, client = self.fixture('failure')
