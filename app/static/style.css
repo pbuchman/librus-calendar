@@ -316,6 +316,8 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
 .tick:hover span { min-height: 100%; }
 .timeline-note { color: var(--note); font-size: .85rem; margin-top: .32rem; }
 .timeline-key { display: flex; font-size: .82rem; color: var(--note); justify-content: space-between; }
+.slot-context { background: var(--sand); color: var(--ochre); padding: .85rem; margin-block: .75rem; border-radius: .5rem; }
+.slot-context a { display: flex; align-items: center; min-height: 2.75rem; margin-top: .45rem; font-weight: 600; }
 .result-list > li { padding-block: .8rem; border-top: 1px solid var(--line); }
 .result-list > li > a { justify-content: space-between; min-height: 2.65rem; }
 .result-list p, .fact small { font-size: .94rem; color: var(--note); margin-block: .25rem; }

@@ -196,6 +196,12 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.match(await get('#sync-summary').innerText(), /Brak potwierdzenia.*10:15/);
     assert.match(await rows.first().innerText(), /10:16[\s\S]*Ręcznie/);
     await shot('activity');
+    const changed = page.getByRole('link',{name:/^Zmienione, .*24 godziny/});
+    assert.equal(await changed.count(), 5);
+    const metricNames = await get('.stat').evaluateAll(items => items.map(e => e.getAttribute('aria-label')));
+    assert.equal(new Set(metricNames).size, metricNames.length);
+    assert.equal(await page.getByRole('link',{name:/^Zmienione, Ogłoszenia, 0/}).count(),1);
+    report('UX04 46', 'Measure names distinguish type, value and period, including zero', {unique:metricNames.length});
     const members = {};
     for (const [metric,value] of Object.entries(values)) {
       const stat = get('[data-metric="' + metric + '"]');
@@ -206,6 +212,11 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       members[metric] = value;
       if (metric === 'message_new') {
         assert.equal(await get('[data-fact="changed"]').count(), 1);
+        const drilldowns = page.getByRole('link',{name:/^Zobacz próbę, .*pozycja /});
+        assert.equal(await drilldowns.count(),4);
+        const drillNames = await drilldowns.evaluateAll(items => items.map(e => e.getAttribute('aria-label')));
+        assert.equal(new Set(drillNames).size,4);
+        report('UX04 46', 'Attempt links identify individual results and facts', {unique:drillNames.length});
         const href = await get('[data-fact="changed"] a').last().getAttribute('href');
         await visit(href);
         assert.equal(await get('#run [data-fact="update"]').count(), 1);
@@ -228,6 +239,25 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
         assert.match(text, /02:15 CEST/);
         assert.match(text, /02:15 CET\b/);
         assert.match(await get('[data-metric="message_new"] small').innerText(), /Dane od/);
+        assert.equal(await page.getByRole('link',{name:/^Nowe, Wiadomości, .*Cała dostępna historia.*Dane od/}).count(),1);
+      }
+      if (period === '30d') {
+        const slot = get('.tick.failed').last();
+        const latest = await slot.getAttribute('href');
+        const count = Number(await slot.getAttribute('data-attempts'));
+        assert.equal(count,25);
+        await slot.click();
+        await focusIs(get('#run'));
+        assert.match(await get('#run h3').innerText(), /Pełny sukces/);
+        assert.match(await get('#run').innerText(), /Wykrzyknik/);
+        await get('[data-slot-problem]').click();
+        await focusIs(get('#run'));
+        assert.match(await get('#run h3').innerText(), /Częściowo wykonano/);
+        assert.equal(await get('[data-slot-latest]').getAttribute('href'),latest);
+        await get('[data-slot-latest]').click();
+        await focusIs(get('#run'));
+        assert.match(await get('#run h3').innerText(), /Pełny sukces/);
+        report('UX09 46', 'Mixed interval opens latest success, links to partial attempt and back', {count});
       }
     }
     report('A4 U02 05 44', 'UTC window boundaries, 10:16 manual without 10:15 receipt, repeated hour, independent queue', {attempts, decisions:101});

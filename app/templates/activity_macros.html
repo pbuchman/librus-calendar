@@ -1,20 +1,23 @@
-{% macro stat(data, key, title='') %}
+{% macro stat(data, key, title='', category='') %}
   {% set amount = data.counts[key] %}
   {% set coverage = data.coverage_by_metric[key] %}
   {% set name = title or metrics[key] %}
+  {% set value = '—' if coverage == 'unknown' and not amount else amount %}
+  {% set boundary = 'Dane od ' ~ (data.since[key]|human_date) if coverage == 'partial' else 'Brak historii' %}
   <a class="stat" id="metric-{{ key }}" data-metric="{{ key }}" data-coverage="{{ coverage }}"
+     aria-label="{{ name }}{% if category %}, {{ category }}{% endif %}, {{ value }}, {{ periods[data.period] }}, od {{ data.start|human_date }} do {{ data.at|human_date }}{% if coverage != 'full' %}. {{ boundary }}{% endif %}"
      href="{{ link('/activity', period=data.period, at=data.at, metric=key, anchor='results') }}"
      {% if data.metric == key %}aria-current="true"{% endif %}>
-    <span>{{ name }}{% if coverage != 'full' %}<small>{{ 'Dane od ' ~ (data.since[key]|human_date) if coverage == 'partial' else 'Brak historii' }}</small>{% endif %}</span>
-    <strong>{{ '—' if coverage == 'unknown' and not amount else amount }}</strong>
+    <span>{{ name }}{% if coverage != 'full' %}<small>{{ boundary }}</small>{% endif %}</span>
+    <strong>{{ value }}</strong>
   </a>
 {% endmacro %}
 
-{% macro timeline(data) %}
+{% macro timeline(data, slots=none) %}
   {% if data.runs %}
   <div class="timeline-wrap">
     <div class="timeline" role="group" aria-label="Oś prób od {{ data.start|human_date }} do {{ data.at|human_date }}">
-      {% for slot in timeline_slots(data) %}
+      {% for slot in slots or timeline_slots(data) %}
         {% set run = slot.latest %}
         {% if run %}
           {% set label %}{{ slot.begin|human_date }} – {{ slot.end|human_date }}. Liczba prób {{ slot.count }}. {% if slot.problem %}Wystąpił problem. {% endif %}Ostatnia próba {{ run.started_at|human_date }}. {{ result_labels[run.result] }}. {{ triggers[run.trigger] }}{% endset %}
@@ -32,11 +35,11 @@
     <time datetime="{{ data.start }}">{{ data.start|human_date }}</time>
     <time datetime="{{ data.at }}">{{ data.at|human_date }}</time>
   </div>
-  <p class="timeline-note">✓ Sukces · ! Problem · – Brak próby w historii</p>
+  <p class="timeline-note">✓ Sukces · ! Przynajmniej jedna próba z problemem · – Brak próby w historii</p>
   {% else %}<p>Brak zarejestrowanych prób w tym okresie.</p>{% endif %}
 {% endmacro %}
 
-{% macro fact_line(data, fact, show_run=true) %}
+{% macro fact_line(data, fact, position=none) %}
   {% set target = fact_link(view, fact) %}
   <li class="fact" data-fact="{{ fact.kind }}">
     <div>
@@ -54,8 +57,9 @@
         <a href="{{ link('/actions', fact.related, anchor='detail') }}">{{ view.by_action[fact.related].title|title_text }}</a>
       {% endif %}
     {% endif %}
-    {% if show_run and fact.run_id %}
-      <a href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}">Zobacz próbę</a>
+    {% if position and fact.run_id %}
+      <a href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}"
+         aria-label="Zobacz próbę, {{ fact_labels.get(fact.kind, 'Wynik') }} {{ fact.stamp|human_date }}, pozycja {{ position }}">Zobacz próbę</a>
     {% endif %}
   </li>
 {% endmacro %}

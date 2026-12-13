@@ -210,14 +210,19 @@ def timeline_slots(data):
     start = datetime.fromisoformat(data['start'])
     step = (datetime.fromisoformat(data['at']) - start) / 24
     slots = [dict(begin=(start + step * index).isoformat(), end=(start + step * (index + 1)).isoformat(),
-                  count=0, latest=None, problem=False) for index in range(24)]
+                  count=0, latest=None, problem=None, selected=False) for index in range(24)]
+    selected = (data.get('selected_run') or {}).get('id')
     for run in data['runs']:
         elapsed = datetime.fromisoformat(run['started_at']) - start
         # Like the counters, each interval is open on the left and closed on the right.
         slot = slots[max(0, (elapsed - timedelta(microseconds=1)) // step)]
         slot['count'] += 1
         slot['latest'] = slot['latest'] or run
-        slot['problem'] |= run['result'] in ('failed', 'interrupted', 'partial')
+        # Runs are newest first. Keep the two destinations in the very same bin.
+        if run['result'] in ('failed', 'interrupted', 'partial') and not slot['problem']:
+            slot['problem'] = run
+        if run['id'] == selected:
+            slot['selected'] = True
     return slots
 
 

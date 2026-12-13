@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
@@ -178,6 +178,57 @@ class AgendaWebTests(TestCase):
         self.assertIn('Pełny sukces', slots[-1]['aria-label'])
         self.assertNotIn('href', slots[0])
         self.assertNotIn(' — do 18:00</a>', self.client.get('/').text)
+
+    def test_metric_names_distinguish_source_zeros_and_incomplete_coverage(self):
+        with self.store.db as db:
+            db.execute("UPDATE activity_coverage SET since=? WHERE metric='sources'",
+                       ('2030-03-06T07:00:00+00:00',))
+        stats = self.page('/activity').attrs('data-metric')
+        names = {a['data-metric']: a.get('aria-label', '') for a in stats}
+        self.assertEqual(len(set(names.values())), len(stats))
+        for kind, category in [('announcement', 'Ogłoszenia'), ('message', 'Wiadomości'),
+                               ('school_event', 'Terminarz'), ('substitution', 'Zastępstwa')]:
+            for suffix, label in [('new', 'Nowe'), ('changed', 'Zmienione'), ('processed', 'Przetworzone')]:
+                name = names[kind + '_' + suffix]
+                self.assertTrue(name.startswith(label), name)
+                self.assertIn(category, name)
+                self.assertIn('24 godziny', name)
+                if suffix == 'changed':
+                    self.assertRegex(name, r'\b0\b')
+                    self.assertIn('Dane od 06.03.2030, 08:00', name)
+        self.assertIn('Wpisy w kalendarzu', names['update'])
+
+    def test_mixed_timeline_slot_links_from_latest_success_to_its_problem_and_back(self):
+        from scripts.agenda_fixture import fixed_time
+
+        # The earlier error is outside the last 30-hour slot. The newest problem in it
+        # is a partial result, followed by the successful demo attempt.
+        for hours, result in [(31, 'failed'), (24, 'failed'), (22, 'ok'), (19, 'interrupted'),
+                              (12, 'partial'), (1, 'ok')]:
+            with fixed_time(DEMO_NOW - timedelta(hours=hours)):
+                rid = self.store.start_sync_run()
+                self.store.finish_sync_run(rid, result)
+                if result == 'partial':
+                    expected = rid
+        before = self.store.db.total_changes
+        slots = self.page('/activity?period=30d').attrs('data-attempts')
+        latest = slots[-1]
+        self.assertEqual(latest['data-attempts'], '6')
+        self.assertIn('Wystąpił problem', latest['aria-label'])
+        self.assertIn('Pełny sukces', latest['aria-label'])
+        page = self.client.get(latest['href']).text
+        self.assertIn('Wykrzyknik', page)
+        self.assertIn('Pełny sukces od', page)
+        problem, = Markup(page).attrs('data-slot-problem')
+        query = parse_qs(urlsplit(latest['href']).query)
+        self.assertEqual(parse_qs(urlsplit(problem['href']).query), dict(query, run_id=[expected]))
+        self.assertEqual(urlsplit(problem['href']).fragment, 'run')
+        detail = self.client.get(problem['href']).text
+        self.assertIn('Częściowo wykonano od', detail)
+        back, = Markup(detail).attrs('data-slot-latest')
+        self.assertEqual(back['href'], latest['href'])
+        self.assertNotIn('data-slot-problem', detail)
+        self.assertEqual(self.store.db.total_changes, before)
 
     def test_agenda_script_is_pinned(self):
         from app.web import agenda_integrity
