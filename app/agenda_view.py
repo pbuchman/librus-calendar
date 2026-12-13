@@ -32,14 +32,18 @@ def _confirmed(event, owner, operation):
         observed = review.get('result', {}).get('snapshot') or {}
         if observed.get('id') == event['id']:
             snap = observed
+    return _calendar_entry(snap, owner, event['id'], event['updated_at'], event['state'])
+
+
+def _calendar_entry(snap, owner, event_id, observed_at, state):
     start = _point(snap.get('start') or snap.get('start_time') or snap.get('start_date'))
     # A pending correction must never lend its proposed deadline to an older entry.
     due = owner.get('due_at') if owner.get('start') == start else None
     return dict(title=snap.get('summary') or snap.get('title') or 'Wpis w kalendarzu',
                 start=start, end=_point(snap.get('end') or snap.get('end_time') or snap.get('end_date')),
                 all_day=len(str(start)) == 10, due_at=due,
-                temporal_kind=owner.get('temporal_kind'), observed_at=event['updated_at'],
-                state=event['state'], event_id=event['id'])
+                temporal_kind=owner.get('temporal_kind'), observed_at=observed_at,
+                state=state, event_id=event_id)
 
 
 def _timing(entry, at):
@@ -289,6 +293,16 @@ def _project(store, at):
         item = active or dict(json.loads(row.get('payload', '{}')), status=row.get('status'))
         group = membership.get(pid)
         operation = operations.get(pid)
+        if active and item['status'] == 'review' and operation and operation['status'] == 'review':
+            # The registry still holds the last accepted baseline. A manual
+            # edit is observed on the correction, not necessarily its owner.
+            try:
+                conflict = store._reviewed_conflict(item)
+            except ValueError:
+                conflict = None  # Unverified evidence cannot replace the baseline or be approved.
+            if conflict:
+                snapshot, _, observed_at = conflict
+                current = _calendar_entry(snapshot, current or {}, item['event_id'], observed_at, 'active')
         missing = not active and item['status'] in ('pending', 'review')
         delivery = _delivery(item, current, operation, group, paused, missing)
         materials = _evidence(item, links[aid], sources)

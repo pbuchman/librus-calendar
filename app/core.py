@@ -820,8 +820,10 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             rows = self.db.execute(sql, (limit,)).fetchall()
             return [{**dict(row), 'snapshot': json.loads(row['snapshot'])} for row in rows]
 
-    def _rebase_reviewed_conflict(self, item):
-        review = self.db.execute("SELECT payload,result FROM operations WHERE proposal_id=? AND status='review'", (item['id'],)).fetchone()
+    def _reviewed_conflict(self, item):
+        """Read and verify the exact observation used for both comparison and approval."""
+        review = self.db.execute("SELECT payload,result,updated_at FROM operations WHERE proposal_id=? AND status='review'",
+                                 (item['id'],)).fetchone()
         if not review or not review['result']:
             return
         result = json.loads(review['result'])
@@ -841,6 +843,14 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         fingerprint = event_fingerprint(snapshot, owner_email=self.config.calendar_owner)
         if result.get('fingerprint') != fingerprint:
             raise ValueError('The reviewed calendar fingerprint is invalid; approval rejected.')
+        return snapshot, fingerprint, review['updated_at']
+
+    def _rebase_reviewed_conflict(self, item):
+        observed = self._reviewed_conflict(item)
+        if not observed:
+            return
+        snapshot, fingerprint, _ = observed
+        target_id = item['event_id']
         # Explicit user approval accepts this verified snapshot as the new baseline.
         # Runtime must fetch again and compare before writing; later edits still conflict.
         self.db.execute('UPDATE events SET snapshot=?,fingerprint=?,updated_at=? WHERE id=? AND calendar_id=?',

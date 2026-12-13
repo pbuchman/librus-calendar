@@ -60,7 +60,9 @@ def review_record(store, row):
         valid = valid and not store._source_write_reason(dict(item, user_approved=True))
     elif message and message['status'] == 'retained':
         valid = False
-    operation = db.execute('SELECT id,status,updated_at FROM operations WHERE proposal_id=?', (row['id'],)).fetchone()
+    # Bind the result itself. Two observations can have the same timestamp.
+    operation = db.execute('SELECT id,status,updated_at,payload,result FROM operations WHERE proposal_id=?',
+                           (row['id'],)).fetchone()
     group = db.execute('''SELECT g.id,g.status,g.revision,g.selected_proposal_id FROM proposal_groups g
                           JOIN proposal_group_members m ON g.id=m.group_id WHERE m.proposal_id=?''',
                        (row['id'],)).fetchone()
