@@ -109,9 +109,17 @@ def preview_changes(previous, planned):
         if key == 'activity_scope':
             return source_label(value, 'activity_scope')
         return str(value)
-    return [{'label': label, 'before': display(key, previous.get(key)),
-             'after': display(key, planned.get(key))}
-            for key, label in fields.items() if previous.get(key) != planned.get(key)]
+    changes = []
+    for key, label in fields.items():
+        before, after = previous.get(key), planned.get(key)
+        if key == 'description' and key in previous:
+            after = (after or '').strip()
+            if before is None:
+                changes.append(dict(label=label, before='wcześniejsza treść niedostępna', after=display(key, after)))
+                continue
+        if before != after:
+            changes.append(dict(label=label, before=display(key, before), after=display(key, after)))
+    return changes
 
 
 def human_date(value):

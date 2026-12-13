@@ -96,12 +96,16 @@ def synchronization_label(stamp):
     return 'Synchronizacja rozpoczęta: ' + parsed.astimezone(WARSAW).strftime('%d.%m.%Y %H:%M:%S') + ' (Europe/Warsaw)'
 
 
-def synchronization_description(description, stamp, marker):
+def sync_description_parts(description, marker):
     text = re.sub(r'Synchronizacja rozpoczęta:\s*\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}:\d{2}\s*\(Europe/Warsaw\)', '', str(description or ''))
-    # Connector renderers may wrap the existing ownership marker. Retain its exact
-    # identity once, last, so normal fingerprint canonicalization still applies.
+    # Separate any manual addition after the marker, including a marker
+    # wrapped across lines by the Calendar renderer.
     pattern = r'\s*'.join(re.escape(char) for char in marker)
-    text = re.sub(pattern, '', text).rstrip()
+    return re.split(pattern, text) if marker else [text]
+
+
+def synchronization_description(description, stamp, marker):
+    text = ''.join(sync_description_parts(description, marker)).rstrip()
     return text + '\n' + synchronization_label(stamp) + '\n' + marker
 
 

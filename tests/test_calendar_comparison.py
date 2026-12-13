@@ -15,11 +15,11 @@ from test_support import TEST_CONFIG, event_fingerprint
 
 
 class CalendarComparisonTests(unittest.TestCase):
-    def prepare(self, kind='update', **changes):
+    def prepare(self, kind='update', *, original_description='Zbiórka', **changes):
         directory = self.enterContext(TemporaryDirectory())
         self.store = self.enterContext(closing(AppStore(Path(directory) / 'state.db', config=TEST_CONFIG)))
         self.store.save_message(message())
-        self.store.save_proposals('1', [proposal()], NOW)
+        self.store.save_proposals('1', [proposal(description=original_description)], NOW)
         create, = self.store.queue_operations(NOW)
         self.store.set_writes_paused(False)
         self.assertTrue(self.store.claim_operation(create['operation_id']))
@@ -44,6 +44,59 @@ class CalendarComparisonTests(unittest.TestCase):
     def submit(self, fields):
         return self.client.post(self.endpoint, data={**fields, 'action': self.action},
                                 headers={'origin': 'http://testserver'}, follow_redirects=False).status_code
+
+    def test_description_uses_calendar_text_without_generated_footer(self):
+        for description in ('Druga brama', 'Zbiórka', ''):
+            with self.subTest(description=description):
+                self.prepare(needs_review=True, description=description)
+                for page in self.pages():
+                    self.assertNotIn('librus-calendar:', page)
+                    self.assertNotIn('Synchronizacja rozpoczęta', page)
+                    self.assertNotIn('Źródło: Librus,', page)
+                    if description == 'Zbiórka':
+                        self.assertNotIn('<strong>Opis</strong>', page)
+                    else:
+                        self.assertIn('<strong>Opis</strong> Zbiórka → ' + (description or 'brak'), page)
+
+    def test_expired_description_is_distinct_from_empty(self):
+        from app.data_admin import prune_state
+
+        self.prepare(needs_review=True, description='Druga brama', original_description='')
+        for page in self.pages():
+            self.assertIn('<strong>Opis</strong> brak → Druga brama', page)
+
+        self.prepare(needs_review=True, description='Druga brama')
+        with self.store.db:
+            self.store.db.execute("UPDATE messages SET sent_at='2026-08-15T10:00:00+02:00' WHERE id='1'")
+        prune_state(self.store, current=NOW, apply=True)
+        self.assertTrue(self.store.list_events()[0]['snapshot']['_content_pruned'])
+        for page in self.pages():
+            self.assertIn('<strong>Opis</strong> wcześniejsza treść niedostępna → Druga brama', page)
+            self.assertNotIn('Zbiórka', page)
+            self.assertNotIn('librus-calendar:', page)
+
+    def test_manual_notes_after_generated_footer_survive_until_content_expiry(self):
+        from app.data_admin import prune_state
+
+        self.prepare(description='Druga brama')
+        operation, = self.store.queue_operations(NOW)
+        self.assertTrue(self.store.claim_operation(operation['operation_id']))
+        text = self.snapshot['description'].replace('librus-calendar:', 'librus-\ncalendar:')
+        edited = dict(self.snapshot, description=text + '\nSpotkanie przy wejściu')
+        self.store.record_result(operation['operation_id'], dict(
+            status='review', error='manual_edit_conflict', event_id='school-trip',
+            snapshot=edited, fingerprint=event_fingerprint(edited)))
+        for page in self.pages():
+            self.assertIn('Spotkanie przy wejściu → Druga brama', page)
+            self.assertNotIn('Źródło: Librus,', page)
+            self.assertNotIn('Synchronizacja rozpoczęta', page)
+            self.assertNotIn('calendar:', page)
+        with self.store.db:
+            self.store.db.execute("UPDATE messages SET sent_at='2026-08-15T10:00:00+02:00' WHERE id='1'")
+        prune_state(self.store, current=NOW, apply=True)
+        for page in self.pages():
+            self.assertIn('wcześniejsza treść niedostępna → Druga brama', page)
+            self.assertNotIn('Spotkanie przy wejściu', page)
 
     def test_manual_change_is_visible_and_bound_to_update_and_cancel(self):
         for kind in ('update', 'cancel'):

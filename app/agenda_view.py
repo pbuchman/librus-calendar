@@ -4,9 +4,10 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
+import re
 
 from .agenda_incremental import source_version
-from .core import WARSAW, as_datetime, digest
+from .core import WARSAW, as_datetime, digest, sync_description_parts
 from .source_store import source_identity
 
 
@@ -23,19 +24,27 @@ def _point(value):
     return value
 
 
-def _confirmed(event, owner, operation):
+def _confirmed(event, owner, operation, conflict, *, expired):
     snap = json.loads(event['snapshot'])
-    # The registry keeps the attempted baseline for conflict detection on a
-    # verified create. It can differ from the observed, app-owned snapshot.
-    if operation and operation['status'] != 'applied' and operation['reviewed_create']:
+    observed_at = event['updated_at']
+    # An unresolved journal can retain its evidence after content expires.
+    # Never use it to restore an expired description to the panel.
+    expired = expired or snap.get('_content_pruned')
+    if conflict:
+        snap, _, observed_at = conflict
+    elif operation and operation['status'] != 'applied' and operation['reviewed_create']:
+        # The registry can hold the attempted baseline for a verified create.
         review = json.loads(operation['reviewed_create'])
         observed = review.get('result', {}).get('snapshot') or {}
         if observed.get('id') == event['id']:
             snap = observed
-    return _calendar_entry(snap, owner, event['id'], event['updated_at'], event['state'])
-
-
-def _calendar_entry(snap, owner, event_id, observed_at, state):
+    description = None
+    if not expired and not snap.get('_content_pruned') and isinstance(snap.get('description'), str):
+        # Exclude event_body's source footer, preserving manual notes on
+        # either side of the marker. An empty string is a known blank.
+        body, *notes = sync_description_parts(snap['description'], event['marker'])
+        body = re.split(r'(?im)^[^\S\n]*Źródło\s*:\s*Librus\s*,', body, maxsplit=1)[0]
+        description = (body.rstrip() + ''.join(notes)).strip()
     start = _point(snap.get('start') or snap.get('start_time') or snap.get('start_date'))
     # A pending correction must never lend its proposed deadline to an older entry.
     due = owner.get('due_at') if owner.get('start') == start else None
@@ -43,7 +52,7 @@ def _calendar_entry(snap, owner, event_id, observed_at, state):
                 start=start, end=_point(snap.get('end') or snap.get('end_time') or snap.get('end_date')),
                 all_day=len(str(start)) == 10, due_at=due,
                 temporal_kind=owner.get('temporal_kind'), observed_at=observed_at,
-                state=state, event_id=event_id)
+                state=event['state'], event_id=event['id'], description=description)
 
 
 def _timing(entry, at):
@@ -256,7 +265,7 @@ def _project(store, at):
                for r in db.execute('SELECT action_id,payload FROM canonical_decisions')}
     intents = {r['id']: _decision(json.loads(r['payload'])) for r in db.execute('SELECT id,payload FROM decision_intents')}
     links = _links(db, proposals, owners, by_message)
-    events = {}
+    events, events_by_id = {}, {}
     targets = defaultdict(list)
     for aid, pid in current_ids.items():
         item = proposals.get(pid) or {}
@@ -279,7 +288,7 @@ def _project(store, at):
             # A second independently owned inventory entry must remain visible.
             aid = 'inventory-' + digest(row['id'])[:32]
         current_ids.setdefault(aid, pid)
-        events[aid] = _confirmed(row, proposals.get(pid, {}), operations.get(pid))
+        events[aid] = events_by_id[row['id']] = row
         sid = by_message.get(row['message_id'])
         if sid:
             links[aid].setdefault(sid, dict(relation='origin'))
@@ -288,7 +297,8 @@ def _project(store, at):
     by_action = {}
     for aid, pid in current_ids.items():
         active = proposals.get(pid)
-        current = events.get(aid)
+        event = events.get(aid)
+        conflict = current = None
         row = canonical.get(aid, {})
         item = active or dict(json.loads(row.get('payload', '{}')), status=row.get('status'))
         group = membership.get(pid)
@@ -301,8 +311,13 @@ def _project(store, at):
             except ValueError:
                 conflict = None  # Unverified evidence cannot replace the baseline or be approved.
             if conflict:
-                snapshot, _, observed_at = conflict
-                current = _calendar_entry(snapshot, current or {}, item['event_id'], observed_at, 'active')
+                event = events_by_id[item['event_id']]
+        if event:
+            owner = proposals.get(event['proposal_id'], {})
+            origins = [by_message.get(event['message_id'])]
+            origins.extend(ref['source_id'] for ref in owner.get('agenda_sources') or ())
+            expired = any(sources[sid]['retained'] or sources[sid]['deleted'] for sid in origins if sid in sources)
+            current = _confirmed(event, owner, operations.get(event['proposal_id']), conflict, expired=expired)
         missing = not active and item['status'] in ('pending', 'review')
         delivery = _delivery(item, current, operation, group, paused, missing)
         # A correction has its own proposal ID. Follow its exact predecessor
