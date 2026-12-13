@@ -1,13 +1,14 @@
 """End-to-end Calendar edits through the durable queue, HTTP UI and a fictional wire."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from fastapi.testclient import TestClient
 
-from app.core import AppStore
+from app.core import AppStore, event_body
 from app.data_admin import prune_state
 from app.google_calendar import GoogleCalendarReader, GoogleCalendarWriter
 from app.web import create_app
@@ -23,15 +24,13 @@ class CalendarEditTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
         config = replace(TEST_CONFIG, calendar_id=CALENDAR, calendar_owner=OWNER)
-        self.store = self.enterContext(closing(AppStore(Path(directory) / 'state.db', config=config)))
+        self.session = self.enterContext(ExitStack())
+        self.open_session(Path(directory) / 'state.db', config)
         self.store.set_writes_paused(False)
         self.wire = Wire()
         self.wire.on_write = self.write
         self.reader = GoogleCalendarReader(CALENDAR, OWNER, lambda: TOKEN, transport=self.wire.send)
         self.writer = GoogleCalendarWriter(CALENDAR, OWNER, lambda: TOKEN, transport=self.wire.send)
-        self.client = self.enterContext(TestClient(
-            create_app(self.store, lambda: None, allow_local=True, config=config, now=lambda: NOW),
-            client=('127.0.0.1', 1234)))
 
         self.store.save_message(message(subject='Pierwszy etap'))
         self.store.save_proposals('1', [proposal(description='')], NOW)
@@ -40,6 +39,12 @@ class CalendarEditTests(unittest.TestCase):
         self.eid = created['event_id']
         self.event = self.wire.events[self.eid]
         self.correction('2', 'Brama szkoły')
+
+    def open_session(self, path, config):
+        self.store = self.session.enter_context(closing(AppStore(path, config=config)))
+        self.client = self.session.enter_context(TestClient(
+            create_app(self.store, lambda: None, allow_local=True, config=config, now=lambda: NOW),
+            client=('127.0.0.1', 1234)))
 
     def write(self, method, path, query, body):
         if method == 'POST':
@@ -200,6 +205,109 @@ class CalendarEditTests(unittest.TestCase):
         for line in (self.note, newer):
             self.assertEqual(updated['description'].count(line), 1)
         self.assertEqual([call[0] for call in self.wire.writes], ['POST', 'PATCH'])
+
+    def restart(self):
+        path, config = self.store.path, self.store.config
+        cookies = self.client.cookies
+        self.session.close()
+        self.open_session(path, config)
+        self.client.cookies.update(cookies)
+
+    def refused_update(self, *, legacy):
+        self.add_note()
+        _, review = self.conflict()
+        self.assertEqual(self.submit(review), 303)
+        self.store.queue_operations(NOW, direct_calendar=True)
+        operation, = self.store.pending_operations()
+        self.assertIn(self.note, operation['prior_snapshot']['description'])
+        self.assertEqual(operation['event']['description'].count(self.note), 1)
+        if legacy:
+            # Import the pre-upgrade journal shape left by a refused PATCH.
+            # Its plain source body omitted the note in the approved preimage.
+            operation['event'] = event_body(self.store.get_proposal(self.pid), self.store.get_message('2'),
+                                            operation['marker'], operation['synchronization_started_at'])
+            result = dict(status='failed', error='calendar_write_rejected', event_id=self.eid)
+            with self.store.db:
+                self.store.db.execute('UPDATE operations SET payload=?,attempts=1,result=?,last_error=? WHERE id=?',
+                                      (json.dumps(operation), json.dumps(result), result['error'], operation['operation_id']))
+        else:
+            self.wire.on_write = lambda *_: (429, {})
+            result = self.apply()
+            self.assertEqual((result['status'], result['error']), ('failed', 'calendar_write_rejected'))
+            self.assertEqual(self.wire.writes[-1][-1], operation['event'])
+            self.wire.on_write = self.write
+        self.restart()
+        self.store.queue_operations(NOW, direct_calendar=True)
+        self.assertEqual(self.store.pending_operations(), [operation])
+        return operation, review
+
+    def resume(self):
+        self.store.queue_operations(NOW, direct_calendar=True)
+        op, = self.store.pending_operations()
+        if self.store.claim_operation(op['operation_id'], expected_operation=op):
+            self.store.record_result(op['operation_id'], self.writer.apply(op))
+        return self.store.get_proposal(self.pid)['status']
+
+    def test_old_refused_update_requires_fresh_approval_before_replacing_description(self):
+        frozen, old_card = self.refused_update(legacy=True)
+        before = len(self.wire.writes)
+        self.assertEqual(self.resume(), 'review')
+        self.assertEqual(len(self.wire.writes), before)
+        self.assertEqual(self.reader.read_event(self.eid)['description'].count(self.note), 1)
+        row = self.store.db.execute('SELECT payload,status FROM operations WHERE id=?',
+                                    (frozen['operation_id'],)).fetchone()
+        self.assertEqual(json.loads(row['payload']), frozen)
+        self.assertEqual(row['status'], 'review')
+        self.restart()
+        detail, review = self.pages()
+        for page in (detail, review):
+            self.assertIn(self.note, page)
+            self.assertIn('Brama szkoły', page)
+            self.assert_no_footer(page)
+        self.assertIn('Wstrzymano wcześniejszą zmianę', review)
+        self.assertEqual(self.submit(old_card), 409)
+        self.assertEqual(self.submit(review), 303)
+        self.assertEqual(self.submit(review), 409)
+        after = self.readback()
+        self.assertEqual(len(self.wire.writes), before + 1)
+        for data in (after, self.wire.writes[-1][-1]):
+            self.assertEqual(data['description'].count(self.note), 1)
+            self.assertIn('Brama szkoły', data['description'])
+
+    def test_old_refused_update_can_be_rejected_without_resending(self):
+        self.refused_update(legacy=True)
+        before = len(self.wire.writes)
+        self.assertEqual(self.resume(), 'review')
+        _, review = self.pages()
+        self.assertEqual(self.submit(review, 'reject'), 303)
+        self.restart()
+        self.assertFalse(self.store.queue_operations(NOW, direct_calendar=True))
+        self.assertFalse(self.store.pending_operations())
+        self.assertEqual(len(self.wire.writes), before)
+        self.assertIn(self.note, self.reader.read_event(self.eid)['description'])
+
+    def test_refused_update_cannot_replace_description_after_owner_content_expires(self):
+        self.refused_update(legacy=False)
+        before = len(self.wire.writes)
+        with self.store.db:
+            self.store.db.execute("UPDATE messages SET sent_at='2026-08-15T10:00:00+02:00' WHERE id='1'")
+        prune_state(self.store, current=NOW, apply=True)
+        self.restart()
+        self.assertEqual(self.resume(), 'review')
+        detail, review = self.pages()
+        for page in (detail, review):
+            self.assertNotIn(self.note, page)
+            self.assert_no_footer(page)
+        self.assertEqual(self.submit(review, 'reject'), 303)
+        self.assertEqual(len(self.wire.writes), before)
+        self.assertIn(self.note, self.reader.read_event(self.eid)['description'])
+
+    def test_safe_refused_update_retries_exact_body_with_note_after_restart(self):
+        frozen, _ = self.refused_update(legacy=False)
+        after = self.readback()
+        self.assertEqual([w[0] for w in self.wire.writes], ['POST', 'PATCH', 'PATCH'])
+        self.assertEqual(self.wire.writes[-1][-1], frozen['event'])
+        self.assertEqual(after['description'].count(self.note), 1)
 
     def check_reminders(self, settings, *labels):
         self.event['reminders'] = settings

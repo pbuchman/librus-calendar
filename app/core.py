@@ -167,6 +167,14 @@ def with_calendar_note(description, marker, note):
     return description.removesuffix(marker) + note + '\n' + marker if note else description
 
 
+def keeps_calendar_note(desired, marker, note):
+    """Only a note outside the new source metadata counts as preserved."""
+    if note is None:
+        return False
+    visible, retained = calendar_description(desired, marker, desired.get('description'))
+    return visible is not None and retained == note
+
+
 def deadline_datetime(value):
     """An exact school deadline needs a real, explicitly offset Warsaw wall time."""
     if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?[+-]\d{2}:\d{2}', value):
@@ -925,6 +933,22 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         visible, note = calendar_description(observed or baseline, event['marker'], row[0] if row else None)
         return note if visible is not None else None
 
+    def _safe_queued_description(self, operation):
+        # The preimage fingerprint proves what was read, not which parts of
+        # that description an older writer intended to send back. Use the
+        # original owner's journal while the claim still holds its lock.
+        prior = operation.get('prior_snapshot') or {}
+        desired = operation.get('event') or {}
+        if desired.get('description') == prior.get('description'):
+            return True
+        if operation.get('preserve_description'):
+            return False
+        event = self.db.execute("SELECT * FROM events WHERE id=? AND calendar_id=? AND state='active'",
+                                (operation['event_id'], self.calendar_id)).fetchone()
+        if not event or event['marker'] != operation['marker']:
+            return False
+        return keeps_calendar_note(desired, event['marker'], self._calendar_note(event, prior))
+
     def _rebase_reviewed_conflict(self, item):
         observed = self._reviewed_conflict(item)
         if not observed:
@@ -1392,6 +1416,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             reason = human_event_review_reason(self, item)
             if reason:
                 self._review_unwritten_locked(item, reason)
+                selected('human_authority_review', 'review')
+                return False
+            # A corrective update of a reviewed create carries its own
+            # original receipt. The writer checks it against the live event.
+            if (operation['action'] == 'update' and operation.get('transport_contract') == 'google-rest-v1'
+                    and not operation.get('reviewed_create') and not self._safe_queued_description(operation)):
+                self._review_unwritten_locked(item, 'queued_description_conflict')
                 selected('human_authority_review', 'review')
                 return False
             if self._setting('writes_paused', 'true') == 'true':

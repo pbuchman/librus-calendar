@@ -565,6 +565,13 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                 if (action == "update" and normalize_event(current, self.owner_email)["reminders"]
                         != normalize_event(desired, self.owner_email)["reminders"]):
                     return self._edit_conflict(operation, current)
+                if (action == "update" and operation.get("reviewed_create")
+                        and current["description"] != desired["description"]):
+                    from .core import calendar_description, keeps_calendar_note
+                    prepared = operation["reviewed_create"]["event"]["description"]
+                    visible, note = calendar_description(current, operation["marker"], prepared)
+                    if visible is None or not keeps_calendar_note(desired, operation["marker"], note):
+                        return self._edit_conflict(operation, current)
                 if action == "update" and self._fingerprint(current) == self._fingerprint(desired):
                     return self._reconciled(current)
                 if action == "cancel" and not self._cancel_tombstone(operation, None):

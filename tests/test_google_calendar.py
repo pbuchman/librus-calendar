@@ -237,6 +237,28 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
                             "snapshot":copy.deepcopy(existing), "fingerprint":fp}},
                          event={**BODY, "summary":existing["summary"], **edits})
 
+    def test_old_reviewed_create_correction_cannot_drop_the_receipt_note(self):
+        from app.core import synchronization_description
+
+        marker = 'librus-calendar:' + OP
+        stamp = '2026-10-08T10:00:00+02:00'
+        prepared = synchronization_description('Start\n\nŹródło: Librus, wiadomość 1', stamp, marker)
+        note = 'Zabrać bidon.'
+        existing = resource(TARGET, description=prepared.replace('\nSynchronizacja', '\n' + note + '\nSynchronizacja'))
+        self.wire.events[TARGET] = existing
+        update = self.reviewed(existing, description=prepared.replace('Start', 'Zbiórka'))
+        update['reviewed_create']['event']['description'] = prepared
+
+        def write(method, path, query, data):
+            self.wire.events[TARGET].update(data)
+            return 200, {'id': TARGET}
+
+        self.wire.on_write = write
+        result = self.writer.apply(update)
+        self.assertEqual((result['status'], result['error']), ('review', 'manual_edit_conflict'))
+        self.assertFalse(self.wire.writes)
+        self.assertIn(note, self.reader.read_event(TARGET)['description'])
+
     def test_reviewed_create_corrects_explicit_summary_only(self):
         existing = resource(TARGET, summary="Manual original")
         self.wire.events[TARGET] = existing
