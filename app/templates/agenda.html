@@ -16,7 +16,7 @@
           {% if case.ongoing %}<span class="ongoing">W trakcie</span>{% endif %}
         {% else %}<span>Brak daty rozpoczęcia</span>{% endif %}
       </div>
-      <h3><a data-open-action="{{ case.id }}" href="{{ link('/actions', case.id, anchor='detail') }}"
+      <h3><a id="open-{{ case.id|row_id }}" data-open-action="{{ case.id }}" href="{{ link('/actions', case.id, anchor='detail') }}"
           {% if case.source_hint %}aria-label="{{ case.title|title_text(case.due_at) }}, {{ case.source_hint }}"{% endif %}>{{ case.title|title_text(case.due_at) }}</a></h3>
       {% if case.source_hint %}<p class="hint">{{ case.source_hint }}</p>{% endif %}
       {% if case.current and case.proposed %}
@@ -28,7 +28,7 @@
         <span class="state {{ case.delivery }}">{{ case|delivery }}</span>
         {% if case.decision_url %}
           {% set decision_text = 'Wybierz termin' if case.delivery == 'offer' else 'Otwórz decyzję' %}
-          <a class="decision-link" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
+          <a id="decide-{{ case.id|row_id }}" class="decision-link" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
              aria-label="{{ decision_text }}, {{ case.title|title_text(case.due_at) }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">{{ decision_text }}</a>
         {% endif %}
       </div>

@@ -10,7 +10,7 @@
 </head>
 <body data-section="{{ section }}">
 <a class="skip" href="#main">Przejdź do treści</a>
-<header class="masthead">
+<header class="masthead" id="top" tabindex="-1">
   <div class="wrap mast">
     <a href="/" class="brand" aria-label="Szkolny terminarz, strona główna">
       <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
@@ -96,7 +96,7 @@
   </main>
   <footer>
     <p>{{ 'Dane i terminy są fikcyjne. Decyzje dotyczą wyłącznie tej demonstracji.' if demo_mode else 'Prywatny dostęp przez Tailscale.' }}</p>
-    <p>Godziny według czasu w Polsce. <a href="#main">Wróć na górę</a></p>
+    <p>Godziny według czasu w Polsce. <a href="#top">Wróć na górę</a></p>
   </footer>
 </div>
 </body>

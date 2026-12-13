@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {navigationChecks} = require('./agenda_navigation_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
   const evidence = [];
@@ -96,6 +97,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     if (scenario === 'audit') {
       await overview();
       await decisionContext();
+      await navigationChecks({page, get, visit, size, focusIs, report});
       await widths();
       await evidencePaths();
       await directories();
@@ -109,6 +111,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
            {browser:browser.version(), errors, blockedRequests, emulation:'Chrome viewport, forced colors, keyboard and touch. No physical device, other engine or screen reader.'});
     fs.writeFileSync(path.join(qaOutput, 'checks.json'), JSON.stringify({scenario, browser:browser.version(), evidence}, null, 2));
   } catch (error) {
+    fs.writeFileSync(path.join(qaOutput, 'incomplete.json'), JSON.stringify({scenario,evidence}, null, 2));
     console.error('Last completed check:', evidence.at(-1), 'at', new URL(page.url()).pathname);
     await shot('last-state');
     throw error;

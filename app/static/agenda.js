@@ -103,29 +103,65 @@
     target.scrollIntoView({block: target.id.startsWith('row-') ? 'center' : 'start'});
   }
 
-  // Keep only the opaque row anchor in the URL that Back returns to.
+  // A fragment marks where reading started, not where the reader left.
+  // Scope the return position to this one history entry. Never store a URL,
+  // label, draft, or material text. Stable IDs survive list reordering.
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button || event.metaKey || event.shiftKey || event.ctrlKey || event.altKey) return;
-    const link = event.target.closest('a[data-source-row],a[data-open-action]');
-    const row = link?.closest('[id^="row-"]');
-    if (row) history.replaceState(null, '', '#' + row.id);
+    const link = event.target.closest('a[href]');
+    if (!link || link.target || link.hasAttribute('download') || link.origin !== location.origin ||
+        (link.pathname === location.pathname && link.search === location.search && link.hash)) return;
+    const row = link.matches('[data-source-row],[data-open-action]') && link.closest('[id^="row-"]');
+    const departure = {id:link.id, index:[...document.links].indexOf(link), top:link.getBoundingClientRect().top};
+    history.replaceState({departure}, '', row ? '#' + row.id : location.href);
   });
+
+  function restoreDeparture() {
+    const point = history.state?.departure;
+    if (!point || !Number.isFinite(point.top)) return false;
+    const link = point.id ? document.getElementById(point.id) : document.links[point.index];
+    if (!link?.matches('a[href]')) return false;
+    for (let parent = link.closest('details'); parent; parent = parent.parentElement.closest('details')) {
+      parent.open = true;
+    }
+    if (!link.getClientRects().length) return false;
+    link.focus({preventScroll:true});
+    const box = link.getBoundingClientRect();
+    const y = Math.max(6, Math.min(point.top, innerHeight - box.height - 6));
+    window.scrollBy(0, box.top - y);
+    return true;
+  }
   window.addEventListener('hashchange', focusSelection);
   window.addEventListener('pageshow', event => {
     submitting = null;
-    requestAnimationFrame(focusSelection);
+    const traversal = event.persisted || performance.getEntriesByType('navigation')[0]?.type === 'back_forward';
+    requestAnimationFrame(() => {
+      if (!traversal || !restoreDeparture()) focusSelection();
+    });
     if (event.persisted) refresh();
   });
-  matchMedia('(orientation: portrait)').addEventListener('change', () => {
-    const active = document.activeElement;
-    if (active && active !== document.body) {
-      // A tall article can straddle both viewport edges. "nearest" then
-      // leaves its heading off-screen even when the article itself has focus.
-      const block = active.matches('article:target') ? 'start' : 'nearest';
-      requestAnimationFrame(() => {
-        if (document.activeElement === active) active.scrollIntoView({block});
-      });
-    }
+
+  const portrait = matchMedia('(orientation: portrait)');
+  let wasPortrait = portrait.matches;
+  let resizing = false;
+  window.addEventListener('resize', () => {
+    if (resizing) return;
+    resizing = true;
+    requestAnimationFrame(() => {
+      resizing = false;
+      const turned = portrait.matches !== wasPortrait;
+      wasPortrait = portrait.matches;
+      const active = document.activeElement;
+      if (!active || active === document.body) return;
+      // A tall article straddling both edges needs its heading after rotation.
+      if (turned && active.matches('article:target')) active.scrollIntoView({block:'start'});
+      else if (turned || active.matches(':is(a,button,summary,input,select,textarea):focus-visible')) {
+        const box = active.getBoundingClientRect();
+        if (box.top < 6 || box.bottom > innerHeight - 6 || box.left < 6 || box.right > innerWidth - 6) {
+          active.scrollIntoView({block:'nearest', inline:'nearest'});
+        }
+      }
+    });
   });
 
   for (const form of document.querySelectorAll('form.decision-form')) guardDecision(form);

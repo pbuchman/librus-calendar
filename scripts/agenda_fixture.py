@@ -232,8 +232,10 @@ def _audit(store, now):
                 _execute(store, op)
 
     with _run(store, now.replace(hour=9, minute=15, second=0)) as rid:
+        programme = '\n'.join(f'Grupa {i} przygotowuje plakat. Prosimy zabrać podpisane prace po wystawie.'
+                              for i in range(1, 41))
         sid = message(5, 'Zmiana godziny i odwołanie próby',
-                      'Spotkanie z autorem przeniesiono na 17:00. Odwołano próbę chóru 4 stycznia.')
+                      'Spotkanie z autorem przeniesiono na 17:00. Odwołano próbę chóru 4 stycznia.\n' + programme)
         changes = _plan(store, now, [
             _item([sid, sid4], _term('Spotkanie z autorem', start + timedelta(days=5, hours=1)),
                   operation='update', target=second[1]['action_id']),

@@ -2,7 +2,7 @@
   {% set amount = data.counts[key] %}
   {% set coverage = data.coverage_by_metric[key] %}
   {% set name = title or metrics[key] %}
-  <a class="stat" data-metric="{{ key }}" data-coverage="{{ coverage }}"
+  <a class="stat" id="metric-{{ key }}" data-metric="{{ key }}" data-coverage="{{ coverage }}"
      href="{{ link('/activity', period=data.period, at=data.at, metric=key, anchor='results') }}"
      {% if data.metric == key %}aria-current="true"{% endif %}>
     <span>{{ name }}{% if coverage != 'full' %}<small>{{ 'Dane od ' ~ (data.since[key]|human_date) if coverage == 'partial' else 'Brak historii' }}</small>{% endif %}</span>

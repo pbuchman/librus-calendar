@@ -91,6 +91,7 @@ button:disabled { color: var(--note); background: var(--paper); cursor: not-allo
 .tabs a[aria-current] { text-decoration: underline; text-decoration-thickness: 2px; }
 .count { color: var(--ink); background: #ffdc86; border-radius: 2rem; padding: .12rem .42rem; font-size: .875rem; }
 .masthead :focus-visible { outline-color: #ffdc86; box-shadow: 0 0 0 3px var(--ink); }
+.masthead:focus { outline-color: #ffdc86; outline-offset: -3px; }
 .environment { background: var(--sand); color: var(--ochre); padding: .15rem .5rem; border-radius: .3rem; }
 .demo-banner { margin-block-start: .85rem; font-weight: 650; color: var(--note); font-size: .875rem; }
 .service { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 1rem; padding-block: .8rem;
@@ -137,6 +138,7 @@ main { padding-block: clamp(1rem, 2.8vw, 2.25rem); }
 .page-heading .muted { font-size: 1.25rem; font-weight: 500; }
 footer { border-top: 1px solid var(--line); justify-content: space-between; color: var(--note); padding-block: 1.5rem; font-size: .9rem; }
 footer p { margin: 0; }
+footer a { display: inline-flex; align-items: center; min-height: 2.75rem; white-space: nowrap; }
 
 /* Agenda */
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18.25rem, 29%); gap: var(--gap); align-items: start; }
