@@ -74,6 +74,47 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(self.facts()[0]['version'],
                          digest(source_version(self.store.get_source('message:news'))))
 
+    def test_delayed_collection_is_visible_only_after_acceptance(self):
+        from app.activity_view import activity_view
+        from test_sync import FakeClient, FakeRuntime
+
+        def read(at, metric):
+            return activity_view(self.store, at=at, period='24h', sync_minute=15, metric=metric)
+
+        client = FakeClient(count=0)
+        controller = SyncController(self.store, client, FakeRuntime(propose=False))
+        for index, metric in enumerate(('announcement_new', 'announcement_changed')):
+            # Keep the earlier version outside the next 24 h window.
+            current = NOW + timedelta(days=2 * index)
+            started = current + timedelta(seconds=1)
+            during = started + timedelta(minutes=2)
+            accepted = started + timedelta(minutes=4)
+            self.clock.return_value = started.astimezone(timezone.utc).isoformat()
+            prior = []
+
+            def collect(**options):
+                prior.append(read(during, metric)['counts'][metric])
+                self.clock.return_value = accepted.astimezone(timezone.utc).isoformat()
+                return dict(learner=LEARNER, complete_kinds=['announcement', 'school_event', 'substitution'],
+                            sources=[dict(kind='announcement', upstream_id='meeting', learner_id=LEARNER['id'],
+                                          title='Spotkanie', text=f'Wersja {index}', metadata={})])
+
+            with patch.object(client, 'collect_sources', side_effect=collect), \
+                    patch('app.agenda.utcnow', side_effect=self.clock):
+                controller.run(current=current, trigger='manual')
+            self.assertEqual(prior, [0])
+            self.assertEqual(read(during, metric)['counts'][metric], prior[0])
+            before = read(current, metric)
+            self.assertEqual((before['counts']['attempts'], before['counts'][metric]), (0, 0))
+            self.assertFalse(read(accepted - timedelta(microseconds=1), metric)['rows'])
+            member, = read(accepted, metric)['rows']
+            fact, = member['facts']
+            self.assertEqual(fact['stamp'], accepted.astimezone(timezone.utc).isoformat())
+            self.assertEqual(fact['run_id'], controller.run_id)
+            at_acceptance = activity_view(self.store, at=accepted, period='24h', sync_minute=15,
+                                          run_id=controller.run_id)
+            self.assertFalse(at_acceptance['selected_run']['expired'])
+
     def test_preview_rollback_and_expiry(self):
         preview = self.store.start_sync_run(preview=True)
         with self.assertRaises(InterruptedError), activity.run_context(preview, preview=True):

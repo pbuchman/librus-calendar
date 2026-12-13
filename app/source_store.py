@@ -514,8 +514,10 @@ class SourceStoreMixin:
                     (payload['id'],payload['kind'],payload['upstream_id'],learner_id,json.dumps(payload,ensure_ascii=False),hashed,state,int(payload['deleted']),payload.get('published_at'),payload.get('updated_at'),stamp))
                 if is_changed:
                     from . import activity
+                    # The collection reference time predates the network read.
+                    # Record acceptance inside this transaction, as for messages.
                     activity.observed(self.db, dict(payload, status=state, content_hash=hashed),
-                                      first=row is None, stamp=stamp)
+                                      first=row is None, stamp=utcnow())
                     self.db.execute('UPDATE sources SET content_since=? WHERE id=?',(stamp,payload['id']))
                     changed += 1
                     self.db.execute("UPDATE source_previews SET status='stale' WHERE source_id=? AND source_hash<>? AND status='ready'",(payload['id'],hashed))
