@@ -48,6 +48,72 @@ class AgendaWebTests(TestCase):
         self.assertNotIn('None', response.text)
         return Markup(response.text)
 
+    def test_decision_links_and_resets_identify_the_same_card_as_approval(self):
+        page = self.page('/review')
+        names = [a.get('aria-label') for a in page.attrs('data-proposal-id')]
+        self.assertTrue(names)
+        self.assertEqual(len(set(names)), len(names))
+        labels = [a['aria-label'] for a in page.attrs('aria-label')]
+        for name in names:
+            self.assertRegex(name, r'.+, \d\d\.\d\d\.\d{4}, .+, pozycja \d+$')
+            for label in ('Szczegóły sprawy', 'Przywróć wartości', 'Zatwierdź termin', 'Odrzuć propozycję'):
+                self.assertIn(f'{label}, {name}', labels)
+
+    def test_sync_describes_read_and_calendar_effects_before_submission(self):
+        for paused in (True, False):
+            self.store.set_writes_paused(paused)
+            with self.subTest(paused=paused):
+                section = self.client.get('/').text.split('id="sync-control"', 1)[1].split('</section>', 1)[0]
+                before, button = section.split('<button', 1)
+                self.assertIn('pobiera dane z Librusa', before)
+                self.assertIn('oznaczyć wiadomości jako przeczytane', before)
+                self.assertIn('zapisy do kalendarza są wstrzymane' if paused else 'oczekujące zmiany w kalendarzu',
+                              before.lower())
+                self.assertIn('aria-describedby="sync-effect"', button)
+                self.assertIn('id="sync-effect"', before)
+        self.sync.assert_not_called()
+
+    def test_paused_decisions_keep_their_actions_and_explain_deferred_writes_locally(self):
+        self.store.set_writes_paused(True)
+        html = self.client.get('/review').text
+        buttons = [a for t, a in Markup(html).nodes if t == 'button' and a.get('class') == 'primary']
+        self.assertTrue(buttons)
+        for attrs in buttons:
+            self.assertNotIn('disabled', attrs)
+            self.assertIn('aria-describedby', attrs)
+            target = 'id="' + attrs['aria-describedby'] + '"'
+            self.assertEqual(html.count(target), 1)
+            tip = html.split(target, 1)[1].split('</p>', 1)[0]
+            self.assertIn('Zachowamy decyzję', tip)
+            self.assertIn('po wznowieniu zapisów', tip)
+        self.sync.assert_not_called()
+
+    def test_attempt_duration_uses_a_label_distinct_from_last_success_time(self):
+        for path in ('/', '/activity/summary'):
+            with self.subTest(path=path):
+                header = self.client.get(path).text.split('class="freshness"', 1)[1].split('</div>', 1)[0]
+                self.assertIn('Czas trwania próby 12 s', header)
+                self.assertIn('<time datetime=', header)
+
+    def test_source_outage_and_recovery_explain_next_steps_before_any_error_code(self):
+        from scripts.agenda_fixture import fixed_time
+
+        for recovered in (False, True):
+            with fixed_time(DEMO_NOW - timedelta(minutes=1 if recovered else 2)):
+                self.store.finish_sync_run(self.store.start_sync_run(), 'ok' if recovered else 'failed',
+                                           None if recovered else 'invalid_credentials',
+                                           collection_close={'recovery' if recovered else 'impact': 'librus_login'})
+            for path in ('/sources', '/sources/message:demo-bulletin', '/sources?offset=50'):
+                with self.subTest(path=path, recovered=recovered):
+                    html = self.client.get(path).text.split('Dostęp do Librusa</strong>', 1)[1].split('</article>', 1)[0]
+                    self.assertIn('Odzyskano dostęp' if recovered else 'Nie udało się zalogować', html)
+                    visible, technical = html.split('<details', 1)
+                    self.assertIn('06.03.2030, 10:1' + ('4' if recovered else '3'), visible)
+                    self.assertIn('Nie musisz' if recovered else 'Sprawdź', visible)
+                    self.assertNotIn('invalid_credentials', visible)
+                    self.assertIn('invalid_credentials', technical)
+                    self.assertNotIn(' open', technical.split('>', 1)[0])
+
     def test_home_source_decision_round_trip(self):
         view = read_agenda(self.store, at=DEMO_NOW)
         entries = view['upcoming'][:6]

@@ -117,6 +117,7 @@ summary:hover { text-decoration: underline; text-underline-offset: .18em; }
 .controls > section { display: flex; flex-direction: column; align-items: start; }
 .controls > section > * { max-width: 100%; }
 .controls form { margin-top: auto; padding-top: 1rem; }
+#sync-effect { margin: 0 0 .7rem; font-size: .94rem; }
 #google-calendar { border-inline-start: .28rem solid var(--blue); padding: var(--pad); }
 #google-calendar form { margin-block-start: 1rem; display: grid; gap: 1rem; justify-items: start; }
 #google-calendar label { display: grid; gap: .45rem; width: min(100%, 46rem); }
@@ -272,6 +273,11 @@ input[aria-invalid] { border: 2px solid var(--red); }
 input:is([type="checkbox"], [type="radio"]) { margin: .15rem; flex-shrink: 0; width: 1.32rem; height: 1.32rem; }
 form:has(.checkbox input:checked) .field:has(input[type="time"]) { display: none; }
 .actions { margin-top: 1.35rem; gap: .85rem; }
+.decision-effect { margin: 1rem 0 0; font-size: .94rem; color: var(--note); }
+.decision-effect + .actions { margin-top: .65rem; }
+body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
+  background: var(--sand); color: var(--ochre); padding: .6rem .8rem; border-radius: .5rem; font-weight: 600;
+}
 .actions button[type="reset"] { margin-inline-start: auto; }
 .offer-options { margin-top: 1rem; }
 .offer-options legend { margin-bottom: .35rem; font-weight: 600; }

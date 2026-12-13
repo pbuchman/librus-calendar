@@ -418,7 +418,16 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         if not attempt and not latest and status.get('last_attempt_at'):
             attempt = dict(started_at=status['last_attempt_at'], result=status.get('last_result'),
                            duration_seconds=status.get('last_duration_seconds'), error_code=status.get('last_error_code'))
+        paused = status.get('writes_paused')
+        sync_effect = ('Pełne sprawdzenie pobiera dane z Librusa i może oznaczyć wiadomości jako przeczytane. '
+                       + ('Zapisy do kalendarza są wstrzymane. Oczekujące zmiany pozostaną w kolejce.'
+                          if paused else 'Może też wprowadzić oczekujące zmiany w kalendarzu.'))
+        decision_effect = ('Zapisy są wstrzymane. Zachowamy decyzję. Zapis do kalendarza będzie możliwy '
+                           'podczas synchronizacji po wznowieniu zapisów.' if paused else
+                           'Zachowamy decyzję. Podczas synchronizacji spróbujemy zapisać zmianę w kalendarzu.')
         return dict(now=now, status=status, sync_minute=sync_minute, live=live, attempt=attempt,
+                    sync_effect=sync_effect, decision_effect=decision_effect,
+                    write_mode='Wstrzymany' if paused else 'Automatyczny',
                     preview_diagnostics=bool(latest and latest[0]))
 
     def page(request, section='agenda', *, selected=None, extra=None, review_offset=0,

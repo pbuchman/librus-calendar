@@ -1,4 +1,10 @@
 
+{% macro technical(code, label, fields=[]) %}
+  <details>
+    <summary aria-label="Kod i szczegóły, {{ label }}">Kod i szczegóły</summary>
+    <p><code>{{ code }}</code>{% if fields %} · {{ fields|join(', ') }}{% endif %}</p>
+  </details>
+{% endmacro %}
 <section class="source-health full-panel" aria-label="Stan źródeł">
   <div class="section-title"><h2>Źródła Librusa</h2></div>
   <div class="source-health-grid">
@@ -8,13 +14,18 @@
     {% set coverage = (status.collection or {}).get('coverage', {}).get(kind) %}
     <article>
       <strong>{{ label }}</strong>
+      {% if health.last_error %}
+        <p class="warning">{{ 'Nie udało się pobrać wszystkich danych.' if health.last_error == 'source_collection_incomplete' else 'Nie udało się potwierdzić aktualności danych.' }}</p>
+        {% if health.last_attempt_at %}<p>Próba z {{ health.last_attempt_at|human_date }}.</p>{% endif %}
+        <p>Przed podjęciem decyzji sprawdź brakujące informacje w Librusie.</p>
+      {% endif %}
       <p>Ostatnie pełne pobranie: {{ health.last_successful_fetch|human_date }}</p>
       {% if coverage %}
       <p>Pełne: {{ coverage.complete }} · Częściowe: {{ coverage.partial }} · Pominięte: {{ coverage.skipped }}</p>
       {% if not coverage.list_complete %}<p>Liczba pozostałych pozycji nieznana.</p>{% endif %}
       {% endif %}
       <small>Do planowania: {{ counts.active_pending|default(counts.pending)|default('Brak danych') }} · Błędy: {{ counts.failed|default('Brak danych') }}</small>
-      {% if health.last_error %}<p class="error">{{ health.last_error }}</p>{% endif %}
+      {% if health.last_error %}{{ technical(health.last_error, label) }}{% endif %}
     </article>
     {% endfor %}
   </div>
@@ -28,14 +39,26 @@
   {% endif %}
   <div class="source-health-grid">
     {% for gap in rows %}
+    {% set label = source_kinds.get(gap.kind) or {'librus_login':'Dostęp do Librusa', 'librus_read':'Odczyt Librusa', 'calendar_read':'Odczyt Google Calendar', 'delivery':'Dostarczenie wpisu', 'planner':'Planowanie'}.get(gap.kind, 'Synchronizacja') %}
     <article>
-      <strong>{{ source_kinds.get(gap.kind) or {'librus_login':'Dostęp do Librusa', 'librus_read':'Odczyt Librusa', 'calendar_read':'Odczyt Google Calendar', 'delivery':'Dostarczenie wpisu', 'planner':'Planowanie'}.get(gap.kind, 'Synchronizacja') }}</strong>
+      <strong>{{ label }}</strong>
+      {% if gap.recovered_at %}
+        <p class="good">{{ 'Odzyskano dostęp' if gap.kind == 'librus_login' else 'Problem ustąpił' }} {{ gap.recovered_at|human_date }}.</p>
+        <p>Nie musisz nic robić w sprawie tej próby.</p>
+      {% else %}
+        <p class="warning">{{ {'librus_login':'Nie udało się zalogować do Librusa.',
+          'librus_read':'Nie udało się pobrać danych z Librusa.', 'calendar_read':'Nie udało się odczytać kalendarza.',
+          'delivery':'Nie udało się potwierdzić zapisu w kalendarzu.', 'planner':'Nie udało się przygotować terminów.'}.get(gap.kind,
+          'Brakuje danych potrzebnych do decyzji lub zapisu.' if gap.blocking else 'Brak opcjonalnych szczegółów.') }}</p>
+        <p>Ostatnia próba: {{ gap.last_at|human_date }}</p>
+        {% if gap.kind == 'librus_login' %}<p>Sprawdź, czy możesz zalogować się w Librusie. Do czasu odzyskania dostępu dane mogą być nieaktualne.</p>
+        {% elif gap.kind in ('calendar_read','delivery') %}<p>Sprawdź połączenie i ostatni stan wpisu w Kalendarzu Google.</p>
+        {% elif gap.blocking %}<p>Sprawdź informacje w Librusie przed podjęciem decyzji.</p>
+        {% else %}<p>Jeśli potrzebujesz szczegółów, sprawdź je w Librusie.</p>{% endif %}
+      {% endif %}
       {% if gap.source_id %}<a href="/sources/{{ gap.source_id|urlencode }}">Otwórz źródło</a>{% endif %}
-      <p>{{ gap.code }}{% if gap.fields %} · {{ gap.fields|join(', ') }}{% endif %}</p>
-      <p>Pierwsza próba: {{ gap.first_at|human_date }}<br>Ostatnia próba: {{ gap.last_at|human_date }}<br>Liczba prób: {{ gap.attempts }}</p>
-      {% if gap.recovered_at %}<p>Odzyskano: {{ gap.recovered_at|human_date }}</p>
-      {% elif gap.blocking %}<p>Blokuje pobranie danych, decyzję lub zapis.</p>
-      {% else %}<p>Brak opcjonalnych szczegółów.</p>{% endif %}
+      <p>Pierwsza próba: {{ gap.first_at|human_date }}{% if gap.recovered_at %}<br>Ostatnia nieudana próba: {{ gap.last_at|human_date }}{% endif %}<br>Liczba prób: {{ gap.attempts }}</p>
+      {{ technical(gap.code, label ~ ', ' ~ heading ~ ', pozycja ' ~ loop.index, gap.fields) }}
     </article>
     {% endfor %}
   </div>

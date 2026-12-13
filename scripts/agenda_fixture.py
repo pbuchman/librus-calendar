@@ -43,14 +43,14 @@ def fixed_time(now):
 
 
 @contextmanager
-def _run(store, when, *, trigger='timer', result='ok', error=None):
+def _run(store, when, *, trigger='timer', result='ok', error=None, collection_close=None):
     with fixed_time(when):
         rid = store.start_sync_run(trigger=trigger)
         with run_context(rid, preview=False):
             yield rid
     if result != 'running':
         with fixed_time(when.astimezone(timezone.utc) + timedelta(seconds=5)):
-            store.finish_sync_run(rid, result, error)
+            store.finish_sync_run(rid, result, error, collection_close=collection_close)
 
 
 def _diagnostics(store, rid):
@@ -377,7 +377,8 @@ def _failure(store, now):
         _plan(store, now, items)
     with _run(store, now - timedelta(hours=2), result='running'):
         pass  # The next attempt closes this interrupted worker in the real journal.
-    with _run(store, now - timedelta(minutes=2), result='failed', error='login_failed') as rid:
+    with _run(store, now - timedelta(minutes=2), result='failed', error='login_failed',
+              collection_close={'impact': 'librus_login'}) as rid:
         _diagnostics(store, rid)
 
 
@@ -414,7 +415,8 @@ def make_synthetic_sync(store: AppStore, scenario: str, now: datetime) -> Callab
                             conflict = selected[0]['selected_proposal_id']
                             run.conflict_sent = True
                     _deliver(store, run.now, conflict=conflict)
-                store.finish_sync_run(rid, 'ok')
+                recovery = {'recovery': 'librus_login'} if scenario == 'failure' else None
+                store.finish_sync_run(rid, 'ok', collection_close=recovery)
 
     run.now = now
     run.conflict_sent = False

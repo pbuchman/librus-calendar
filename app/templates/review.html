@@ -9,7 +9,8 @@
     {% if p.errors.get(name) %}<span class="field-error" id="error-{{ p.id }}-{{ name }}">{{ p.errors[name] }}</span>{% endif %}
   </label>
 {% endmacro %}
-<article class="proposal" data-proposal-id="{{ p.id }}" {% if card %}id="{{ card.anchor }}" tabindex="-1"{% endif %}>
+{% set identity = (p.title|title_text) ~ ', ' ~ (p|when) ~ ', pozycja ' ~ position %}
+<article class="proposal" data-proposal-id="{{ p.id }}" aria-label="{{ identity }}" {% if card %}id="{{ card.anchor }}" tabindex="-1"{% endif %}>
   {% set case = card.case %}
   <div class="proposal-heading">
     <div>
@@ -18,13 +19,13 @@
       <h2>{{ p.title|title_text }}</h2>
       {% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}
     </div>
-    <a href="{{ link('/actions', case.id, anchor='detail') }}">Szczegóły sprawy</a>
+    <a href="{{ link('/actions', case.id, anchor='detail') }}" aria-label="Szczegóły sprawy, {{ identity }}">Szczegóły sprawy</a>
   </div>
   {% if case.past %}<p class="warning">Termin już minął. Sprawdź datę przed podjęciem decyzji.</p>{% endif %}
   <p>{{ reason_label(case.reason) if case.reason else 'Brak zapisanego uzasadnienia. Sprawdź źródła.' }}</p>
   {% if case.current or p.kind in ('update','cancel') %}{{ comparison(case, card.changes) }}{% endif %}
   <details class="evidence">
-    <summary>Źródła i cytaty ({{ case.sources|length }})</summary>
+    <summary aria-label="Źródła i cytaty ({{ case.sources|length }}), {{ identity }}">Źródła i cytaty ({{ case.sources|length }})</summary>
     {% for source in case.sources %}
       {% if not source.missing %}
         <p><a data-open-source="{{ source.id }}" href="{{ link('/sources', source.id, from_action=case.id, anchor='detail') }}">{{ kinds.get(source.kind, 'Źródło') }} · {{ source.title or 'Brak tytułu' }}</a></p>
@@ -78,14 +79,17 @@
         {% if p.default_duration %}<p class="hint">Koniec oszacowano na godzinę po początku. Po zmianie początku przesunie się razem z nim.</p>{% endif %}
       {% endif %}
     {% endif %}
+    {% if not blocked %}<p class="decision-effect" id="effect-{{ position }}">{{ decision_effect }}</p>{% endif %}
     <div class="actions">
       {% if not blocked %}
-        <button class="primary" aria-label="{{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}, {{ p.title|title_text }}, {{ p|when }}, pozycja {{ position }}" name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
+        <button class="primary" aria-describedby="effect-{{ position }}"
+                aria-label="{{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}, {{ identity }}"
+                name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
           {{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}
         </button>
       {% endif %}
-      <button class="subtle" aria-label="Odrzuć propozycję, {{ p.title|title_text }}, {{ p|when }}, pozycja {{ position }}" name="action" value="reject" formnovalidate>Odrzuć propozycję</button>
-      {% if not blocked and p.kind != 'cancel' %}<button type="reset" class="subtle">Przywróć wartości</button>{% endif %}
+      <button class="subtle" aria-label="Odrzuć propozycję, {{ identity }}" name="action" value="reject" formnovalidate>Odrzuć propozycję</button>
+      {% if not blocked and p.kind != 'cancel' %}<button type="reset" class="subtle" aria-label="Przywróć wartości, {{ identity }}">Przywróć wartości</button>{% endif %}
     </div>
   </form>
   {% endif %}

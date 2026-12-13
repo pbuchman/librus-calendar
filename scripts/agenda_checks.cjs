@@ -95,6 +95,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     if (scenario === 'failure') await failure();
     if (scenario === 'audit') {
       await overview();
+      await decisionContext();
       await widths();
       await evidencePaths();
       await directories();
@@ -166,6 +167,23 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await get('.pagination a').click();
     const names = await get('.proposal button.primary').evaluateAll(list => list.map(e => e.getAttribute('aria-label')));
     assert.equal(new Set([...names,selected]).size, 101);
+    const contextual = /Spotkanie koła, \d\d\.\d\d\.\d{4}, .+, pozycja \d+$/;
+    for (const [role, prefix] of [['article',''], ['link','Szczegóły sprawy, '], ['button','Przywróć wartości, ']]) {
+      const controls = page.getByRole(role, {name:new RegExp('^' + prefix + contextual.source)});
+      assert.equal(await controls.count(), 100, role + ' names with dates');
+      const actual = await controls.evaluateAll(all => all.map(e => e.getAttribute('aria-label')));
+      assert.deepEqual(actual, names.map(n => prefix + n.replace('Zatwierdź termin, ', '')));
+    }
+    const drafts = get('.proposal input[name=title]');
+    await drafts.nth(1).fill('Projekt drugiej pozycji');
+    await drafts.first().fill('Projekt pierwszej pozycji');
+    await page.getByRole('button',{name:/^Przywróć wartości, .*pozycja 1$/}).click();
+    assert.equal(await drafts.first().inputValue(), 'Spotkanie koła');
+    assert.equal(await drafts.nth(1).inputValue(), 'Projekt drugiej pozycji');
+    await page.getByRole('button',{name:/^Przywróć wartości, .*pozycja 2$/}).click();
+    report('U03 23', 'Matching accessible article, detail and isolated reset names', {each:100,otherDraftPreserved:true});
+    assert.match(await get('.freshness').innerText(), /Czas trwania próby 5 s/);
+    report('UX08 04', 'Duration labelled separately from success time', {seconds:5});
     report('U03 23 44', 'One click to a focused exact card on page two and unique button names', {offset:100, unique:names.length+1});
     await visit('/activity');
     const values = {attempts:24, ok:24, message_new:3, message_changed:0, message_processed:3, message_handled_new:3,
@@ -267,6 +285,52 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await get('.tabs [href="/"]').click();
     await get('#agenda-title').waitFor();
     report('F01 U03 V09 01 22 23', 'All active actions reach the current card, focus follows the anchor, empty quotes do not draw bars', {actions:5,cards:4,preselected:0});
+  }
+
+  async function decisionContext() {
+    await visit('/');
+    for (const paused of [false, true]) {
+      await settings();
+      for (const [width,height] of [[390,844],[1280,720]]) {
+        await size(width,height);
+        const sync = get('#sync-control button');
+        await hit(sync);
+        const description = await sync.evaluate(b => b.ariaDescribedByElements?.[0]?.innerText);
+        assert.match(description, /pobiera dane z Librusa.*oznaczyć wiadomości jako przeczytane/);
+        assert.match(description, paused ? /są wstrzymane/ : /oczekujące zmiany w kalendarzu/);
+        const y = await visibleInWindow(get('#sync-effect'));
+        assert.ok(y >= 0 && y < await visibleInWindow(sync));
+        report('U04 38', 'Visible description above sync matches the current write state', {paused,y});
+      }
+      await submit(get('#write-control button'));
+      if (!paused) {
+        await size(390,844);
+        const targets = new Set((await links('.entry [data-decision]')).map(d => d.url));
+        assert.equal(targets.size, 4);
+        const heights = [];
+        for (const url of targets) {
+          await visit(url);
+          const article = get(new URL(url).hash);
+          await focusIs(article);
+          const button = article.locator('button.primary');
+          assert.equal(await button.isEnabled(),true);
+          await hit(button);
+          const note = await button.evaluate(b => {
+            const el = b.ariaDescribedByElements?.[0];
+            if (!el || !b.form.contains(el)) return null;
+            const box = el.getBoundingClientRect();
+            return {top:box.top, bottom:box.bottom, gap:b.getBoundingClientRect().top-box.bottom, text:el.innerText};
+          });
+          assert.ok(note && note.top >= 0 && note.gap >= 0 && note.gap <= 24);
+          assert.match(note.text, /wstrzymane.*Zachowamy decyzję.*po wznowieniu zapisów/);
+          heights.push(Math.round(note.gap));
+        }
+        await visit('/review');
+        const undated = /Brak daty rozpoczęcia, pozycja \d+$/;
+        for (const role of ['article','link','button']) assert.ok(await page.getByRole(role,{name:undated}).count());
+        report('U03 UX05 23 31', 'Anchored active controls with local notice, including undated, offer and cancellation', {gapsPx:heights});
+      }
+    }
   }
 
   async function widths() {
@@ -616,10 +680,10 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     const title = get('.decision-form input[name=title]').first();
     const draft = 'Czasownik – wpis roboczy';
     await title.fill(draft);
-    for (const name of ['before','after','ninety','stale','disabled','paused']) {
+    for (const name of ['before','after','ninety','stale','disabled','paused','resumed']) {
       const stamp = await fetchVariant(name);
       const text = await root.innerText();
-      const stale = ['stale','disabled','paused'].includes(name);
+      const stale = ['stale','disabled','paused','resumed'].includes(name);
       assert.equal(text.includes('Dane starsze niż 90 minut'), stale, name);
       assert.equal(text.includes('Pobieranie danych jest wyłączone'), name === 'disabled');
       assert.equal(text.includes('Zapisy do kalendarza są wstrzymane'), name === 'paused');
@@ -627,6 +691,17 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       if (name === 'after') assert.match(text, /Brak potwierdzenia.*10:15/);
       assert.equal(await title.inputValue(), draft);
       assert.ok(await title.evaluate(e => document.activeElement === e));
+      if (['paused','resumed'].includes(name)) {
+        const paused = name === 'paused';
+        const tips = await get('.decision-form .primary').evaluateAll(buttons => buttons.map(b => ({
+          value:b.value, text:document.getElementById(b.getAttribute('aria-describedby'))?.innerText
+        })));
+        assert.deepEqual([...new Set(tips.map(t => t.value))].sort(), ['approve','confirm_cancel','select']);
+        assert.ok(tips.every(t => t.text && t.text.includes('po wznowieniu zapisów') === paused));
+        assert.equal(await get('#write-control form').evaluate(el => el.hidden),paused);
+        assert.equal((await get('#sync-effect').textContent()).includes('są wstrzymane'),paused);
+        report('U04 UX05 31 38', 'Live write status, no replacement of drafts or stale action', {name,tips:tips.length});
+      }
       report('U02 04 05 36', 'Real rendered summary, fixed success, clock threshold and separate pause state', {name,stamp,stale});
     }
     const previous = await root.getAttribute('data-as-of');
@@ -753,6 +828,18 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     report('F06 24 25 26', 'Field-bound errors for title, impossible date, reversed range, and both clock changes', {rejected:badFields.length+1,status:422});
   }
 
+  async function accessStatus(recovered) {
+    await visit('/sources');
+    await get('#source-health > summary').click();
+    const login = get('#source-health article').filter({hasText:'Dostęp do Librusa'});
+    const text = await login.innerText();
+    assert.match(text, recovered ? /Odzyskano dostęp.*10:17[\s\S]*Nie musisz/ : /Nie udało się zalogować[\s\S]*10:15[\s\S]*Sprawdź/);
+    assert.doesNotMatch(text, /login_failed/);
+    await login.locator('summary').click();
+    assert.match(await login.innerText(), /login_failed/);
+    report('U07 12', 'Login state, time and next step precede optional diagnostics', {recovered});
+  }
+
   async function failure() {
     await size(1280,720);
     await visit('/');
@@ -760,6 +847,16 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.match(await get('#sync-summary').innerText(), /nie powiodło się/);
     assert.doesNotMatch(await get('#sync-summary').innerText(), /login_failed/);
     assert.match(await get('#sync-summary').innerText(), /Wynik zapisu nieznany/);
+    await accessStatus(false);
+    const partial = get('#source-health article').filter({hasText:'source_collection_incomplete'});
+    assert.equal(await partial.count(), 3);
+    for (const source of await partial.all()) {
+      assert.match(await source.innerText(), /Nie udało się pobrać wszystkich danych/);
+      assert.doesNotMatch(await source.innerText(), /source_collection_incomplete/);
+      await source.locator('summary').click();
+      assert.match(await source.innerText(), /source_collection_incomplete/);
+    }
+    report('U07 12', 'Incomplete collection explained before expanding technical codes', {sources:3});
     await visit('/activity');
     assert.equal(await get('[data-metric=interrupted] strong').textContent(),'1');
     await visit('/');
@@ -812,6 +909,10 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
   }
 
   async function offersAndEffects() {
+    await settings();
+    await submit(get('#write-control button'));
+    await visit('/review');
+    assert.match(await get('#sync-summary').innerText(), /Zapisy do kalendarza są wstrzymane/);
     const first = card('Pracownia A');
     const other = card('Pracownia B');
     assert.equal(await first.getByRole('radio').count(),2);
@@ -834,17 +935,18 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.equal(groups.find(group => group.message_id === 'offer-1').status,'rejected');
     assert.equal(chosen.members.filter(m => m.status === 'ignored').length,1);
     report('A5 41', 'Single offer choice, stale repeat rejected and other complete offer rejected', {selected:1,stale:409,rejected:1});
-    await settings();
-    await submit(get('#write-control button'));
-    assert.match(await get('#sync-summary').innerText(), /Zapisy do kalendarza są wstrzymane/);
     const pending = await api('status');
+    assert.equal(chosen.members.find(m => m.id === old.fields.proposal_id).status, 'pending');
+    report('UX05 31', 'Selection during pause recorded, delivery still pending', {paused:pending.writes_paused});
     await sync();
     const paused = await api('status');
     assert.equal(paused.events,pending.events);
     assert.equal(paused.operations_unknown,1);
     assert.ok(paused.writes_paused);
     assert.match(await get('#sync-summary').innerText(), /Dostęp odzyskany/);
+    assert.match(await get('.freshness').innerText(), /Czas trwania próby 0 s/);
     await shot('recovered');
+    await accessStatus(true);
     report('U07 A5 12 38 39', 'Manual recovery with writes paused leaves every operation untouched', {events:paused.events,unknown:paused.operations_unknown});
     await settings();
     await submit(get('#write-control button'));

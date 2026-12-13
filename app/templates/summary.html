@@ -1,4 +1,6 @@
 <section id="sync-summary" class="sync-summary" data-as-of="{{ live.at }}" data-coverage="{{ live.coverage }}"
+         data-writes-paused="{{ 'true' if status.writes_paused else 'false' }}" data-write-mode="{{ write_mode }}"
+         data-sync-effect="{{ sync_effect }}" data-decision-effect="{{ decision_effect }}"
          aria-label="Aktualność danych">
   <div class="freshness">
     {% if live.freshness.state == 'never' %}
@@ -11,7 +13,10 @@
       <strong class="good">Ostatni pełny sukces</strong>
     {% endif %}
     {% if live.last_ok %}<time datetime="{{ live.last_ok }}">{{ live.last_ok|human_date }}</time>{% endif %}
-    {% if attempt and attempt.result == 'ok' and attempt.duration_seconds is number %}<span>{{ attempt.duration_seconds|round|int }} s</span>{% endif %}
+    {% if attempt and attempt.duration_seconds is number %}
+      {% set seconds = attempt.duration_seconds|round|int %}
+      <time datetime="PT{{ seconds }}S" aria-label="Czas trwania próby {{ seconds }} s">Czas trwania próby {{ seconds }} s</time>
+    {% endif %}
     <span class="next">Następne sprawdzenie planowane o {{ live.next_planned|wall_time }}</span>
   </div>
   {% set result = attempt.result if attempt else 'idle' %}

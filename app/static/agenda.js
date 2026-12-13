@@ -3,6 +3,18 @@
   'use strict';
 
   let generation = 0;
+  function explainWrites({writesPaused, writeMode, syncEffect, decisionEffect}) {
+    const controls = document.getElementById('write-control');
+    if (!controls) return;
+    document.getElementById('sync-effect').textContent = syncEffect;
+    document.getElementById('write-mode').textContent = writeMode;
+    // Never silently reverse the intent of a POST in an already open tab.
+    const changed = controls.dataset.initialPause !== writesPaused;
+    controls.querySelector('form, #resume-unavailable').hidden = changed;
+    document.getElementById('write-changed').hidden = !changed;
+    for (const note of document.querySelectorAll('.decision-effect')) note.textContent = decisionEffect;
+  }
+
   async function syncSummary(root) {
     if (!root?.isConnected || document.hidden) return;
     const request = ++generation;
@@ -21,12 +33,15 @@
       const next = template.content.firstElementChild;
       const stamp = next?.dataset.asOf;
       if (template.content.childElementCount !== 1 || !next?.matches('section#sync-summary[data-coverage]') ||
+          !['true', 'false'].includes(next.dataset.writesPaused) || !next.dataset.writeMode ||
+          !next.dataset.syncEffect || !next.dataset.decisionEffect ||
           !next.querySelector('.freshness') || !next.querySelector('.refresh-error') ||
           next.querySelector(':not(div,span,strong,time,small,p)') ||
           !/(?:Z|\+00:00)$/.test(stamp) || !Number.isFinite(Date.parse(stamp))) {
         throw new Error('Invalid summary');
       }
       if (Date.parse(stamp) < Date.parse(root.dataset.asOf)) return;
+      if (next.dataset.writesPaused !== root.dataset.writesPaused) explainWrites(next.dataset);
       root.replaceWith(next);
     } catch {
       if (current()) root.querySelector('.refresh-error').hidden = false;

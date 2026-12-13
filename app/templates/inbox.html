@@ -44,19 +44,24 @@
             <p>{{ 'Co pełną godzinę' if sync_minute == 0 else 'Co godzinę o :' ~ ('%02d'|format(sync_minute)) }}</p>
             <p>Planowana próba <strong>{{ live.next_planned|human_date }}</strong></p>
             <p>Pobieranie danych <strong>{{ {'disabled':'wyłączone', 'enabled':'włączone', 'unknown':'brak potwierdzenia ustawienia'}[live.freshness.fetch] }}</strong></p>
-            <form action="/sync" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Sprawdź teraz</button></form>
+            <form action="/sync" method="post">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <p id="sync-effect">{{ sync_effect }}</p>
+              <button type="submit" aria-describedby="sync-effect">Sprawdź teraz</button>
+            </form>
           </section>
-          <section id="write-control">
+          <section id="write-control" data-initial-pause="{{ 'true' if status.writes_paused else 'false' }}">
             <h2>Zapis do kalendarza</h2>
-            <p><strong>{{ 'Wstrzymany' if status.writes_paused else 'Automatyczny' }}</strong></p>
+            <p><strong id="write-mode">{{ write_mode }}</strong></p>
             <p>{{ calendar_label }}</p>
+            <p id="write-changed" role="status" hidden>Ustawienie zmieniło się od otwarcia strony. Odśwież stronę, aby ponownie zmienić tryb zapisu.</p>
             {% if allow_write_resume or not status.writes_paused %}
               <form action="/writes" method="post">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
                 <input type="hidden" name="paused" value="{{ 'false' if status.writes_paused else 'true' }}">
                 <button class="subtle" type="submit">{{ 'Wznów zapisy' if status.writes_paused else 'Wstrzymaj zapisy' }}</button>
               </form>
-            {% else %}<p>Wznowienie zapisu jest niedostępne w tej konfiguracji.</p>{% endif %}
+            {% else %}<p id="resume-unavailable">Wznowienie zapisu jest niedostępne w tej konfiguracji.</p>{% endif %}
           </section>
         </div>
         {% if google_calendar %}{% include 'google_calendar_panel.html' %}{% endif %}

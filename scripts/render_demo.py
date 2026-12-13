@@ -67,7 +67,8 @@ def offline_panels(folder):
             configured = store.status
             for name, seconds, fetching in (
                 ('before', 14 * 60 + 59, None), ('after', 15 * 60 + 1, None), ('ninety', 90 * 60, True),
-                ('stale', 90 * 60 + 1, True), ('disabled', 90 * 60 + 2, False), ('paused', 90 * 60 + 3, True)
+                ('stale', 90 * 60 + 1, True), ('disabled', 90 * 60 + 2, False),
+                ('resumed', 90 * 60 + 4, True), ('paused', 90 * 60 + 3, True)
             ):
                 current = start + timedelta(seconds=seconds)
                 store.set_writes_paused(name == 'paused')

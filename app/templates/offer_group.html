@@ -1,12 +1,14 @@
 {% macro offer_card(group, return_to, anchor=none, position=none) -%}
 {% set title = group.members[0].title|title_text if group.members else 'Oferta bez dostępnych terminów' %}
 {% set active = return_to == 'review' and group.status == 'open' and not group.stale %}
-<article class="proposal offer-group" {% if anchor %}id="{{ anchor }}" tabindex="-1"{% endif %} aria-label="Oferta z terminami do wyboru" data-offer-id="{{ group.id }}">
+{% set dates = group.members|map('when')|unique|join(', ') %}
+{% set identity = title ~ (', pozycja ' ~ position if position else '') ~ (', ' ~ dates if dates else '') %}
+<article class="proposal offer-group" {% if anchor %}id="{{ anchor }}" tabindex="-1"{% endif %} aria-label="Oferta, {{ identity }}" data-offer-id="{{ group.id }}">
   <div class="proposal-heading"><div>
     <span class="status-tag">{{ 'Odrzucono wybrany termin' if group.selected_rejected else
       {'open':'Wybierz jeden termin', 'selected':'Wybrano termin', 'rejected':'Odrzucono całą ofertę'}.get(group.status, 'Do sprawdzenia') }}</span>
     <h2>{{ title }}</h2>
-  </div>{% if return_to != 'message' %}<a href="/messages/{{ group.message_id|urlencode }}">Otwórz wiadomość</a>{% endif %}</div>
+  </div>{% if return_to != 'message' %}<a href="/messages/{{ group.message_id|urlencode }}" aria-label="Otwórz wiadomość, {{ identity }}">Otwórz wiadomość</a>{% endif %}</div>
   <p>{% if group.status == 'open' %}To jedna oferta z alternatywnymi terminami. Wybierz jeden termin, aby dodać go do kalendarza, albo odrzuć całą ofertę.{% elif group.status == 'selected' %}{{ 'Wcześniejszy wybór został odrzucony.' if group.selected_rejected else 'Wybrano jeden termin tej oferty.' }} Pozostałe opcje są zamknięte.{% else %}Odrzucono wszystkie terminy tej oferty.{% endif %}</p>
   {% if group.source_evidence|default('',true)|trim %}<blockquote>{{ group.source_evidence }}</blockquote>{% endif %}
   {% if group.stale %}<p class="error">Treść wiadomości lub stan oferty się zmieniły. Oferta wymaga ponownej analizy.</p>{% endif %}
@@ -31,11 +33,11 @@
     {% endfor %}</fieldset>
     {% if active %}
       {% set available = group.members|selectattr('eligible')|list %}
-      {% if not available %}<p>Brak dostępnych terminów. Możesz odrzucić całą ofertę.</p>{% endif %}
+      <p class="{{ 'decision-effect' if available else 'hint' }}" id="effect-{{ position }}">{{ decision_effect if available else 'Brak dostępnych terminów. Możesz odrzucić całą ofertę.' }}</p>
       <div class="actions">
-        <button class="primary" type="submit" aria-label="Dodaj wybrany termin, {{ title }}, pozycja {{ position }}"
+        <button class="primary" type="submit" aria-label="Dodaj wybrany termin, {{ identity }}" aria-describedby="effect-{{ position }}"
                 name="decision" value="select" {% if not available %}disabled{% endif %}>Dodaj wybrany termin</button>
-        <button class="subtle" type="submit" aria-label="Odrzuć całą ofertę, {{ title }}, pozycja {{ position }}"
+        <button class="subtle" type="submit" aria-label="Odrzuć całą ofertę, {{ identity }}"
                 name="decision" value="reject" formnovalidate>Odrzuć całą ofertę</button>
       </div>
     {% endif %}
