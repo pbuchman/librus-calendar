@@ -1,4 +1,4 @@
-// Run after the queue checks. One click below resolves a fictional proposal.
+// Run last: each tested decision below resolves one fictional proposal.
 const assert = require('node:assert/strict');
 
 async function decisionViewChecks({page, get, visit, size, report}) {
@@ -33,12 +33,41 @@ async function decisionViewChecks({page, get, visit, size, report}) {
     const date = el.querySelector('[name=start]').value.split('-').reverse().join('.');
     const text = label?.innerText || '';
     const contextual = !!visible(context) && text.includes(title) && text.includes(date) && text.includes('Propozycja 4');
-    return {contextual,buttons,active:el.contains(document.activeElement),top:el.getBoundingClientRect().top};
+    return {id:el.dataset.proposalId,date,contextual,buttons,active:el.contains(document.activeElement),top:el.getBoundingClientRect().top};
   });
 
-  // The server-rendered queue is scrollable while the deferred script is in flight.
-  // Let a real wheel event finish before the browser receives the script.
-  async function scrollBeforeScript(from) {
+  const visibleActions = view => view.contextual && view.buttons.length === 3 &&
+    view.buttons.every(b => b.visible && b.hits === 5);
+  const sameCard = (view, original) => visibleActions(view) &&
+    view.id === original.id && view.date === original.date;
+
+  async function rejectVisible(view) {
+    const ids = () => cards.evaluateAll(list => list.map(el => el.dataset.proposalId));
+    const before = await ids();
+    assert.equal(before[3], view.id);
+    const {x,y} = view.buttons.find(b => b.action === 'reject');
+    const posts = [];
+    const record = request => {
+      if (request.method() === 'POST') posts.push(new URL(request.url()).pathname);
+    };
+    page.on('request', record);
+    try {
+      const posted = page.waitForResponse(r => r.request().method() === 'POST');
+      await page.mouse.click(x,y);
+      assert.equal((await posted).status(), 303);
+      await page.waitForURL('**/review?notice=resolved');
+      await page.reload();
+      const after = await ids();
+      assert.deepEqual(posts, ['/proposals/' + view.id]);
+      assert.ok(!after.includes(view.id) && before.every(id => id === view.id || after.includes(id)));
+    } finally {
+      page.off('request', record);
+    }
+  }
+
+  // Test both orders. The wheel can finish before the deferred script arrives,
+  // and the first orientation change can finish before it arrives too.
+  async function scrollBeforeScript(from, to, rotateFirst) {
     await visit('/');
     const script = new URL('/static/agenda.js', page.url()).href;
     let release;
@@ -47,35 +76,61 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       await pending;
       return route.continue();
     }, {times:1});
+    const stillLoading = () => page.evaluate(() => document.readyState === 'interactive' &&
+      !location.hash && document.activeElement === document.body);
+    let before, rotated;
     try {
       await get('#menu-review').click({noWaitAfter:true});
       await page.waitForURL('**/review', {waitUntil:'commit'});
       await page.waitForFunction(() => document.readyState === 'interactive');
-      await scrollTo(reject, from === phone ? 720 : 200);
-      assert.ok(await page.evaluate(() => document.readyState === 'interactive' &&
-        !location.hash && document.activeElement === document.body));
-      const early = await inspect();
-      assert.ok(early.contextual && early.buttons.every(b => b.visible && b.hits === 5));
+      // At the trailing edge in portrait, only approve and reject fit.
+      const y = rotateFirst ? (from === phone ? 794 : 169) : (from === phone ? 720 : 200);
+      await scrollTo(reject, y);
+      assert.ok(await stillLoading());
+      before = await inspect();
+      assert.ok(before.id && before.date && before.contextual);
+      assert.equal(before.buttons.find(b => b.action === 'reject').hits, 5);
+      if (rotateFirst) {
+        await size(...to);
+        await settle();
+        assert.ok(await stillLoading());
+        rotated = await inspect();
+      } else {
+        assert.ok(visibleActions(before));
+      }
     } finally {
       release();
     }
     await page.waitForLoadState('load');
+    if (!rotateFirst) await size(...to);
+    await settle();
+    const after = await inspect();
+    const correct = (!rotateFirst || sameCard(rotated, before)) && sameCard(after, before) &&
+      await page.evaluate(() => !location.hash && document.activeElement === document.body);
+    const mode = rotateFirst ? 'pending' : 'early';
+    report('U03 33 46', 'Keep the same actions while the deferred script is in flight',
+           {mode,from,before,rotated,after,correct});
+    if (!correct) failures.push([from,mode]);
+    if (correct && rotateFirst && to === phone) await rejectVisible(after);
   }
 
-  for (const [from,to] of [[phone,landscape],[landscape,phone]]) {
-    for (const mode of ['early','menu','edge','draft','fragment']) {
+  const directions = [[phone,landscape],[landscape,phone]];
+  for (const [from,to] of directions) {
+    for (const rotateFirst of [false,true]) {
       await size(...from);
-      if (mode === 'early') {
-        await scrollBeforeScript(from);
-      } else if (mode === 'fragment') {
+      await scrollBeforeScript(from, to, rotateFirst);
+    }
+  }
+  for (const [from,to] of directions) {
+    for (const mode of ['menu','edge','draft','fragment']) {
+      await size(...from);
+      if (mode === 'fragment') {
         await visit('/');
         await get('.entry [data-decision][aria-label$="pozycja 4"]').click();
         await page.waitForFunction(() => document.activeElement.matches('.proposal'));
       } else {
         await visit('/review');
       }
-      const id = await card.getAttribute('data-proposal-id');
-      const neighbor = await cards.nth(4).getAttribute('data-proposal-id');
       const title = card.locator('input[name=title]');
       const time = card.locator('input[name=start_time]');
       if (mode === 'draft') {
@@ -87,20 +142,16 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       // A short strip of this card can hold the only visible operations
       // while the next proposal already occupies the middle of the viewport.
       const trailing = mode === 'edge' && from === phone;
-      if (mode !== 'early') {
-        await scrollTo(trailing ? card.locator('button[type=reset]') : reject,
-                       mode === 'edge' ? 34 : (from === phone ? 780 : 164));
-      }
+      await scrollTo(trailing ? card.locator('button[type=reset]') : reject,
+                     mode === 'edge' ? 34 : (from === phone ? 780 : 164));
       const before = await inspect();
       assert.equal(before.buttons.find(b => b.action === (trailing ? 'reset' : 'reject')).hits, 5);
       const focus = await page.evaluateHandle(() => document.activeElement);
       await size(...to);
       await settle();
       const after = await inspect();
-      const correct = after.contextual && after.buttons.length === 3 &&
-        after.buttons.every(b => b.visible && b.hits === 5) &&
-        await focus.evaluate(el => document.activeElement === el) &&
-        await card.getAttribute('data-proposal-id') === id;
+      const correct = sameCard(after, before) &&
+        await focus.evaluate(el => document.activeElement === el);
       await focus.dispose();
       report('U03 33 46', 'Keep the current proposal and identify every operation',
              {mode,from,before,after,correct});
@@ -118,14 +169,7 @@ async function decisionViewChecks({page, get, visit, size, report}) {
         assert.equal(await time.inputValue(), '11:00');
       }
       if (mode === 'fragment' && to === landscape && correct) {
-        const {x,y} = after.buttons.find(b => b.action === 'reject');
-        const posted = page.waitForResponse(r => r.request().method() === 'POST');
-        await page.mouse.click(x,y);
-        assert.equal((await posted).status(),303);
-        await page.waitForURL('**/review?notice=resolved');
-        await page.reload();
-        const ids = await cards.evaluateAll(list => list.map(c => c.dataset.proposalId));
-        assert.ok(!ids.includes(id) && ids.includes(neighbor));
+        await rejectVisible(after);
       }
     }
   }

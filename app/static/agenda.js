@@ -180,6 +180,14 @@
   function placeInView(target, top) {
     const box = target.getBoundingClientRect();
     if (!box.height) return;
+    // Under pinch zoom the layout viewport can include an entire group of
+    // buttons while the visual viewport shows only its bottom edge.
+    if (window.visualViewport?.scale > 1 && target.matches?.('.decisions .actions')) {
+      const active = document.activeElement;
+      const point = target.contains(active) ? active : target;
+      point.scrollIntoView({inline:'start', block:'center', behavior:'instant'});
+      return;
+    }
     // Oversized sections keep their heading near the top.
     const limit = innerHeight - box.height - focusInset;
     const y = Math.max(focusInset, Math.min(top, limit >= focusInset ? limit : 20));
@@ -276,7 +284,7 @@
       // Includes native picker buttons, whose input need not match :focus-visible.
       if (box.height && box.top < height && box.bottom > 0 &&
           (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) {
-        return active.closest('.decision-form .actions') || active;
+        return active.closest('.decision-form :is(.actions, .field, .checkbox)') || active;
       }
     }
     if (!scrollY) return null;

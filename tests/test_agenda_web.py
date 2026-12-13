@@ -5,6 +5,7 @@ import hashlib
 from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -233,25 +234,35 @@ class AgendaWebTests(TestCase):
     def test_agenda_script_is_pinned(self):
         from app.web import agenda_integrity
 
-        asset = self.client.get('/static/agenda.js')
-        self.assertEqual(asset.status_code, 200)
-        digest = 'sha256-' + base64.b64encode(hashlib.sha256(asset.content).digest()).decode('ascii')
-        for path in ('/', '/activity', '/review', '/sources', '/messages', '/preview'):
+        def digest(path):
+            asset = self.client.get(path)
+            self.assertEqual(asset.status_code, 200)
+            return 'sha256-' + base64.b64encode(hashlib.sha256(asset.content).digest()).decode('ascii')
+
+        agenda = '/static/agenda.js'
+        position = '/static/review-position.js'
+        self.assertEqual(digest(agenda), agenda_integrity())
+        for path in ('/', '/activity', '/review', '/review?offset=100', '/sources', '/messages', '/preview'):
             with self.subTest(path=path):
                 response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
                 scripts = [a for tag, a in Markup(response.text).nodes if tag == 'script']
-                self.assertEqual(len(scripts), 1)
-                integrity = scripts[0]['integrity']
-                self.assertEqual(integrity, agenda_integrity())
-                self.assertEqual(integrity, digest)
-                self.assertEqual(scripts[0]['src'], '/static/agenda.js')
-                self.assertIn('defer', scripts[0])
-                self.assertRegex(response.text, r'<script [^>]+></script>')
+                expected = [position, agenda] if urlsplit(path).path == '/review' else [agenda]
+                self.assertEqual([s['src'] for s in scripts], expected)
+                self.assertEqual([s['integrity'] for s in scripts], [digest(url) for url in expected])
+                self.assertEqual([s for s in scripts if 'defer' in s], [scripts[-1]])
+                self.assertTrue(all('async' not in s and 'type' not in s for s in scripts))
+                self.assertEqual(response.text.count('<script'), len(expected))
+                head = response.text.split('</head>')[0]
+                self.assertEqual(len(re.findall(r'<script [^>]+></script>', head)), len(expected))
                 self.assertNotRegex(response.text, r'(?i)\son[a-z]+\s*=')
                 csp = response.headers['content-security-policy']
-                self.assertIn(f"script-src '{integrity}';", csp)
+                scripts_allowed = [d.strip() for d in csp.split(';') if d.strip().startswith('script-src')]
+                hashes = ' '.join(f"'{s['integrity']}'" for s in scripts)
+                self.assertEqual(scripts_allowed, [f'script-src {hashes}'])
                 self.assertNotIn('unsafe-', csp)
-        for path in ('/activity/summary', '/static/style.css', '/static/agenda.js', '/api/events',
+        for path in ('/activity/summary', '/static/style.css', '/static/agenda.js', '/static/review-position.js',
+                     '/api/events',
                      '/does-not-exist', '/sources/unknown'):
             self.assertIn("script-src 'none';", self.client.get(path).headers['content-security-policy'])
 
