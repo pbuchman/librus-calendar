@@ -262,6 +262,7 @@ blockquote { border-inline-start: .2rem solid var(--blue); color: var(--ink); ba
 .proposal-heading a { font-weight: 600; padding-block: .48rem; }
 .proposal .evidence { margin-block: 1rem; border-block: 1px solid var(--line); padding-block: .25rem; }
 .proposal .evidence[open] { padding-bottom: 1rem; }
+.proposal .evidence a { max-inline-size: calc(50vw - 1.5rem); text-wrap: balance; }
 .proposal .evidence .verbatim { padding-block: .65rem; }
 .field { display: grid; gap: .4rem; width: 100%; align-content: start; font-weight: 600; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 1rem; margin-block: 1rem; }

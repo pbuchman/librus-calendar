@@ -70,13 +70,14 @@ async function focusChecks({page, visit, size, report}) {
   }
 
   try {
-    for (const [width,height,path,stop,expected] of [
+    for (const [width,height,path,stop,expected,expandSources] of [
       [1440,900,'/review',18,'all_day'],
       [1280,720,'/sources',14,'filter-substitution'],
       [1210,480,'/sources',14,'filter-substitution'],
       [1280,520,'/review',18,'all_day'],
       [390,844,'/review',18,'all_day'],
-      [320,640,'/review',18,'all_day']
+      [320,640,'/review',18,'all_day'],
+      [844,390,'/review',null,'all_day',true]
     ]) {
       await size(width,height);
       await visit(path);
@@ -99,6 +100,10 @@ async function focusChecks({page, visit, size, report}) {
           assert.ok(++steps < 100, 'Keyboard traversal did not reach its destination');
           const control = await press(key);
           if (key === 'Tab' && steps === stop) assert.equal(control,expected);
+          if (expandSources && key === 'Tab' && control === 'SUMMARY' &&
+              await page.locator('.evidence > summary:focus').count()) {
+            assert.equal(await press('Enter'), control);
+          }
           if (!seen.has(control) && (control === expected || control === 'start_time')) {
             await manualPan(key);
             pans++;
@@ -124,6 +129,7 @@ async function focusChecks({page, visit, size, report}) {
                             : control === 'skip-to-content') break;
         }
         assert.ok(seen.has(expected));
+        if (expandSources) assert.ok([...seen].some(id => id.startsWith('source-')));
         if (path === '/review') {
           for (const control of ['title','start','start_time','end','end_time','proposal_id','action','decision']) {
             assert.ok(seen.has(control),control);
