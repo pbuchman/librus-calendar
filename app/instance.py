@@ -255,7 +255,7 @@ def _planner(instance, store, binding):
     month = doc['month_limit_microusd']
     ceiling = doc['credit_ceiling_microusd']
     if (any(type(value) is not int for value in (day, month, ceiling))
-            or not 0 < day <= min(month, 5_000_000) or not month <= ceiling <= 30_000_000):
+            or not 0 < day <= min(month, 20_000_000) or not month <= ceiling <= 40_000_000):
         raise ConfigurationError('planner_budget_configuration_required')
     projection = PlannerProjection(bytes.fromhex(doc['projection_key']), additional_terms=doc['additional_redaction_terms'])
     identity = PlannerIdentity(doc['provider'], doc['project'], doc['model'], doc['effort'], doc['prompt_version'],
