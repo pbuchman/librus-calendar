@@ -1260,6 +1260,10 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertIsNone(self.store._setting('agenda_baseline_hash'))
 
     def test_incremental_unknown_action_is_protected_independent_same_source_duty_executes(self):
+        from fastapi.testclient import TestClient
+        from app.agenda_view import read_agenda
+        from app.web import create_app
+
         result, runtime, planner = self.apply(lambda snapshot: [item(snapshot)])
         aid = result['items'][0]['action_id']
         self.store.set_writes_paused(False)
@@ -1275,10 +1279,28 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertTrue(next(proposal for proposal in self.store.list_proposals()
             if proposal['id'] == guarded['items'][0]['proposal_id'])['deferred_unknown_operation'])
         self.assertEqual(guarded['items'][1]['operation'], 'create')
-        self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
-        self.assertEqual(len(runtime.writes), 2)
-        operation = self.store.reconcile_operations()[0]
-        self.store.record_result(operation['operation_id'], runtime.execute(operation), agenda_calendar=planner.calendar, current=NOW)
+        pid = guarded['items'][0]['proposal_id']
+        app = create_app(self.store, lambda: None, allow_local=True, config=TEST_CONFIG, now=lambda: NOW)
+        with TestClient(app, base_url='http://testserver', client=('127.0.0.1', 1234)) as client:
+            view = read_agenda(self.store, at=NOW)
+            case = view['by_action'][aid]
+            self.assertTrue(all(source['version_matches'] for source in case['sources']))
+            self.assertEqual(case['delivery'], 'unknown')
+            self.assertNotIn(aid, view['positions'])
+            detail = client.get('/actions/' + aid).text
+            self.assertIn('Wynik zapisu nieznany', detail)
+            self.assertNotIn('Otwórz decyzję', detail)
+            form = f'action="/proposals/{pid}"'
+            self.assertNotIn(form, client.get('/review').text)
+
+            self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
+            self.assertEqual(len(runtime.writes), 2)
+            operation, = self.store.reconcile_operations()
+            self.assertTrue(operation['reconcile_only'])
+            self.store.record_result(operation['operation_id'], runtime.execute(operation),
+                                     agenda_calendar=planner.calendar, current=NOW)
+            self.assertEqual(client.get('/review').text.count(form), 1)
+            self.assertIn('Otwórz decyzję', client.get('/actions/' + aid).text)
         self.assertEqual(len(runtime.writes), 2)  # Marker read finds original, never another create.
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM operations WHERE status='unknown'").fetchone()[0], 0)
 

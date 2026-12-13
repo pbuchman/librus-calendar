@@ -305,6 +305,11 @@ def _project(store, at):
                 current = _calendar_entry(snapshot, current or {}, item['event_id'], observed_at, 'active')
         missing = not active and item['status'] in ('pending', 'review')
         delivery = _delivery(item, current, operation, group, paused, missing)
+        # A correction has its own proposal ID. Follow its exact predecessor
+        # until the writer can establish the outcome of that operation.
+        deferred = item.get('deferred_unknown_operation')
+        if deferred and store.write_needs_reconciliation(deferred):
+            delivery = 'unknown'
         materials = _evidence(item, links[aid], sources)
         for src in materials:
             if src['id'] in sources:
