@@ -145,6 +145,51 @@ class AgendaWebTests(TestCase):
                 self.assertIn('<h3>Przetworzono bez działania</h3>', text)
                 self.assertNotIn('<h3>Dodano</h3>', text)
 
+    def test_failed_preview_is_never_shown_as_a_sync_attempt(self):
+        from app.core import AppStore
+        from scripts.agenda_fixture import fixed_time
+
+        directory = self.enterContext(TemporaryDirectory())
+        store = self.enterContext(closing(AppStore(Path(directory) / 'sync.db', config=DEMO_CONFIG)))
+        app = create_app(store, self.sync, config=DEMO_CONFIG, demo_mode=True, now=lambda: DEMO_NOW)
+        client = self.enterContext(TestClient(app, client=('127.0.0.1', 1357)))
+
+        def attempt(minutes, preview, result, error, seconds):
+            start = DEMO_NOW - timedelta(minutes=minutes)
+            with fixed_time(start):
+                rid = store.start_sync_run(preview=preview)
+            with fixed_time(start + timedelta(seconds=seconds)):
+                store.finish_sync_run(rid, result, error)
+
+        attempt(5, True, 'failed', 'login_failed', 3)
+        initial = client.get('/').text
+        with self.subTest(case='only preview'):
+            self.assertIn('Brak pełnej synchronizacji', initial)
+            self.assertNotIn('Ostatnie sprawdzenie nie powiodło się', initial)
+            self.assertNotIn('Czas: 3 s', initial)
+        attempt(4, False, 'ok', None, 42)
+        attempt(3, True, 'failed', 'login_failed', 3)
+        for path in ('/activity/summary', '/'):
+            response = client.get(path)
+            with self.subTest(path=path):
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('Ostatni pełny sukces', response.text)
+                self.assertNotIn('Ostatnie sprawdzenie nie powiodło się', response.text)
+                self.assertIn('42 s', response.text)
+                self.assertNotIn('login_failed', response.text)
+                self.assertNotIn('Czas: 3 s', response.text)
+        settings = response.text.split('class="service-data"', 1)[1].split('</section>', 1)[0]
+        self.assertIn('Pełny sukces', settings)
+        self.assertIn('Czas: 42 s', settings)
+
+        attempt(2, False, 'failed', 'login_failed', 8)
+        attempt(1, True, 'dry_run', None, 2)
+        self.assertIn('Ostatnie sprawdzenie nie powiodło się', client.get('/activity/summary').text)
+        failed = client.get('/').text
+        self.assertIn('Czas: 8 s', failed)
+        self.assertIn('login_failed', failed)
+        self.sync.assert_not_called()
+
     def test_period_members_and_scope(self):
         before = self.store.db.total_changes
         at = (DEMO_NOW - timedelta(seconds=1)).isoformat()

@@ -388,8 +388,20 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                     review_next=offset + REVIEW_PAGE_SIZE if offset + REVIEW_PAGE_SIZE < len(cards) else None)
 
     def summary(now):
-        return dict(now=now, status=store.status(), sync_minute=sync_minute,
-                    live=activity_view(store, at=now, period='24h', sync_minute=sync_minute))
+        status = store.status()
+        live = activity_view(store, at=now, period='24h', sync_minute=sync_minute)
+        attempt = live['last_attempt']
+        latest = store.db.execute("""
+            SELECT s.result='dry_run' OR COALESCE(a.preview,0)
+            FROM sync_runs s LEFT JOIN activity_runs a ON a.run_id=s.id
+            ORDER BY s.started_at DESC,s.rowid DESC LIMIT 1""").fetchone()
+        # Legacy status is useful only in the absence of a journal. A preview
+        # in that journal must never supply any field of the sync summary.
+        if not attempt and not latest and status.get('last_attempt_at'):
+            attempt = dict(started_at=status['last_attempt_at'], result=status.get('last_result'),
+                           duration_seconds=status.get('last_duration_seconds'), error_code=status.get('last_error_code'))
+        return dict(now=now, status=status, sync_minute=sync_minute, live=live, attempt=attempt,
+                    preview_diagnostics=bool(latest and latest[0]))
 
     def page(request, section='agenda', *, selected=None, extra=None, review_offset=0,
              status_code=200, draft=None, offset=0):

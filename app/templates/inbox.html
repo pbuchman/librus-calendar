@@ -65,12 +65,12 @@
           <section class="service-data" aria-label="Stan synchronizacji">
             <h2>Stan synchronizacji</h2>
             <p>Ostatni pełny sukces <strong>{{ live.last_ok|human_date }}</strong></p>
-            <p>Ostatnia próba <strong>{{ (live.last_attempt.started_at if live.last_attempt else status.last_attempt_at or status.last_sync)|human_date }}</strong></p>
-            <p>{{ result_labels.get(live.last_attempt.result if live.last_attempt else status.last_result, 'Jeszcze nie wykonano') }}
-              {% if status.last_duration_seconds is number %} <span>Czas: {{ status.last_duration_seconds|round|int }} s</span>{% endif %}</p>
+            <p>Ostatnia próba <strong>{{ (attempt.started_at if attempt else none)|human_date }}</strong></p>
+            {% if attempt %}<p>{{ result_labels.get(attempt.result, 'Brak wyniku') }}
+              {% if attempt.duration_seconds is number %} <span>Czas: {{ attempt.duration_seconds|round|int }} s</span>{% endif %}</p>{% endif %}
             <p>W kolejce {{ status.messages_pending|default(0) }} wiadomości, {{ status.operations_pending|default(0) }} zapisów</p>
             <p><a href="/activity">Historia i pokrycie danych</a></p>
-            {% if status.last_error %}<p class="error">{{ status.last_error }}</p>{% endif %}
+            {% if attempt and attempt.error_code %}<p class="error">{{ attempt.error_code }}</p>{% endif %}
           </section>
           {% include 'diagnostics.html' %}
         </div>
