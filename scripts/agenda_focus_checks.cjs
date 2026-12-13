@@ -17,7 +17,9 @@ function focusedControl() {
   // plus the centered button text or at least half a viewport of the field.
   const horizontal = wide && centered ? rect.left < v.offsetLeft && rect.right > right :
     rect.left - inset >= v.offsetLeft && (wide ? rect.left + v.width / 2 <= right : rect.right + inset <= right);
-  const ring = inset >= 6 && horizontal && rect.top - inset >= v.offsetTop &&
+  // Keep both ends of a short filter or a field with a native picker button.
+  const needsBothEdges = el.matches('.filters a, input[type=date], input[type=time]');
+  const ring = inset >= 6 && horizontal && !(needsBothEdges && wide) && rect.top - inset >= v.offsetTop &&
     (tall ? rect.top + v.height / 2 <= bottom : rect.bottom + inset <= bottom);
 
   const label = el.closest('label');
@@ -148,4 +150,136 @@ async function focusChecks({page, visit, size, report}) {
   assert.deepEqual(failures, []);
 }
 
-module.exports = {focusChecks};
+// Chrome reports native date/time segments in its accessibility tree even
+// when document.activeElement stays on the same input. Box model quads for
+// these segments and generated check marks use visual viewport coordinates.
+async function keyboardContextChecks({page, scenario, visit, size, report}) {
+  const initial = page.viewportSize();
+  const cdp = await page.context().newCDPSession(page);
+  const settle = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(done))));
+  const missed = [];
+  async function inView(backendNodeId, point) {
+    if (!backendNodeId) return false;
+    const {model} = await cdp.send('DOM.getBoxModel', {backendNodeId});
+    const [x,y,right,bottom] = point.view;
+    return model.width > 0 && model.height > 0 &&
+      model.content.every((n,i) => n >= 0 && n <= (i % 2 ? bottom - y : right - x));
+  }
+
+  async function ranges(width, height) {
+    const labels = {'24h':'24 godziny', '7d':'7 dni', '30d':'30 dni', all:'Cała dostępna historia'};
+    const periods = Object.keys(labels);
+    await size(width,height);
+    for (const selected of periods) {
+      await visit('/activity?period=' + selected);
+      await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:2});
+      await settle();
+      const {root} = await cdp.send('DOM.getDocument');
+      for (let i = 0; i < 10; i++) await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'refresh-activity');
+      for (const key of ['Tab','Shift+Tab']) {
+        if (key === 'Shift+Tab') await page.keyboard.press('Tab');
+        for (const period of key === 'Tab' ? periods : [...periods].reverse()) {
+          await page.keyboard.press(key);
+          await settle();
+          const point = await page.evaluate(focusedControl);
+          assert.equal(point.scale,2);
+          assert.equal(point.control,'period-' + period);
+          const active = selected === period;
+          const state = await page.evaluate(() => {
+            const link = document.activeElement;
+            return [link.textContent.trim(), link.getAttribute('aria-current'),
+                    getComputedStyle(link,'::before').content.includes('✓')];
+          });
+          assert.deepEqual(state, [labels[period], active ? 'true' : null, active]);
+          const {nodeId} = await cdp.send('DOM.querySelector',{nodeId:root.nodeId,selector:'.filters a:focus'});
+          const {node} = await cdp.send('DOM.describeNode',{nodeId});
+          const mark = node.pseudoElements?.find(el => el.pseudoType === 'before');
+          const marker = active ? await inView(mark?.backendNodeId,point) : !mark;
+          const pass = marker && point.name && point.ring;
+          report('V07 V08', 'Show the complete history range, selection mark and focus outline',
+                 {key,selected,period,marker,...point,pass});
+          if (!pass) missed.push({key,selected,period,marker,...point});
+        }
+      }
+      await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+    }
+  }
+
+  async function segment() {
+    const {nodes} = await cdp.send('Accessibility.getFullAXTree');
+    const focused = nodes.find(n => n.role.value === 'spinbutton' &&
+      n.properties.some(p => p.name === 'focused' && p.value.value));
+    assert.ok(focused, 'Expected a focused native date or time segment');
+    return focused;
+  }
+
+  async function fields() {
+    const deadline = scenario === 'failure';
+    const remaining = new Set(deadline ? ['start','due_time'] : ['start','start_time','end','end_time']);
+    await size(844,390);
+    await visit('/review');
+    await settle();
+    await cdp.send('Accessibility.enable');
+    for (let step = 1; remaining.size; step++) {
+      assert.ok(step <= 160, 'Missing native controls: ' + [...remaining]);
+      await page.keyboard.press('Tab');
+      const name = await page.evaluate(deadline => {
+        const el = document.activeElement;
+        return !deadline || el.form?.elements.due_time ? el.name : null;
+      },deadline);
+      if (!remaining.has(name)) continue;
+      if (!deadline && name === 'start') assert.equal(step,19);
+      remaining.delete(name);
+      await settle();
+      const field = await page.evaluateHandle(() => document.activeElement);
+      const identity = el => el === document.activeElement && [el.closest('.proposal').id, el.value];
+      const original = await field.evaluate(identity);
+      const first = await segment();
+      for (const key of ['Tab','Shift+Tab']) {
+        const before = await page.evaluate(focusedControl);
+        const forward = key === 'Tab';
+        // Leave part of the control showing, so native focus scrolling
+        // alone isn't enough to recover its caption and outline.
+        await page.mouse.move(12,12);
+        await page.mouse.wheel(0,Math.round(before.top) + (forward ? 16 : 16 - before.view[3]));
+        await page.waitForFunction(forward => {
+          const r = document.activeElement.getBoundingClientRect();
+          return forward ? r.top < 0 : r.bottom > innerHeight;
+        },forward);
+        await settle();
+        const panned = await page.evaluate(focusedControl);
+        assert.ok(!panned.ring && panned.bottom > 0 && panned.top < panned.view[3]);
+        await settle();
+        assert.deepEqual(await page.evaluate(focusedControl),panned);
+        await page.keyboard.press(key);
+        await settle();
+        const point = await page.evaluate(focusedControl);
+        const part = await segment();
+        assert.equal(part.backendDOMNodeId === first.backendDOMNodeId,!forward);
+        assert.deepEqual(await field.evaluate(identity),original);
+        const visible = await inView(part.backendDOMNodeId,point);
+        const pass = point.scale === 1 && point.ring && point.name && visible;
+        report('V03 V07', 'Recover the same native field and its caption on segment navigation',
+               {key,step,visible,manualTop:panned.top,...point,pass});
+        if (!pass) missed.push({key,step,visible,...point});
+      }
+      await field.dispose();
+    }
+  }
+
+  try {
+    if (scenario === 'audit') {
+      await ranges(320,640);
+      await ranges(360,760);
+    }
+    await fields();
+  } finally {
+    await cdp.detach();
+    await size(initial.width,initial.height);
+  }
+  assert.deepEqual(missed, []);
+}
+
+module.exports = {focusChecks, keyboardContextChecks};

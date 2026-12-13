@@ -6,7 +6,7 @@ const {navigationChecks, decisionReturnChecks} = require('./agenda_navigation_ch
 const {panelReturnChecks} = require('./agenda_return_checks.cjs');
 const {linkChecks} = require('./agenda_link_checks.cjs');
 const {reflowChecks} = require('./agenda_reflow_checks.cjs');
-const {focusChecks} = require('./agenda_focus_checks.cjs');
+const {focusChecks, keyboardContextChecks} = require('./agenda_focus_checks.cjs');
 const {decisionViewChecks} = require('./agenda_decision_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
@@ -100,6 +100,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     if (scenario === 'default') return evidence;
     await reflowChecks({scenario, page, get, visit, size, focusIs, report});
     if (scenario === 'audit') await focusChecks({page, visit, size, report});
+    if (scenario === 'audit' || scenario === 'failure') await keyboardContextChecks({page, scenario, visit, size, report});
     if (scenario === 'empty') await empty();
     await panelReturnChecks({scenario, page, get, visit, size, report, example, post});
     if (scenario === 'history') await historyChecks();

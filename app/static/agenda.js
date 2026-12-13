@@ -131,14 +131,16 @@
   // Six pixels for the outline plus one for fractional scroll rounding.
   const focusInset = 7;
 
-  // A magnified viewport can clip the native keyboard focus scroll. Inspect
-  // the destination once, after navigation, so later manual pans stay put.
+  // Inspect the destination once, after navigation, so manual pans stay put.
+  // A native picker can reveal only its active segment even at normal scale
+  // or with page zoom, leaving the label and focus outline clipped.
   function revealKeyboardTarget(event) {
     const view = window.visualViewport;
-    if (!view || view.scale <= 1) return;
+    if (!view) return;
     requestAnimationFrame(() => {
       const target = document.activeElement;
-      if (event.defaultPrevented || view.scale <= 1 || !target?.matches('a[href], button, summary, input, select')) return;
+      if (event.defaultPrevented || !target?.matches('a[href], button, summary, input, select')) return;
+      if (view.scale <= 1 && !target.matches('input[type=date], input[type=time]')) return;
       const style = getComputedStyle(target);
       const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
       const context = target.closest('label') || target;

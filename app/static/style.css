@@ -388,7 +388,8 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
   .checkbox, .offer-option { gap: .55rem; }
   /* Keep short labels together with their controls at 2x visual zoom. */
   .option-content strong { max-inline-size: 12ch; text-wrap: balance; }
-  .skip, .brand, .checkbox, .field > span:first-child, .proposal-heading a, .settings a, summary {
+  .skip, .brand, .filters a, .checkbox, .field > span:first-child, .form-grid input,
+  .proposal-heading a, .settings a, summary {
     max-inline-size: calc(50vw - 1.5rem);
     text-wrap: balance;
   }
@@ -398,6 +399,7 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
   .directory a { gap: .35rem; padding: .95rem .8rem; }
 }
 @media (max-width: 23rem) {
+  .form-grid input { padding-inline: .25rem; }
   .actions button { padding-inline: max(1rem, 50% - 4.5rem); text-wrap: balance; }
 }
 @media (forced-colors: active) {
