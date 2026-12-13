@@ -36,10 +36,38 @@ async function decisionViewChecks({page, get, visit, size, report}) {
     return {contextual,buttons,active:el.contains(document.activeElement),top:el.getBoundingClientRect().top};
   });
 
+  // The server-rendered queue is scrollable while the deferred script is in flight.
+  // Let a real wheel event finish before the browser receives the script.
+  async function scrollBeforeScript(from) {
+    await visit('/');
+    const script = new URL('/static/agenda.js', page.url()).href;
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await page.route(script, async route => {
+      await pending;
+      return route.continue();
+    }, {times:1});
+    try {
+      await get('#menu-review').click({noWaitAfter:true});
+      await page.waitForURL('**/review', {waitUntil:'commit'});
+      await page.waitForFunction(() => document.readyState === 'interactive');
+      await scrollTo(reject, from === phone ? 720 : 200);
+      assert.ok(await page.evaluate(() => document.readyState === 'interactive' &&
+        !location.hash && document.activeElement === document.body));
+      const early = await inspect();
+      assert.ok(early.contextual && early.buttons.every(b => b.visible && b.hits === 5));
+    } finally {
+      release();
+    }
+    await page.waitForLoadState('load');
+  }
+
   for (const [from,to] of [[phone,landscape],[landscape,phone]]) {
-    for (const mode of ['menu','edge','draft','fragment']) {
+    for (const mode of ['early','menu','edge','draft','fragment']) {
       await size(...from);
-      if (mode === 'fragment') {
+      if (mode === 'early') {
+        await scrollBeforeScript(from);
+      } else if (mode === 'fragment') {
         await visit('/');
         await get('.entry [data-decision][aria-label$="pozycja 4"]').click();
         await page.waitForFunction(() => document.activeElement.matches('.proposal'));
@@ -59,8 +87,10 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       // A short strip of this card can hold the only visible operations
       // while the next proposal already occupies the middle of the viewport.
       const trailing = mode === 'edge' && from === phone;
-      await scrollTo(trailing ? card.locator('button[type=reset]') : reject,
-                     mode === 'edge' ? 34 : (from === phone ? 780 : 164));
+      if (mode !== 'early') {
+        await scrollTo(trailing ? card.locator('button[type=reset]') : reject,
+                       mode === 'edge' ? 34 : (from === phone ? 780 : 164));
+      }
       const before = await inspect();
       assert.equal(before.buttons.find(b => b.action === (trailing ? 'reset' : 'reject')).hits, 5);
       const focus = await page.evaluateHandle(() => document.activeElement);

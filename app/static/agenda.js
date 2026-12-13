@@ -330,6 +330,11 @@
   });
 
   for (const form of document.querySelectorAll('form.decision-form')) guardDecision(form);
+
+  // The queue can already be scrolled when this deferred script starts.
+  // Capture that position after the forms have settled, before the first resize.
+  rememberPosition();
+
   function refresh() {
     if (document.hidden) generation++;
     else syncSummary(document.getElementById('sync-summary'));
