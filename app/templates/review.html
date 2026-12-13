@@ -43,7 +43,8 @@
     <input type="hidden" name="expected_revision" value="{{ p.revision }}">
     <input type="hidden" name="offset" value="{{ review_offset }}">
     {% if p.errors %}<p role="alert" class="error">Popraw zaznaczone pola. Decyzja nie została zapisana.</p>{% endif %}
-    {% set blocked = p.blocked_offer or p.blocked_by_group_decision %}
+    {% set protected_note = p.kind == 'update' and case.current and case.current.description_blocked %}
+    {% set blocked = p.blocked_offer or p.blocked_by_group_decision or protected_note %}
     {% if p.blocked_offer %}
       <p>Ta opcja zmienia skład istniejącej oferty i wymaga sprawdzenia całej oferty. Nie można zatwierdzić jej osobno.</p>
       <p><a href="/messages/{{ p.blocked_offer_message_id|urlencode }}">Otwórz pełną ofertę i wiadomość źródłową</a></p>
@@ -51,6 +52,8 @@
       <p>Ta propozycja wymaga ręcznego sprawdzenia po wcześniejszej decyzji o ofercie. Możesz odrzucić nową propozycję.</p>
       <p>{{ p.start|human_date }}{% if p.end %} – {{ p.end|human_date }}{% endif %}</p>
       {% if p.description %}<p>{{ p.description }}</p>{% endif %}
+    {% elif protected_note %}
+      <p>Możesz odrzucić propozycję bez zmiany wpisu.</p>
     {% elif p.kind == 'cancel' %}
       <p>Do chwili potwierdzenia odwołania wpis pozostaje w kalendarzu.</p>
     {% else %}

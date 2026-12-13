@@ -114,6 +114,8 @@ def preview_changes(previous, planned):
         before, after = previous.get(key), planned.get(key)
         if key == 'description' and key in previous:
             after = (after or '').strip()
+            if planned and previous.get('calendar_note'):
+                after = (after + '\n' + previous['calendar_note']).strip()
             if before is None:
                 changes.append(dict(label=label, before='wcześniejsza treść niedostępna', after=display(key, after)))
                 continue

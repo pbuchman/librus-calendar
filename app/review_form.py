@@ -67,7 +67,8 @@ def review_record(store, row):
                           JOIN proposal_group_members m ON g.id=m.group_id WHERE m.proposal_id=?''',
                        (row['id'],)).fetchone()
     events = [tuple(r) for r in db.execute(
-        'SELECT id,state,fingerprint FROM events WHERE id=? OR proposal_id=? ORDER BY id',
+        "SELECT id,state,fingerprint,json_extract(snapshot,'$._content_pruned') FROM events "
+        "WHERE id=? OR proposal_id=? ORDER BY id",
         (item.get('event_id'), row['id']))]
     binding = [owners, versions, row['source_hash'], row['payload'], events,
                tuple(operation) if operation else None, tuple(group) if group else None]

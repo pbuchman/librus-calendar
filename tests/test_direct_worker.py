@@ -251,10 +251,16 @@ class DirectWorkerTests(unittest.TestCase):
         self.assert_owned_effect()
 
     def test_reviewed_create_correction_keeps_exact_owner_and_no_second_create(self):
+        from app.agenda_view import read_agenda
+
+        note = 'Wejście od strony parku.'
+
         def insert_with_owner_edit(method, _path, _query, data):
             self.assertEqual(method, 'POST')
             eid = data['id']
-            self.calendar.events[eid] = resource(eid, data, summary='Manual title', location='Room 12')
+            description = data['description'].replace('\nSynchronizacja rozpoczęta:', '\n' + note + '\nSynchronizacja rozpoczęta:')
+            self.calendar.events[eid] = resource(eid, data, summary='Manual title', location='Room 12',
+                                                  description=description)
             return 200, {'id': eid}
         self.calendar.on_write = insert_with_owner_edit
         first = self.run_worker()
@@ -283,6 +289,10 @@ class DirectWorkerTests(unittest.TestCase):
         event, = self.store.list_events()
         self.assertEqual((event['snapshot']['summary'], event['snapshot']['location']), ('Manual title', 'Room 12'))
         self.assertEqual(event['snapshot']['start'], {'date': moved.isoformat()})
+        self.assertEqual(event['snapshot']['description'].count(note), 1)
+        view = read_agenda(self.store, at=self.now)
+        case = view['by_action'][view['by_event'][eid]]
+        self.assertIn(note, case['current']['description'])
         self.assertEqual([call[0] for call in self.calendar.writes], ['POST', 'PATCH'])
 
     def test_metadata_refresh_freezes_owned_preimage_and_edits_exact_target(self):
@@ -339,6 +349,9 @@ class DirectWorkerTests(unittest.TestCase):
         event, = self.store.list_events()
         eid, marker = event['id'], event['marker']
         remote = resource(eid, self.calendar.events[eid], location='Keep room')
+        remote['description'] = remote['description'].replace(
+            '\nSynchronizacja rozpoczęta:', '\nZachowaj ten dopisek.\nSynchronizacja rozpoczęta:')
+        self.assertIn('Zachowaj ten dopisek.', remote['description'])
         self.calendar.events[eid] = remote
         with self.store.db:
             self.store.db.execute('UPDATE events SET snapshot=?,fingerprint=? WHERE id=?',
@@ -365,6 +378,7 @@ class DirectWorkerTests(unittest.TestCase):
             run = SyncController(self.store, self.source, BoundRuntime(self.reader, self.writer)).run(current=self.now)
         self.assertEqual((run['status'], run['calendar_writes']), ('ok', 1), run)
         self.assertEqual(self.calendar.events[eid]['location'], 'Keep room')
+        self.assertEqual(self.calendar.events[eid]['description'], remote['description'])
         self.assertIn(marker, self.calendar.events[eid]['description'])
         self.assertEqual(self.calendar.events[eid]['start'], {'date': today.isoformat()})
         op, = self.store.db.execute("SELECT payload FROM operations WHERE json_extract(payload,'$.action')='update'").fetchall()

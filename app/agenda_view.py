@@ -4,10 +4,9 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
-import re
 
 from .agenda_incremental import source_version
-from .core import WARSAW, as_datetime, digest, sync_description_parts
+from .core import PREPARED_DESCRIPTION, WARSAW, as_datetime, calendar_content_expired, calendar_description, digest
 from .source_store import source_identity
 
 
@@ -38,13 +37,9 @@ def _confirmed(event, owner, operation, conflict, *, expired):
         observed = review.get('result', {}).get('snapshot') or {}
         if observed.get('id') == event['id']:
             snap = observed
-    description = None
-    if not expired and not snap.get('_content_pruned') and isinstance(snap.get('description'), str):
-        # Exclude event_body's source footer, preserving manual notes on
-        # either side of the marker. An empty string is a known blank.
-        body, *notes = sync_description_parts(snap['description'], event['marker'])
-        body = re.split(r'(?im)^[^\S\n]*Źródło\s*:\s*Librus\s*,', body, maxsplit=1)[0]
-        description = (body.rstrip() + ''.join(notes)).strip()
+    description, note = None, ''
+    if not expired:
+        description, note = calendar_description(snap, event['marker'], (operation or {}).get('prepared'))
     start = _point(snap.get('start') or snap.get('start_time') or snap.get('start_date'))
     # A pending correction must never lend its proposed deadline to an older entry.
     due = owner.get('due_at') if owner.get('start') == start else None
@@ -52,7 +47,8 @@ def _confirmed(event, owner, operation, conflict, *, expired):
                 start=start, end=_point(snap.get('end') or snap.get('end_time') or snap.get('end_date')),
                 all_day=len(str(start)) == 10, due_at=due,
                 temporal_kind=owner.get('temporal_kind'), observed_at=observed_at,
-                state=event['state'], event_id=event['id'], description=description)
+                state=event['state'], event_id=event['id'], description=description, calendar_note=note,
+                description_blocked=bool(conflict and operation and description is None))
 
 
 def _timing(entry, at):
@@ -254,8 +250,8 @@ def _project(store, at):
         proposals[pid] = item
         revisions[aid].append(item)
     operations = {r['proposal_id']: dict(r) for r in db.execute(
-        "SELECT proposal_id,status,last_error,json_extract(payload,'$.reviewed_create') AS reviewed_create "
-        "FROM operations")}
+        "SELECT proposal_id,status,last_error,json_extract(payload,'$.reviewed_create') AS reviewed_create, "
+        f"{PREPARED_DESCRIPTION} AS prepared FROM operations")}
     reasons = {}
     for row in db.execute("SELECT payload FROM agenda_plans WHERE status='applied' ORDER BY created_at,rowid"):
         for entry in json.loads(row['payload']).get('items', []):
@@ -314,9 +310,7 @@ def _project(store, at):
                 event = events_by_id[item['event_id']]
         if event:
             owner = proposals.get(event['proposal_id'], {})
-            origins = [by_message.get(event['message_id'])]
-            origins.extend(ref['source_id'] for ref in owner.get('agenda_sources') or ())
-            expired = any(sources[sid]['retained'] or sources[sid]['deleted'] for sid in origins if sid in sources)
+            expired = calendar_content_expired(event, owner, sources.get)
             current = _confirmed(event, owner, operations.get(event['proposal_id']), conflict, expired=expired)
         missing = not active and item['status'] in ('pending', 'review')
         delivery = _delivery(item, current, operation, group, paused, missing)
