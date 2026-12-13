@@ -120,6 +120,34 @@ class InstanceTests(unittest.TestCase):
                 private_json(path, profile | change)
                 _planner(instance, store, self.binding)
 
+    def test_increased_credits_only_profile_preserves_budget_guards(self):
+        instance = self.instance()
+        store = AppStore(config=instance.config)
+        self.addCleanup(store.close)
+        path = self.root / 'responses.json'
+        profile = approved_profile(self.binding) | {
+            'day_limit_microusd': 20_000_000, 'month_limit_microusd': 40_000_000,
+            'credit_ceiling_microusd': 40_000_000,
+        }
+        private_json(path, profile)
+        planner, _ = _planner(instance, store, self.binding)
+        planner.check_admission()
+        planner._reserve(20_000_000)
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_budget_exhausted$'):
+            planner._reserve(1)
+        for change in (
+                {'day_limit_microusd': 20_000_001},
+                {'month_limit_microusd': 40_000_001},
+                {'credit_ceiling_microusd': 40_000_001},
+                {'month_limit_microusd': 19_999_999}):
+            with self.subTest(change=change):
+                private_json(path, profile | change)
+                with self.assertRaisesRegex(ConfigurationError, '^planner_budget_configuration_required$'):
+                    _planner(instance, store, self.binding)
+        private_json(path, profile | {'credits_only': False})
+        with self.assertRaisesRegex(ConfigurationError, '^planner_egress_unapproved$'):
+            _planner(instance, store, self.binding)
+
     def test_profile_changes_invalidate_live_authorization_and_keep_project_budget(self):
         instance = self.instance()
         store = AppStore(config=instance.config)
