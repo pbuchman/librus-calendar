@@ -159,6 +159,25 @@
   let width = innerWidth, height = innerHeight;
   let reading = null;
 
+  // A caret on a paragraph break can have a zero-sized box. Anchor a
+  // printed character close to the reading line without changing selection.
+  function readingCharacter(hit, x, y) {
+    const caret = document.caretPositionFromPoint?.(x, y);
+    const node = caret?.offsetNode;
+    if (node?.nodeType !== Node.TEXT_NODE || !hit.contains(node)) return null;
+    const range = document.createRange();
+    const previous = node.data.slice(0, caret.offset).trimEnd().length - 1;
+    const next = node.length - node.data.slice(caret.offset).trimStart().length;
+    for (const offset of [next, previous]) {
+      if (offset < 0 || offset >= node.length) continue;
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      const box = range.getBoundingClientRect();
+      if (box.width && box.top < height && box.bottom > 0) return range;
+    }
+    return null;
+  }
+
   function readingPoint(active) {
     if (active && active !== document.body) {
       const box = active.getBoundingClientRect();
@@ -187,15 +206,8 @@
     if (!hit || !pane.contains(hit)) return null;
     const row = hit.closest('[data-source-row], [data-run-row], .related li');
     if (row) return row;
-    // Rewrapping a long paragraph moves individual lines by several screens.
-    // A collapsed range tracks one character without changing the selection.
-    const caret = document.caretPositionFromPoint?.(x, y);
-    if (caret && hit.contains(caret.offsetNode)) {
-      const range = document.createRange();
-      range.setStart(caret.offsetNode, caret.offset);
-      range.collapse(true);
-      if (range.getBoundingClientRect().height) return range;
-    }
+    const text = readingCharacter(hit, x, y);
+    if (text) return text;
     return hit.getBoundingClientRect().height <= height ? hit : null;
   }
 

@@ -254,8 +254,11 @@ def _audit(store, now):
         for n in range(10):
             _source(store, now, 'substitution', f'change-{n}', f'Zastępstwo {n + 1}',
                     'Zmiana sali lekcyjnej. Prosimy sprawdzić plan.')
+        # A long letter includes short lines and blank paragraphs between activities.
+        sections = [f'Zajęcia {i + 1}.\n' + 'Zażółć gęślą jaźń. Przeczytaj cały opis zajęć. ' * (2 + i % 4)
+                    + '\nWróć do instrukcji.' for i in range(36)]
         message(6, 'Zbiórka w świetlicy · ' + 'przygotowania do wystawy ' * 6,
-                'Początek wiadomości.\n' + 'Zażółć gęślą jaźń. Przeczytaj cały opis zajęć. ' * 43 + 'Koniec wiadomości.')
+                'Początek wiadomości.\n' + '\n\n'.join(sections) + '\nKoniec wiadomości.')
         message(7, 'Brak treści', '  ')
         _message(store, now - timedelta(minutes=9), 'audit-8', 'Tylko załącznik', '', attachments=1)
         store.save_message(dict(id='audit-9', subject='Treść niedostępna', sent_at=now.isoformat(),

@@ -70,6 +70,7 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
   } else {
     await nativeFields();
     await reading();
+    await paragraphs();
   }
   await size(initial.width,initial.height);
   assert.deepEqual(failures, []);
@@ -101,6 +102,57 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
           record('UX02 33 46', type + ' ' + part, from, before, after,
                  after.visible && after.focused && after.within && after.margin >= 6 && await field.inputValue() === value);
           await size(...from);
+        }
+      }
+    }
+  }
+
+  // Identify an actual word around the middle of the old window. Do not
+  // rely on the application's anchor, scroll offset or focused container.
+  async function paragraphs() {
+    for (const url of ['/messages/audit-6#detail', '/sources/message%3Aaudit-6?kind=message#detail']) {
+      for (const [from,to] of bothWays(phone,rotated)) {
+        for (const section of [3,15,32]) {
+          await size(...from);
+          await visit(url);
+          await page.reload();
+          await focusIs(get('#detail'));
+          if (section === 15) await page.mouse.click(3, 55);
+          const body = get('#detail .material-body .verbatim');
+          const y = await body.evaluate((el,index) => {
+            const range = new Range();
+            range.setStart(el.firstChild, el.textContent.indexOf('Zajęcia ' + index + '.'));
+            range.setEnd(el.firstChild, range.startOffset + 1);
+            return range.getBoundingClientRect().top;
+          }, section);
+          // Leave the preceding blank paragraph in the upper reading area.
+          const start = await page.evaluate(() => scrollY);
+          const delta = Math.round(y - 145);
+          await page.mouse.wheel(0, delta);
+          await page.waitForFunction(y => Math.abs(scrollY - y) < 3, start + delta);
+          await settle();
+          const word = await body.evaluateHandle(el => {
+            const range = new Range();
+            const text = el.firstChild;
+            for (const match of text.data.matchAll(/\S+/gu)) {
+              range.setStart(text, match.index);
+              range.setEnd(text, match.index + match[0].length);
+              if (range.getBoundingClientRect().bottom >= innerHeight / 2) return range;
+            }
+            throw Error('No readable word in the middle of the letter');
+          });
+          const measure = () => word.evaluate(range => {
+            const b = range.getBoundingClientRect();
+            return {top:Math.round(b.top), bottom:Math.round(b.bottom), offset:range.startOffset,
+                    readable:b.width > 0 && b.top >= innerHeight * .04 && b.bottom <= innerHeight * .93};
+          });
+          const before = await measure();
+          assert.ok(before.readable);
+          await resize(from,to);
+          const after = await measure();
+          record('UX10 11 16', 'Same word after scrolling ' + url.split('/')[1] + ', section ' + section, from,
+                 before, after, after.readable && before.offset === after.offset);
+          await word.dispose();
         }
       }
     }
