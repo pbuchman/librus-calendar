@@ -200,3 +200,57 @@ class CalendarEditTests(unittest.TestCase):
         for line in (self.note, newer):
             self.assertEqual(updated['description'].count(line), 1)
         self.assertEqual([call[0] for call in self.wire.writes], ['POST', 'PATCH'])
+
+    def check_reminders(self, settings, *labels):
+        self.event['reminders'] = settings
+        detail, review = self.conflict()
+        for page in (detail, review):
+            self.assertIn('Przypomnienia', page)
+            self.assertIn('pozostaną bez zmian', page)
+            for label in labels:
+                self.assertIn(label, page)
+        self.assertEqual(self.submit(review), 303)
+        updated = self.readback()
+        self.assertIn('Brama szkoły', updated['description'])
+        self.assertEqual([call[0] for call in self.wire.writes], ['POST', 'PATCH'])
+        self.assertEqual(self.wire.writes[-1][-1]['reminders'], settings)
+        self.assertEqual(updated['reminders'], settings)
+        self.correction('3', 'Wejście boczne')
+        _, review = self.pages()
+        self.assertEqual(self.submit(review), 303)
+        self.assertEqual(self.readback()['reminders'], settings)
+
+    def test_fifteen_minute_reminder_survives_description_changes(self):
+        self.check_reminders({'useDefault': False, 'overrides': [{'method': 'popup', 'minutes': 15}]},
+                             'Powiadomienie 15 min przed rozpoczęciem')
+
+    def test_calendar_defaults_stay_enabled(self):
+        self.check_reminders({'useDefault': True}, 'Domyślne ustawienia kalendarza')
+
+    def test_disabled_reminders_stay_disabled(self):
+        self.check_reminders({'useDefault': False}, 'Wyłączone')
+
+    def test_email_and_popup_at_start_are_preserved_together(self):
+        self.check_reminders({'useDefault': False, 'overrides': [
+            {'method': 'email', 'minutes': 90}, {'method': 'popup', 'minutes': 0}]},
+            'E-mail 90 min przed rozpoczęciem', 'Powiadomienie w chwili rozpoczęcia')
+
+    def test_later_reminder_edit_still_requires_fresh_confirmation(self):
+        self.add_note()
+        reminder = {'useDefault': False, 'overrides': [{'method': 'popup', 'minutes': 15}]}
+        self.event['reminders'] = reminder
+        _, first = self.conflict()
+        self.assertEqual(self.submit(first), 303)
+        later = {'useDefault': False, 'overrides': [{'method': 'email', 'minutes': 30}]}
+        self.event['reminders'] = later
+        detail, second = self.conflict()
+        for page in (detail, second):
+            self.assertIn(self.note, page)
+            self.assertIn('E-mail 30 min przed rozpoczęciem', page)
+            self.assertNotIn('15 min przed rozpoczęciem', page)
+        self.assertEqual(self.submit(first), 409)
+        self.assertEqual(self.submit(second), 303)
+        updated = self.readback()
+        self.assertEqual(updated['reminders'], later)
+        self.assertEqual(updated['description'].count(self.note), 1)
+        self.assertEqual([call[0] for call in self.wire.writes], ['POST', 'PATCH'])

@@ -48,7 +48,8 @@ def _confirmed(event, owner, operation, conflict, *, expired):
                 all_day=len(str(start)) == 10, due_at=due,
                 temporal_kind=owner.get('temporal_kind'), observed_at=observed_at,
                 state=event['state'], event_id=event['id'], description=description, calendar_note=note,
-                description_blocked=bool(conflict and operation and description is None))
+                description_blocked=bool(conflict and operation and description is None),
+                reminders=snap.get('reminders'))
 
 
 def _timing(entry, at):

@@ -1234,6 +1234,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                             body['description'] = synchronization_description(text, synchronization_started_at, marker)
                     elif note:
                         body['description'] = with_calendar_note(body['description'], marker, note)
+                    # The decision form cannot authorize a reminder change.
+                    # Defaults in event_body apply only to a new entry.
+                    settings = event['snapshot'].get('reminders')
+                    if isinstance(settings, dict):
+                        body['reminders'] = dict(settings)
+                        if 'use_default' in settings:
+                            body['reminders']['useDefault'] = body['reminders'].pop('use_default')
                     if direct_calendar and isinstance(event['snapshot'].get('location'), str) and event['snapshot']['location']:
                         body['location'] = event['snapshot']['location']  # no planner-authorized location changes
                 operation = {'operation_id': operation_id, 'proposal_id': item['id'], 'message_id': item['message_id'],
@@ -1431,8 +1438,11 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     or has_external_attendees(snapshot, self.config.calendar_owner)
                     or event_fingerprint(snapshot, self.config.calendar_owner) != operation.get('expected_fingerprint')):
                 raise ValueError('Hydration lacks the exact unchanged owned baseline.')
-            if action == 'update' and operation.get('preserve_description'):
-                operation['event']['description'] = snapshot['description']
+            if action == 'update':
+                if operation.get('preserve_description'):
+                    operation['event']['description'] = snapshot['description']
+                if 'reminders' in snapshot:
+                    operation['event']['reminders'] = snapshot['reminders']
             operation.update(prior_snapshot=snapshot, prior_fingerprint=operation['expected_fingerprint'])
             self.db.execute('UPDATE operations SET payload=?,updated_at=? WHERE id=?',
                             (json.dumps(operation, ensure_ascii=False), utcnow(), operation_id))

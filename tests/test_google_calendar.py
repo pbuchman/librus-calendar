@@ -326,6 +326,23 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
         self.assertEqual((result["status"], result["error"]), ("review","write_verification_mismatch"))
         self.assertEqual(len(self.wire.writes),1)
 
+    def test_older_queued_update_cannot_reset_manual_reminders(self):
+        # An update prepared before reminder preservation can still have
+        # the exact preimage fingerprint but a stale set of default alerts.
+        manual = {"useDefault": False, "overrides": [{"method": "popup", "minutes": 15}]}
+        intended = change(self.wire, reminders=manual)
+
+        def patch_existing(method, path, query, data):
+            self.wire.events[TARGET].update(data)
+            return 200, {"id": TARGET}
+
+        self.wire.on_write = patch_existing
+        result = self.writer.apply(intended)
+        self.assertEqual((result["status"], result["error"]), ("review", "manual_edit_conflict"))
+        self.assertEqual(result["snapshot"]["reminders"], manual)
+        self.assertFalse(self.wire.writes)
+        self.assertEqual(self.reader.read_event(TARGET)["reminders"], manual)
+
     def test_active_update_preserves_owned_marker_that_differs_from_new_operation_id(self):
         intended = change(self.wire)
         def write(method, path, query, data):

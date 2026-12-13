@@ -352,10 +352,13 @@ class DirectWorkerTests(unittest.TestCase):
         remote['description'] = remote['description'].replace(
             '\nSynchronizacja rozpoczęta:', '\nZachowaj ten dopisek.\nSynchronizacja rozpoczęta:')
         self.assertIn('Zachowaj ten dopisek.', remote['description'])
+        remote['reminders'] = {'useDefault': False, 'overrides': [{'method': 'popup', 'minutes': 15}]}
+        compact = minimal_snapshot(remote, marker)
+        compact.pop('reminders')  # An older projection can lack reminder settings.
         self.calendar.events[eid] = remote
         with self.store.db:
             self.store.db.execute('UPDATE events SET snapshot=?,fingerprint=? WHERE id=?',
-                                  (json.dumps(minimal_snapshot(remote, marker)), event_fingerprint(remote, owner_email=OWNER), eid))
+                                  (json.dumps(compact), event_fingerprint(remote, owner_email=OWNER), eid))
         today = self.due + timedelta(days=1)
         item, = self.store.save_proposals('example-message-1', [proposal(kind='update', event_id=eid,
             start=today.isoformat(), title='Skorygowany termin', all_day=True, needs_review=True,
@@ -379,6 +382,7 @@ class DirectWorkerTests(unittest.TestCase):
         self.assertEqual((run['status'], run['calendar_writes']), ('ok', 1), run)
         self.assertEqual(self.calendar.events[eid]['location'], 'Keep room')
         self.assertEqual(self.calendar.events[eid]['description'], remote['description'])
+        self.assertEqual(self.calendar.events[eid]['reminders'], remote['reminders'])
         self.assertIn(marker, self.calendar.events[eid]['description'])
         self.assertEqual(self.calendar.events[eid]['start'], {'date': today.isoformat()})
         op, = self.store.db.execute("SELECT payload FROM operations WHERE json_extract(payload,'$.action')='update'").fetchall()

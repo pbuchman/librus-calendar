@@ -4,6 +4,13 @@
       <h3>{{ 'Wpis odwołany' if case.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }}</h3>
       <p><strong>{{ case.current.title|title_text }}</strong></p>
       <p>{{ case.current|when }}</p>
+      {% if case.reminder_labels and case.current.state != 'cancelled' %}
+        <p><strong>Przypomnienia</strong></p>
+        {% for reminder in case.reminder_labels %}<p>{{ reminder }}</p>{% endfor %}
+        {% if case.proposed and case.kind == 'update' and not case.current.description_blocked %}
+          <p class="hint">Ustawienia przypomnień pozostaną bez zmian.</p>
+        {% endif %}
+      {% endif %}
       <p class="hint">Stan z {{ case.current.observed_at|human_date }}. Zapisane wydarzenie możesz zmienić w Kalendarzu Google.</p>
     </div>
   {% endif %}

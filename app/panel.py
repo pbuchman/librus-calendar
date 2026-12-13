@@ -217,6 +217,36 @@ def timeline_slots(data):
     return slots
 
 
+def reminder_labels(settings):
+    if not isinstance(settings, dict):
+        return []
+    default = settings.get('useDefault', settings.get('use_default'))
+    overrides = settings.get('overrides', [])
+    if type(default) is not bool or not isinstance(overrides, list):
+        return []
+    if default:
+        return ['Domyślne ustawienia kalendarza']
+    alerts = []
+    for entry in overrides:
+        if not isinstance(entry, dict):
+            return []
+        method = {'email': 'E-mail', 'popup': 'Powiadomienie'}.get(str(entry.get('method')))
+        minutes = entry.get('minutes')
+        if not method or type(minutes) is not int or minutes < 0:
+            return []
+        if not minutes:
+            alerts.append(f'{method} w chwili rozpoczęcia')
+        elif minutes % 1440 == 0:
+            days = minutes // 1440
+            unit = 'dzień' if days == 1 else 'dni'
+            alerts.append(f'{method} {days} {unit} przed rozpoczęciem')
+        elif minutes % 60 == 0:
+            alerts.append(f'{method} {minutes // 60} godz. przed rozpoczęciem')
+        else:
+            alerts.append(f'{method} {minutes} min przed rozpoczęciem')
+    return alerts or ['Wyłączone']
+
+
 def prepare_agenda(view, page_size):
     for group in view['groups']:
         group['selected_rejected'] = any(
@@ -227,6 +257,7 @@ def prepare_agenda(view, page_size):
     for case in cases:
         case['decision_url'] = review_url(view, case['id'], page_size)
         case['source_hint'] = ''
+        case['reminder_labels'] = reminder_labels((case.get('current') or {}).get('reminders'))
         if repeats[case['title'], case['start']] > 1:
             case['source_hint'] = next((s['title'] for s in case['sources']
                                         if s['version_matches'] and s.get('title')), '')
