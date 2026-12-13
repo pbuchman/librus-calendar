@@ -600,7 +600,9 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
 
   async function example(name, times=1) {
     // Only override a synthetic loopback navigation, retaining the real security headers.
-    const url = baseURL + '/?panel=' + name;
+    // Match the page used to render each fixture, including its script hashes.
+    const routePath = {conflict:'/review', 'offer-conflict':'/review', gap:'/sources'}[name] || '/';
+    const url = baseURL + routePath + '?panel=' + name;
     const body = fs.readFileSync(path.join(scratch,name + '.html'), 'utf8');
     await page.route(url, async route => {
       const response = await route.fetch();

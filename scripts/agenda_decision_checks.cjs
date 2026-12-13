@@ -127,7 +127,8 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       if (mode === 'fragment') {
         await visit('/');
         await get('.entry [data-decision][aria-label$="pozycja 4"]').click();
-        await page.waitForFunction(() => document.activeElement.matches('.proposal'));
+        await get('.decisions .proposal:focus').waitFor();
+        assert.ok(await card.evaluate(el => el === document.activeElement));
       } else {
         await visit('/review');
       }
