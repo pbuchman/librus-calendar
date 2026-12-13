@@ -67,7 +67,7 @@ button:hover, .button:hover { color: white; background: var(--deep); }
 button:disabled { color: var(--note); background: var(--paper); cursor: not-allowed; }
 .subtle, .switch { color: var(--blue); background: var(--sheet); border-color: var(--edge); }
 .subtle:hover, .switch:hover { color: var(--deep); background: var(--blue-wash); }
-:focus-visible, [tabindex="-1"]:focus {
+:focus-visible, [tabindex="-1"]:focus, input:is([type="date"], [type="time"]):focus-within {
   outline: 3px solid var(--blue);
   outline-offset: 3px;
   box-shadow: 0 0 0 3px white;
@@ -388,7 +388,8 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
   .offer-option.chosen, .offer-option:has(input:checked) { border: 2px solid Highlight; text-decoration: underline; }
   .tick span { border: 2px solid LinkText; }
   .state, .status-tag { border: 1px solid CanvasText; }
-  :focus-visible, [tabindex="-1"]:focus, .masthead :focus-visible { outline: 3px solid Highlight; }
+  :focus-visible, [tabindex="-1"]:focus, input:is([type="date"], [type="time"]):focus-within,
+  .masthead :focus-visible { outline: 3px solid Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto; transition: none; animation: none; }

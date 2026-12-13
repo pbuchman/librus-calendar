@@ -121,6 +121,17 @@
     history.replaceState({departure}, '', anchor ? '#' + anchor.id : location.href);
   });
 
+  function placeInView(target, top) {
+    const box = target.getBoundingClientRect();
+    if (!box.height) return;
+    // Six pixels for the outline plus one for fractional scroll rounding.
+    // Oversized sections keep their heading near the top.
+    const inset = 7;
+    const limit = innerHeight - box.height - inset;
+    const y = Math.max(inset, Math.min(top, limit >= inset ? limit : 20));
+    window.scrollBy(0, box.top - y);
+  }
+
   function restoreDeparture(point) {
     // Another item may now occupy the same position, even with the same title.
     if (!point.id || !Number.isFinite(point.top)) return false;
@@ -131,9 +142,7 @@
     }
     if (!link.getClientRects().length) return false;
     link.focus({preventScroll:true});
-    const box = link.getBoundingClientRect();
-    const y = Math.max(6, Math.min(point.top, innerHeight - box.height - 6));
-    window.scrollBy(0, box.top - y);
+    placeInView(link, point.top);
     return true;
   }
   // Same-document jumps have a history entry too, but no new pageshow.
@@ -145,27 +154,71 @@
     if (event.persisted) refresh();
   });
 
-  const portrait = matchMedia('(orientation: portrait)');
-  let wasPortrait = portrait.matches;
-  let resizing = false;
-  window.addEventListener('resize', () => {
-    if (resizing) return;
-    resizing = true;
-    requestAnimationFrame(() => {
-      resizing = false;
-      const turned = portrait.matches !== wasPortrait;
-      wasPortrait = portrait.matches;
-      const active = document.activeElement;
-      if (!active || active === document.body) return;
-      // A tall article straddling both edges needs its heading after rotation.
-      if (turned && active.matches('article:target')) active.scrollIntoView({block:'start'});
-      else if (turned || active.matches(':is(a,button,summary,input,select,textarea):focus-visible')) {
-        const box = active.getBoundingClientRect();
-        if (box.top < 6 || box.bottom > innerHeight - 6 || box.left < 6 || box.right > innerWidth - 6) {
-          active.scrollIntoView({block:'nearest', inline:'nearest'});
-        }
+  // Snapshot the old layout. By the time resize fires, a breakpoint may have
+  // moved an entire column. A fragment or stale focus is not a reading position.
+  let width = innerWidth, height = innerHeight;
+  let reading = null;
+
+  function readingPoint(active) {
+    if (active && active !== document.body) {
+      const box = active.getBoundingClientRect();
+      // Includes native picker buttons, whose input need not match :focus-visible.
+      if (box.height && box.top < height && box.bottom > 0 &&
+          (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) return active;
+    }
+    if (!scrollY) return null;
+    // Keep a point near the top of the column being read, including the list
+    // below a detail that will move to the other column in landscape.
+    const y = Math.min(120, height / 3);
+    let pane = active?.closest('.results, #detail, #directory') || document.getElementById('detail');
+    if (!pane) return null;
+    if (pane.id === 'detail') {
+      const directory = document.getElementById('directory');
+      const detail = pane.getBoundingClientRect();
+      // A clipped short material can still be visible beside the first rows.
+      if (directory && (detail.bottom < y ||
+          (detail.top < 0 && detail.height <= height && directory.getBoundingClientRect().top <= y))) {
+        pane = directory;
       }
-    });
+    }
+    const box = pane.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !pane.contains(hit)) return null;
+    const row = hit.closest('[data-source-row], [data-run-row], .related li');
+    if (row) return row;
+    // Rewrapping a long paragraph moves individual lines by several screens.
+    // A collapsed range tracks one character without changing the selection.
+    const caret = document.caretPositionFromPoint?.(x, y);
+    if (caret && hit.contains(caret.offsetNode)) {
+      const range = document.createRange();
+      range.setStart(caret.offsetNode, caret.offset);
+      range.collapse(true);
+      if (range.getBoundingClientRect().height) return range;
+    }
+    return hit.getBoundingClientRect().height <= height ? hit : null;
+  }
+
+  function rememberPosition() {
+    // Ignore automatic scroll adjustments from the new layout until restored.
+    if (width !== innerWidth || height !== innerHeight) return;
+    const target = readingPoint(document.activeElement);
+    reading = target && {target, top:target.getBoundingClientRect().top, scroll:scrollY};
+  }
+  document.addEventListener('focusin', rememberPosition);
+  document.addEventListener('focusout', rememberPosition);
+  window.addEventListener('scroll', () => {
+    // Our own adjustment must not reselect a now-visible old focus on the next turn.
+    if (scrollY !== reading?.scroll) rememberPosition();
+  }, {passive:true});
+  window.addEventListener('resize', () => {
+    if (width === innerWidth && height === innerHeight) return;
+    width = innerWidth;
+    height = innerHeight;
+    if (reading) {
+      placeInView(reading.target, reading.top);
+      reading.scroll = scrollY;
+    }
   });
 
   for (const form of document.querySelectorAll('form.decision-form')) guardDecision(form);
