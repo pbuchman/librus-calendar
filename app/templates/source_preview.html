@@ -1,12 +1,12 @@
 <header class="page-heading">
   <h1>Podgląd agendy</h1>
-  <a href="/review">Przejdź do decyzji</a>
+  <a id="preview-decisions" href="/review">Przejdź do decyzji</a>
 </header>
 {% set plan = agenda_preview %}
 <section class="paper preview">
   <h2>Podgląd — bez zapisu do kalendarza</h2>
   {% if not plan %}
-    <p>Nie ma jeszcze zapisanego podglądu. Najbliższe terminy znajdziesz w <a href="/">agendzie</a>.</p>
+    <p>Nie ma jeszcze zapisanego podglądu. Najbliższe terminy znajdziesz w <a id="preview-agenda" href="/">agendzie</a>.</p>
   {% elif plan.status != 'preview' %}
     <p class="warning">Ostatnia próba podglądu nie powiodła się. Wcześniejszy wynik nie jest bieżącym podglądem.</p>
     {% if plan.error_code %}<details><summary>Szczegóły próby</summary><p>{{ plan.error_code }}</p></details>{% endif %}
@@ -31,12 +31,12 @@
           {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
         {% endif %}
         {% if item.reason %}<p>{{ item.reason }}</p>{% endif %}
-        {% if item.existing %}<a href="{{ link('/actions', item.existing.id, anchor='detail') }}">Otwórz powiązaną sprawę</a>{% endif %}
+        {% if item.existing %}<a id="preview-case-{{ item.return_id }}" href="{{ link('/actions', item.existing.id, anchor='detail') }}">Otwórz powiązaną sprawę</a>{% endif %}
         {% if item.changes %}<h3>Proponowana zmiana wobec obecnego działania</h3>
           {% for change in item.changes %}<p>{{ change.label }} {{ change.before }} → {{ change.after }}</p>{% endfor %}
         {% endif %}
         {% for source in item.sources if source %}
-          <p><a href="{{ link('/sources', source.id, anchor='detail') }}">{{ source.title or 'Źródło bez tytułu' }}</a></p>
+          <p><a id="preview-source-{{ item.return_id }}-{{ source.id|row_id }}" href="{{ link('/sources', source.id, anchor='detail') }}">{{ source.title or 'Źródło bez tytułu' }}</a></p>
         {% endfor %}
       </article>
     {% else %}<p>Podgląd nie zawiera propozycji.</p>{% endfor %}

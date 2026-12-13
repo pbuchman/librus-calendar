@@ -554,8 +554,14 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
     def present_agenda(plan, cases):
         if not plan:
             return None
-        return {**plan, 'planned_items': [present_agenda_item(item, cases)
-                for item in (plan.get('payload') or {}).get('items') or []]}
+        # An immutable preview may repeat a source or even an entire item.
+        # Count copies only within that item, independent of the live list.
+        items, copies = [], {}
+        for item in (plan.get('payload') or {}).get('items') or []:
+            key = panel.row_id((plan['id'], item))
+            copies[key] = copies.get(key, 0) + 1
+            items.append(dict(present_agenda_item(item, cases), return_id=f'{key}-{copies[key]}'))
+        return {**plan, 'planned_items': items}
 
     @application.get('/sources', response_class=HTMLResponse)
     @application.get('/sources/{source_id:path}', response_class=HTMLResponse)

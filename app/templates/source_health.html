@@ -56,7 +56,7 @@
         {% elif gap.blocking %}<p>Sprawdź informacje w Librusie przed podjęciem decyzji.</p>
         {% else %}<p>Jeśli potrzebujesz szczegółów, sprawdź je w Librusie.</p>{% endif %}
       {% endif %}
-      {% if gap.source_id %}<a href="/sources/{{ gap.source_id|urlencode }}">Otwórz źródło</a>{% endif %}
+      {% if gap.source_id %}<a id="gap-{{ (gap.source_id, gap.first_run, gap.first_at)|row_id }}" href="/sources/{{ gap.source_id|urlencode }}">Otwórz źródło</a>{% endif %}
       <p>Pierwsza próba: {{ gap.first_at|human_date }}{% if gap.recovered_at %}<br>Ostatnia nieudana próba: {{ gap.last_at|human_date }}{% endif %}<br>Liczba prób: {{ gap.attempts }}</p>
       {{ technical(gap.code, label ~ ', ' ~ heading ~ ', pozycja ' ~ loop.index, gap.fields) }}
     </article>

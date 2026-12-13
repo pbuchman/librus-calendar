@@ -315,6 +315,88 @@ class AcceptanceDemoTests(unittest.TestCase):
         self.assertIn('Organizator potwierdził wycieczkę w nowym terminie.', response.text)
         self.assertEqual(len(changed['history']), 1)
 
+    def test_panel_links_have_unique_return_targets(self):
+        from test_agenda_web import Markup
+
+        for scenario in ('audit', 'empty', 'history', 'failure', 'default'):
+            _, client = self.fixture(scenario)
+            paths = ['/', '/?history=1', '/review', '/messages', '/sources', '/preview',
+                     '/activity?metric=attempts', '/activity?metric=message_new']
+            if scenario == 'audit':
+                paths.extend(['/messages/audit-5', '/sources/message%3Aaudit-5?kind=message'])
+                paths.extend(a['href'] for a in Markup(client.get('/').text).attrs('data-open-action'))
+                # The same fact can appear under the selected run and again in the result list.
+                facts = Markup(client.get('/activity?metric=message_new').text)
+                paths.append(next(a['href'] for a in facts.attrs('href')
+                                  if 'metric=message_new' in a['href'] and 'run_id=' in a['href']))
+            for path in paths:
+                with self.subTest(scenario=scenario, path=path):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 200)
+                    page = Markup(response.text)
+                    ids = [a['id'] for a in page.attrs('id')]
+                    self.assertEqual(len(ids), len(set(ids)))
+                    links = [a for tag, a in page.nodes if tag == 'a' and 'href' in a]
+                    self.assertTrue(links)
+                    self.assertTrue(all(a.get('id') for a in links))
+
+    def test_evidence_link_belongs_to_a_case_and_source_even_after_reordering(self):
+        from test_agenda_web import Markup
+
+        _, client = self.fixture('audit')
+        actions = Markup(client.get('/messages/audit-5').text).attrs('data-open-action')
+        self.assertEqual(len(actions), 2)
+
+        def targets(html):
+            return {a['data-open-source']: a.get('id') for a in Markup(html).attrs('data-open-source')}
+
+        shared = set()
+        for action in actions:
+            page = client.get(action['href'])
+            original = targets(page.text)
+            self.assertGreater(len(original), 1)
+            self.assertTrue(all(original.values()))
+            shared.add(original['message:audit-5'])
+            case = page.context['case']
+            moved = dict(case, sources=list(reversed(case['sources'])))
+            self.assertEqual(targets(page.template.render(dict(page.context, case=moved))), original)
+        self.assertEqual(len(shared), 2)
+
+    def test_preview_return_targets_distinguish_even_identical_saved_items(self):
+        from test_agenda_web import Markup
+
+        store, client = self.fixture('failure')
+        plan = store.latest_agenda_plan(preview=True)
+        item = next(i for i in plan['payload']['items'] if i['operation'] == 'ignore')
+        plan['payload']['items'].append(item.copy())
+        with patch.object(store, 'latest_agenda_plan', return_value=plan):
+            page = Markup(client.get('/preview').text)
+            sources = [a for a in page.attrs('href') if a['href'].startswith('/sources/')]
+            self.assertGreater(len(sources), len({a['href'] for a in sources}))
+            self.assertTrue(all(a.get('id') for a in sources))
+            self.assertEqual(len({a['id'] for a in sources}), len(sources))
+
+    def test_run_links_survive_new_attempts_and_a_moving_clock(self):
+        from test_agenda_web import Markup
+        from urllib.parse import parse_qs, urlsplit
+
+        _, client = self.fixture('empty')
+
+        def runs():
+            page = Markup(client.get('/activity?period=24h&metric=attempts').text)
+            return {parse_qs(urlsplit(a['href']).query)['run_id'][0]: a
+                    for a in page.attrs('href') if 'run_id=' in a['href'] and 'data-attempts' not in a}
+
+        before = runs()
+        self.assertEqual(len(before), 24)
+        self.assertEqual(self.post(client, '/sync').status_code, 303)
+        after = runs()
+        self.assertEqual(list(after)[1:], list(before))
+        for key, link in before.items():
+            self.assertNotEqual(after[key]['href'], link['href'])
+            self.assertTrue(link.get('id'))
+            self.assertEqual(after[key]['id'], link['id'])
+
     def test_review_detail_links_stay_unique_when_the_queue_shifts(self):
         from test_agenda_web import Markup
         from test_review_forms import ProposalInputs

@@ -39,10 +39,10 @@
   <section aria-labelledby="agenda-title">
     <header class="page-heading">
       <h1 id="agenda-title">{{ 'Historia terminów' if history else 'Najbliższe terminy' }}</h1>
-      <a class="switch" href="{{ '/' if history else '/?history=1' }}">{{ 'Nadchodzące' if history else 'Historia terminów' }}</a>
+      <a id="agenda-switch" class="switch" href="{{ '/' if history else '/?history=1' }}">{{ 'Nadchodzące' if history else 'Historia terminów' }}</a>
     </header>
     {% if view.undated and not history %}
-      <a class="undated-link" href="#undated">Do ustalenia ({{ view.undated|length }})</a>
+      <a id="jump-undated" class="undated-link" href="#undated">Do ustalenia ({{ view.undated|length }})</a>
     {% endif %}
     {% set entries = view.past if history else view.upcoming %}
     {% if entries %}
@@ -52,8 +52,8 @@
     {% else %}
       <section class="empty">
         <h2>{{ 'Brak wcześniejszych terminów' if history else 'Brak nadchodzących terminów' }}</h2>
-        <p>{% if not history %}Zajrzyj do <a href="/?history=1">historii terminów</a> lub
-          {% endif %} <a href="/activity">sprawdź ostatnią synchronizację</a>.</p>
+        <p>{% if not history %}Zajrzyj do <a id="empty-history" href="/?history=1">historii terminów</a> lub
+          {% endif %} <a id="empty-activity" href="/activity">sprawdź ostatnią synchronizację</a>.</p>
       </section>
     {% endif %}
     {% if view.undated and not history %}
@@ -65,8 +65,8 @@
     {% endif %}
   </section>
   <aside class="digest" aria-label="Podsumowanie">
-    <a class="review-count" href="/review"><span>Decyzje do podjęcia</span><strong>{{ review_count }}</strong></a>
-    {% if view.issues %}<p class="warning">Nie można teraz rozstrzygnąć części spraw. <a href="/review#issues">Sprawdź powiązania</a>.</p>{% endif %}
+    <a id="digest-decisions" class="review-count" href="/review"><span>Decyzje do podjęcia</span><strong>{{ review_count }}</strong></a>
+    {% if view.issues %}<p class="warning">Nie można teraz rozstrzygnąć części spraw. <a id="digest-issues" href="/review#issues">Sprawdź powiązania</a>.</p>{% endif %}
     <h2>Ostatnie 24 godziny</h2>
     <p class="muted">Stan na {{ live.at|human_date }}</p>
     {{ timeline(live) }}
@@ -79,6 +79,6 @@
       {{ stat(live, 'cancel', 'Odwołane wpisy') }}
     </div>
     {% if live.coverage != 'full' %}<p class="hint">Niepełna historia. Przy każdym wyniku sprawdzisz dostępny zakres.</p>{% endif %}
-    <a class="more" href="{{ link('/activity', period='24h', at=live.at) }}">Cała aktywność</a>
+    <a id="digest-activity" class="more" href="{{ link('/activity', period='24h', at=live.at) }}">Cała aktywność</a>
   </aside>
 </div>

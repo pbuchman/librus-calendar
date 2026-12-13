@@ -93,10 +93,13 @@
     check();
   }
 
-  function focusSelection() {
+  function focusSelection(traversal) {
+    const point = traversal && history.state?.departure;
+    if (point && restoreDeparture(point)) return;
+    // If the link disappeared, prefer the original fragment to the start of the panel.
     const anchor = location.hash.slice(1);
     const target = document.getElementById(anchor) || document.querySelector('[aria-invalid=true],main > [role=alert]') ||
-      (anchor.startsWith('decision-') && document.getElementById('main'));
+      ((point?.id || anchor.startsWith('decision-')) && document.getElementById('main'));
     if (!target) return;
     const settings = target.closest('details');
     if (settings) settings.open = true;
@@ -111,18 +114,16 @@
     if (event.defaultPrevented || event.button || event.metaKey || event.shiftKey || event.ctrlKey || event.altKey) return;
     const link = event.target.closest('a[href]');
     if (!link || link.target || link.hasAttribute('download') || link.origin !== location.origin ||
-        (link.pathname === location.pathname && link.search === location.search && link.hash)) return;
+        link.href === location.href) return;
     const anchor = link.matches('[data-source-row],[data-open-action]')
       ? link.closest('[id^="row-"]') : link.closest('.proposal[id]');
     const departure = link.id ? {id:link.id, top:link.getBoundingClientRect().top} : null;
     history.replaceState({departure}, '', anchor ? '#' + anchor.id : location.href);
   });
 
-  function restoreDeparture() {
-    const point = history.state?.departure;
-    // A different decision can now occupy the old index, even with the same title.
-    // If the link is gone, use the card fragment or the start of the queue.
-    if (!point?.id || !Number.isFinite(point.top)) return false;
+  function restoreDeparture(point) {
+    // Another item may now occupy the same position, even with the same title.
+    if (!point.id || !Number.isFinite(point.top)) return false;
     const link = document.getElementById(point.id);
     if (!link?.matches('a[href]')) return false;
     for (let parent = link.closest('details'); parent; parent = parent.parentElement.closest('details')) {
@@ -135,13 +136,12 @@
     window.scrollBy(0, box.top - y);
     return true;
   }
-  window.addEventListener('hashchange', focusSelection);
+  // Same-document jumps have a history entry too, but no new pageshow.
+  window.addEventListener('hashchange', () => focusSelection(true));
   window.addEventListener('pageshow', event => {
     submitting = null;
     const traversal = event.persisted || performance.getEntriesByType('navigation')[0]?.type === 'back_forward';
-    requestAnimationFrame(() => {
-      if (!traversal || !restoreDeparture()) focusSelection();
-    });
+    requestAnimationFrame(() => focusSelection(traversal));
     if (event.persisted) refresh();
   });
 

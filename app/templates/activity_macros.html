@@ -21,7 +21,7 @@
         {% set run = slot.latest %}
         {% if run %}
           {% set label %}{{ slot.begin|human_date }} – {{ slot.end|human_date }}. Liczba prób {{ slot.count }}. {% if slot.problem %}Wystąpił problem. {% endif %}Ostatnia próba {{ run.started_at|human_date }}. {{ result_labels[run.result] }}. {{ triggers[run.trigger] }}{% endset %}
-          <a data-attempts="{{ slot.count }}" href="{{ link('/activity', period=data.period, at=data.at, metric='attempts', run_id=run.id, anchor='run') }}"
+          <a id="tick-{{ run.id|row_id }}" data-attempts="{{ slot.count }}" href="{{ link('/activity', period=data.period, at=data.at, metric='attempts', run_id=run.id, anchor='run') }}"
              class="tick {{ 'failed' if slot.problem else run.result }}" title="{{ label }}" aria-label="{{ label }}">
             <span aria-hidden="true">{{ '!' if slot.problem else {'running':'…', 'paused':'Ⅱ'}.get(run.result, '✓') }}</span>
           </a>
@@ -41,24 +41,26 @@
 
 {% macro fact_line(data, fact, position=none) %}
   {% set target = fact_link(view, fact) %}
+  {# One fact can appear both in the selected run and in the metric results. #}
+  {% set fact_id = ('member-' if position else 'run-') ~ (fact.key|row_id) %}
   <li class="fact" data-fact="{{ fact.kind }}">
     <div>
       <time datetime="{{ fact.stamp }}">{{ fact.stamp|human_date }}</time>
       <span>{{ fact_labels.get(fact.kind, 'Wynik') }}</span>
       {% if fact.kind == 'human_decision' %}<span>{{ decisions.get(fact.related,'zapisano decyzję') }}</span>{% endif %}
     </div>
-    {% if target %}<a href="{{ target[0] }}">{{ target[1] }}</a>{% else %}<span>Brak dostępu do szczegółu</span>{% endif %}
+    {% if target %}<a id="target-{{ fact_id }}" href="{{ target[0] }}">{{ target[1] }}</a>{% else %}<span>Brak dostępu do szczegółu</span>{% endif %}
     {% if fact.source_kind in kinds %}
       {% set material = view.source_by_id.get(fact.subject) %}
       {% if material and (material.retained or material.deleted or material.version != fact.version) %}
         <small>Treść tej wersji jest już niedostępna.</small>
       {% endif %}
       {% if fact.kind == 'supports' and fact.related in view.by_action %}
-        <a href="{{ link('/actions', fact.related, anchor='detail') }}">{{ view.by_action[fact.related].title|title_text }}</a>
+        <a id="related-{{ fact_id }}" href="{{ link('/actions', fact.related, anchor='detail') }}">{{ view.by_action[fact.related].title|title_text }}</a>
       {% endif %}
     {% endif %}
     {% if position and fact.run_id %}
-      <a href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}"
+      <a id="attempt-{{ fact_id }}" href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}"
          aria-label="Zobacz próbę, {{ fact_labels.get(fact.kind, 'Wynik') }} {{ fact.stamp|human_date }}, pozycja {{ position }}">Zobacz próbę</a>
     {% endif %}
   </li>

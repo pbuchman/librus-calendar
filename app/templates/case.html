@@ -64,10 +64,10 @@
 
 {% if section == 'case' %}
 <article id="detail" class="case" tabindex="-1" data-action-id="{{ case.id }}">
-  <a class="back" data-return-row href="{{ back }}">{{ back_label }}</a>
+  <a id="case-back" class="back" data-return-row href="{{ back }}">{{ back_label }}</a>
   <header class="page-heading">
     <h1>{{ case.title|title_text }}</h1>
-    {% if case.decision_url %}<a class="button" href="{{ case.decision_url }}" data-decision="{{ case.id }}"
+    {% if case.decision_url %}<a id="decide-{{ case.id|row_id }}" class="button" href="{{ case.decision_url }}" data-decision="{{ case.id }}"
          aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}
   </header>
   <p class="state {{ case.delivery }}">{{ case|delivery }}</p>
@@ -110,7 +110,7 @@
           <p class="byline">{{ kinds.get(source.kind, 'Źródło') }}{% if source.date %}, {{ source.date_label|lower }} {{ source.date|human_date }}{% endif %}</p>
           {% if source.missing %}<p>Nie znaleziono materiału.</p>
           {% else %}
-            <h3><a data-open-source="{{ source.id }}" href="{{ link('/sources', source.id, from_action=case.id, anchor='detail') }}">{{ source.title or 'Otwórz materiał' }}</a></h3>
+            <h3><a id="source-{{ (case.id, source.id)|row_id }}" data-open-source="{{ source.id }}" href="{{ link('/sources', source.id, from_action=case.id, anchor='detail') }}">{{ source.title or 'Otwórz materiał' }}</a></h3>
             <p>{{ source.relation|source_label('relation') }}</p>
             {% if source.quote %}<p>{{ 'Zachowany cytat' if source.quote_current else 'Cytat ze starszej wersji' }}</p><blockquote>{{ source.quote }}</blockquote>{% endif %}
             {% if not source.version_matches %}<p>Treść wersji użytej przy tej propozycji jest niedostępna.</p>

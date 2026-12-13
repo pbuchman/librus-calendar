@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {navigationChecks, decisionReturnChecks} = require('./agenda_navigation_checks.cjs');
+const {panelReturnChecks} = require('./agenda_return_checks.cjs');
 
 async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests}) {
   const evidence = [];
@@ -92,6 +93,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
 
   try {
     if (scenario === 'empty') await empty();
+    await panelReturnChecks({scenario, page, get, visit, size, report, example, post});
     if (scenario === 'history') await historyChecks();
     if (scenario === 'failure') await failure();
     if (scenario === 'audit') {
@@ -586,14 +588,14 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await focusIs(link);
   }
 
-  async function example(name) {
+  async function example(name, times=1) {
     // Only override a synthetic loopback navigation, retaining the real security headers.
     const url = baseURL + '/?panel=' + name;
     const body = fs.readFileSync(path.join(scratch,name + '.html'), 'utf8');
     await page.route(url, async route => {
       const response = await route.fetch();
       return route.fulfill({response,body});
-    }, {times:1});
+    }, {times});
     await visit(url);
   }
 

@@ -9,10 +9,10 @@
   <script src="/static/agenda.js" defer integrity="{{ agenda_integrity }}"></script>
 </head>
 <body data-section="{{ section }}">
-<a class="skip" href="#main">Przejdź do treści</a>
+<a id="skip-to-content" class="skip" href="#main">Przejdź do treści</a>
 <header class="masthead" id="top" tabindex="-1">
   <div class="wrap mast">
-    <a href="/" class="brand" aria-label="Szkolny terminarz, strona główna">
+    <a id="site-home" href="/" class="brand" aria-label="Szkolny terminarz, strona główna">
       <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
         <path fill="#cce1ff" d="M4 8h32v22l-7 7H4z"/>
         <path fill="#fff" d="M4 15h32v15h-7v7H4z"/>
@@ -25,7 +25,7 @@
     <nav class="tabs" aria-label="Menu główne">
     {% for key, path, title in [('agenda','/','Agenda'),('review','/review','Decyzje'),('activity','/activity','Aktywność'),
                                ('messages','/messages','Wiadomości'),('sources','/sources','Źródła'),('preview','/preview','Podgląd')] %}
-      <a href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
+      <a id="menu-{{ key }}" href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
     {% endfor %}
     </nav>
   </div>
@@ -74,7 +74,7 @@
             {% if attempt %}<p>{{ result_labels.get(attempt.result, 'Brak wyniku') }}
               {% if attempt.duration_seconds is number %} <span>Czas: {{ attempt.duration_seconds|round|int }} s</span>{% endif %}</p>{% endif %}
             <p>W kolejce {{ status.messages_pending|default(0) }} wiadomości, {{ status.operations_pending|default(0) }} zapisów</p>
-            <p><a href="/activity">Historia i pokrycie danych</a></p>
+            <p><a id="settings-history" href="/activity">Historia i pokrycie danych</a></p>
             {% if attempt and attempt.error_code %}<p class="error">{{ attempt.error_code }}</p>{% endif %}
           </section>
           {% include 'diagnostics.html' %}
@@ -96,7 +96,7 @@
   </main>
   <footer>
     <p>{{ 'Dane i terminy są fikcyjne. Decyzje dotyczą wyłącznie tej demonstracji.' if demo_mode else 'Prywatny dostęp przez Tailscale.' }}</p>
-    <p>Godziny według czasu w Polsce. <a href="#top">Wróć na górę</a></p>
+    <p>Godziny według czasu w Polsce. <a id="back-to-top" href="#top">Wróć na górę</a></p>
   </footer>
 </div>
 </body>

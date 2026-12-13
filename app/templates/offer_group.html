@@ -8,7 +8,7 @@
     <span class="status-tag">{{ 'Odrzucono wybrany termin' if group.selected_rejected else
       {'open':'Wybierz jeden termin', 'selected':'Wybrano termin', 'rejected':'Odrzucono całą ofertę'}.get(group.status, 'Do sprawdzenia') }}</span>
     <h2>{{ title }}</h2>
-  </div>{% if return_to != 'message' %}<a href="/messages/{{ group.message_id|urlencode }}" aria-label="Otwórz wiadomość, {{ identity }}">Otwórz wiadomość</a>{% endif %}</div>
+  </div>{% if return_to != 'message' %}<a id="message-{{ anchor }}-{{ group.message_id|row_id }}" href="/messages/{{ group.message_id|urlencode }}" aria-label="Otwórz wiadomość, {{ identity }}">Otwórz wiadomość</a>{% endif %}</div>
   <p>{% if group.status == 'open' %}To jedna oferta z alternatywnymi terminami. Wybierz jeden termin, aby dodać go do kalendarza, albo odrzuć całą ofertę.{% elif group.status == 'selected' %}{{ 'Wcześniejszy wybór został odrzucony.' if group.selected_rejected else 'Wybrano jeden termin tej oferty.' }} Pozostałe opcje są zamknięte.{% else %}Odrzucono wszystkie terminy tej oferty.{% endif %}</p>
   {% if group.source_evidence|default('',true)|trim %}
     {% if group.status == 'open' %}<blockquote>{{ group.source_evidence }}</blockquote>

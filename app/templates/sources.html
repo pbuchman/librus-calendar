@@ -7,9 +7,9 @@
 </header>
 {% if not inbox %}
 <nav class="filters" aria-label="Rodzaj źródła">
-  <a href="/sources" {% if not source_kind %}aria-current="true"{% endif %}>Wszystkie</a>
+  <a id="filter-all" href="/sources" {% if not source_kind %}aria-current="true"{% endif %}>Wszystkie</a>
   {% for key, label in source_kinds.items() %}
-    <a href="{{ link('/sources', kind=key) }}" {% if source_kind == key %}aria-current="true"{% endif %}>{{ label }}</a>
+    <a id="filter-{{ key }}" href="{{ link('/sources', kind=key) }}" {% if source_kind == key %}aria-current="true"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
 {% endif %}
@@ -17,8 +17,8 @@
   {% if s %}
   <article class="material" id="detail" tabindex="-1" data-selected-source="{{ s.id }}">
     <nav class="back-links" aria-label="Powrót">
-      {% if parent %}<a data-back-action href="{{ link('/actions', parent.id, anchor='detail') }}">Wróć do terminu</a>{% endif %}
-      <a data-return-row href="{{ back }}">Wróć do listy</a>
+      {% if parent %}<a id="back-{{ parent.id|row_id }}" data-back-action href="{{ link('/actions', parent.id, anchor='detail') }}">Wróć do terminu</a>{% endif %}
+      <a id="directory-{{ s.id|row_id }}" data-return-row href="{{ back }}">Wróć do listy</a>
     </nav>
     <h2>{{ s.title or ('Treść archiwalna' if s.retained else 'Brak tytułu') }}</h2>
     <p class="byline">{{ kinds.get(s.kind,'Źródło') }}{% if s.sender %} od {{ s.sender }}{% endif %}</p>
@@ -79,13 +79,13 @@
           {% if item.attachment_count %}. Załącznik nieanalizowany{% endif %}
         </span>
       </a></li>
-    {% else %}<li class="empty">{{ 'Brak wiadomości' if inbox else 'Brak źródeł w tym widoku' }}. <a href="/activity">Sprawdź aktywność</a></li>{% endfor %}
+    {% else %}<li class="empty">{{ 'Brak wiadomości' if inbox else 'Brak źródeł w tym widoku' }}. <a id="directory-activity" href="/activity">Sprawdź aktywność</a></li>{% endfor %}
     </ul>
     {% if previous or following %}
       <nav class="pagination" aria-label="Strony listy">
-        {% if previous %}<a href="{{ previous }}">Poprzednia strona</a>{% endif %}
+        {% if previous %}<a id="directory-previous" href="{{ previous }}">Poprzednia strona</a>{% endif %}
         <span>Strona {{ source_offset // 50 + 1 }}</span>
-        {% if following %}<a href="{{ following }}">Następna strona</a>{% endif %}
+        {% if following %}<a id="directory-next" href="{{ following }}">Następna strona</a>{% endif %}
       </nav>
     {% endif %}
   </section>

@@ -52,7 +52,7 @@ def offline_panels(folder):
     from app.google_oauth import CalendarChoice, CalendarPanel
     from app.web import create_app
     from scripts.agenda_fixture import fixed_time, scenario_time
-    from scripts.ui_fixture import DEMO_CONFIG
+    from scripts.ui_fixture import DEMO_CONFIG, make_demo_app, seed_store
 
     start = scenario_time('audit') + timedelta(seconds=1)
     with fixed_time(start - timedelta(days=32)):
@@ -95,6 +95,29 @@ def offline_panels(folder):
                 running = client.get('/')
                 running.raise_for_status()
                 (folder / 'running.html').write_text(running.text, encoding='utf-8')
+
+    # Rare link contexts, rendered without sending an invalid or repeated decision.
+    with closing(seed_store(folder / 'links.sqlite3', scenario='audit')) as store:
+        with TestClient(make_demo_app(store, scenario='audit'), client=('127.0.0.1', 50000)) as client:
+            def snapshot(name, path, **changes):
+                response = client.get(path)
+                response.raise_for_status()
+                html = response.template.render(dict(response.context, **changes))
+                (folder / (name + '.html')).write_text(html, encoding='utf-8')
+
+            review = client.get('/review').context
+            view, cards = review['view'], review['cards']
+            offer = view['groups'][0]
+            view['issues'] = [cards[0]['case']]
+            cards[0]['proposal'].update(blocked_offer=True, blocked_offer_message_id=offer['message_id'])
+            snapshot('issues', '/', view=view)
+            snapshot('conflict', '/review', view=view, cards=cards, conflict=True,
+                     proposal_id=cards[0]['proposal']['id'])
+            snapshot('offer-conflict', '/review', conflict=True, group_id=offer['id'])
+            gap = dict(kind='message', source_id=view['by_message']['audit-5'], blocking=True,
+                       first_at=start.isoformat(), last_at=start.isoformat(), attempts=1,
+                       code='fetch_failed', first_run='demo')
+            snapshot('gap', '/sources', gap_history=dict(open=[gap], recovered=[]))
 
 
 def main():

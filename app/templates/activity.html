@@ -3,16 +3,16 @@
 {% set slots = timeline_slots(a) %}
 <header class="page-heading">
   <h1>Aktywność</h1>
-  <a class="switch" href="{{ link('/activity', period=a.period, metric=a.metric) }}">Odśwież wyniki</a>
+  <a id="refresh-activity" class="switch" href="{{ link('/activity', period=a.period, metric=a.metric) }}">Odśwież wyniki</a>
 </header>
 <nav class="filters" aria-label="Zakres historii">
   {% for key, name in periods.items() %}
-    <a href="{{ link('/activity', period=key, at=a.at if fixed_time else none, metric=a.metric) }}"
+    <a id="period-{{ key }}" href="{{ link('/activity', period=key, at=a.at if fixed_time else none, metric=a.metric) }}"
        {% if key == a.period %}aria-current="true"{% endif %}>{{ name }}</a>
   {% endfor %}
 </nav>
 <p class="range">Od {{ a.start|human_date }} do <time datetime="{{ a.at }}">{{ a.at|human_date }}</time>.
-  {% if fixed_time %}Wyniki dla wybranej chwili.{% endif %} Bieżąca kolejka obejmuje <a href="/review">{{ review_count }} decyzji</a> niezależnie od okresu.</p>
+  {% if fixed_time %}Wyniki dla wybranej chwili.{% endif %} Bieżąca kolejka obejmuje <a id="activity-decisions" href="/review">{{ review_count }} decyzji</a> niezależnie od okresu.</p>
 <div class="activity-layout">
   <section class="history-panel">
     <h2>Synchronizacje</h2>
@@ -58,10 +58,10 @@
               <p>Wykrzyknik oznacza, że w przedziale {{ slot.begin|human_date }} – {{ slot.end|human_date }}
                  co najmniej jedna próba zakończyła się problemem. Liczba prób w tym przedziale wynosi {{ slot.count }}.</p>
               {% if slot.problem.id != run.id %}
-                <a data-slot-problem href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.problem.id, anchor='run') }}">Zobacz ostatnią próbę z problemem · {{ slot.problem.started_at|human_date }} · {{ result_labels[slot.problem.result] }}</a>
+                <a id="problem-{{ slot.problem.id|row_id }}" data-slot-problem href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.problem.id, anchor='run') }}">Zobacz ostatnią próbę z problemem · {{ slot.problem.started_at|human_date }} · {{ result_labels[slot.problem.result] }}</a>
               {% endif %}
               {% if slot.latest.id != run.id and slot.latest.id != slot.problem.id %}
-                <a data-slot-latest href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.latest.id, anchor='run') }}">Zobacz ostatnią próbę w przedziale · {{ slot.latest.started_at|human_date }} · {{ result_labels[slot.latest.result] }}</a>
+                <a id="latest-{{ slot.latest.id|row_id }}" data-slot-latest href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.latest.id, anchor='run') }}">Zobacz ostatnią próbę w przedziale · {{ slot.latest.started_at|human_date }} · {{ result_labels[slot.latest.result] }}</a>
               {% endif %}
             </aside>
           {% endif %}
@@ -70,14 +70,14 @@
         {% else %}<p>Brak zachowanych szczegółów tej próby w wybranym zakresie.</p>{% endif %}
         {% if run and run.facts %}<ul class="facts">{% for fact in run.facts %}{{ fact_line(a, fact) }}{% endfor %}</ul>
         {% elif run and run.result == 'ok' %}<p>Brak zarejestrowanych zmian.</p>{% endif %}
-        <a href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, anchor='results') }}">Wróć do wyników</a>
+        <a id="back-to-results" href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, anchor='results') }}">Wróć do wyników</a>
       </section>
     {% endif %}
     <ol class="result-list">
       {% for row in a.rows %}
         {% if row.started_at %}
           <li data-run-row="{{ row.id }}">
-            <a href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=row.id, anchor='run') }}">
+            <a id="attempt-{{ row.id|row_id }}" href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=row.id, anchor='run') }}">
               <time datetime="{{ row.started_at }}">{{ row.started_at|human_date }}</time>
               <strong>{{ result_labels[row.result] }}</strong>
             </a>
