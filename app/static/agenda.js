@@ -128,14 +128,30 @@
     history.replaceState({departure}, '', anchor ? '#' + anchor.id : location.href);
   });
 
+  // Six pixels for the outline plus one for fractional scroll rounding.
+  const focusInset = 7;
+
+  // After Chrome's native focus scroll, a magnified page may still show
+  // only part of a link. Adjust once per keyboard focus, never on manual pan.
+  document.addEventListener('focusin', ({target}) => {
+    const view = window.visualViewport;
+    if (!view || view.scale <= 1 || !target.matches('.masthead a:focus-visible, .skip:focus-visible')) return;
+    requestAnimationFrame(() => {
+      if (target !== document.activeElement || view.scale <= 1) return;
+      const box = target.getBoundingClientRect();
+      if (box.left - focusInset < view.offsetLeft || box.right + focusInset > view.offsetLeft + view.width ||
+          box.top - focusInset < view.offsetTop || box.bottom + focusInset > view.offsetTop + view.height) {
+        target.scrollIntoView({inline:'center', block:'nearest', behavior:'instant'});
+      }
+    });
+  });
+
   function placeInView(target, top) {
     const box = target.getBoundingClientRect();
     if (!box.height) return;
-    // Six pixels for the outline plus one for fractional scroll rounding.
     // Oversized sections keep their heading near the top.
-    const inset = 7;
-    const limit = innerHeight - box.height - inset;
-    const y = Math.max(inset, Math.min(top, limit >= inset ? limit : 20));
+    const limit = innerHeight - box.height - focusInset;
+    const y = Math.max(focusInset, Math.min(top, limit >= focusInset ? limit : 20));
     window.scrollBy(0, box.top - y);
   }
 

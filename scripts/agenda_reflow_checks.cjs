@@ -72,9 +72,64 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
     await draftBetweenFields();
     await reading();
     await paragraphs();
+    await menuZoom();
   }
   await size(initial.width,initial.height);
   assert.deepEqual(failures, []);
+
+  // Page-scale emulation changes VisualViewport without narrowing the CSS layout.
+  async function menuZoom() {
+    const cdp = await page.context().newCDPSession(page);
+    const order = ['skip-to-content','site-home','menu-agenda','menu-review',
+                   'menu-activity','menu-messages','menu-sources','menu-preview'];
+    try {
+      for (const from of [[1280,720],[1440,900]]) {
+        await size(...from);
+        await visit('/messages');
+        await cdp.send('Emulation.setPageScaleFactor', {pageScaleFactor:2});
+        await settle();
+        for (const [key,targets] of [['Tab',order],['Shift+Tab',order.slice(0,-1).reverse()]]) {
+          for (const id of targets) {
+            await page.keyboard.press(key);
+            await settle();
+            const result = await page.evaluate(() => {
+              const el = document.activeElement, v = visualViewport;
+              const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+              const margin = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+              const inside = (box, pad) => box.left - pad >= v.offsetLeft &&
+                box.top - pad >= v.offsetTop && box.right + pad <= v.offsetLeft + v.width &&
+                box.bottom + pad <= v.offsetTop + v.height;
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const label = [...range.getClientRects()];
+              return {id:el.id,scale:v.scale,width:innerWidth,x:v.offsetLeft,end:v.offsetLeft+v.width,
+                      left:r.left,right:r.right,ring:margin >= 6 && inside(r,margin),
+                      name:label.length > 0 && label.every(box => inside(box,0))};
+            });
+            record('V07 33 35', 'Show the full menu name and focus ring at page scale 2',
+                   from, {id,key}, result, result.scale === 2 && result.width === from[0] &&
+                   result.id === id && result.ring && result.name);
+            if (key === 'Tab' && id === 'menu-sources') {
+              const position = () => page.evaluate(() => [visualViewport.pageLeft,visualViewport.pageTop]);
+              const before = await position();
+              await page.mouse.move(180,135);
+              await page.mouse.wheel(-280,256);
+              await page.waitForFunction(([x,y]) =>
+                visualViewport.pageLeft !== x || visualViewport.pageTop !== y, before);
+              await settle();
+              const panned = await position();
+              await settle();
+              assert.deepEqual(await position(), panned);
+              assert.equal(await page.evaluate(() => document.activeElement.id), id);
+            }
+          }
+        }
+        await cdp.send('Emulation.setPageScaleFactor', {pageScaleFactor:1});
+      }
+    } finally {
+      await cdp.detach();
+    }
+  }
 
   async function draftBetweenFields() {
     for (const [from,to] of bothWays(phone,rotated)) {
