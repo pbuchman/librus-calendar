@@ -28,14 +28,19 @@
         {% if case.kind == 'update' and case.current %}
           {% if case.current.description_blocked %}
             <p class="warning">Nie można bezpiecznie oddzielić dopisku od danych źródła. Zapis jest zablokowany. Sprawdź wpis w Kalendarzu Google.</p>
-          {% elif case.current.description is none %}
-            <p class="hint">Nie można zweryfikować wcześniejszego opisu. Zachowamy go w kalendarzu bez zmian.</p>
+          {% endif %}
+          {% if case.current.description_policy == 'preserve' %}
+            <p class="hint">Opis pozostanie bez zmian{% if case.current.description is none %} (wcześniejsza treść niedostępna){% endif %}.</p>
           {% elif case.current.calendar_note %}
             <p class="hint">Dopisek z kalendarza pozostanie w opisie.</p>
           {% endif %}
         {% endif %}
         {% for change in changes %}<p><strong>{{ change.label }}</strong> {{ change.before }} → {{ change.after }}</p>
-        {% else %}<p>{{ 'Brak różnic w porównywanych polach.' if case.current else 'Brak zapisanego stanu wpisu do porównania.' }}</p>{% endfor %}
+        {% else %}
+          {% if not (case.kind == 'update' and case.current and case.current.description_blocked) %}
+            <p>{{ 'Brak różnic w porównywanych polach.' if case.current else 'Brak zapisanego stanu wpisu do porównania.' }}</p>
+          {% endif %}
+        {% endfor %}
       </div>
     {% endif %}
   {% endif %}

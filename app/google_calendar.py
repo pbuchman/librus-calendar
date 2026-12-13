@@ -567,10 +567,10 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                     return self._edit_conflict(operation, current)
                 if (action == "update" and operation.get("reviewed_create")
                         and current["description"] != desired["description"]):
-                    from .core import calendar_description, keeps_calendar_note
+                    from .core import calendar_description
                     prepared = operation["reviewed_create"]["event"]["description"]
-                    visible, note = calendar_description(current, operation["marker"], prepared)
-                    if visible is None or not keeps_calendar_note(desired, operation["marker"], note):
+                    content = calendar_description(current, operation["marker"], prepared)
+                    if not content.allows_replacement(desired, operation["marker"]):
                         return self._edit_conflict(operation, current)
                 if action == "update" and self._fingerprint(current) == self._fingerprint(desired):
                     return self._reconciled(current)

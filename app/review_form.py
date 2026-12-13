@@ -66,10 +66,13 @@ def review_record(store, row):
     group = db.execute('''SELECT g.id,g.status,g.revision,g.selected_proposal_id FROM proposal_groups g
                           JOIN proposal_group_members m ON g.id=m.group_id WHERE m.proposal_id=?''',
                        (row['id'],)).fetchone()
-    events = [tuple(r) for r in db.execute(
-        "SELECT id,state,fingerprint,json_extract(snapshot,'$._content_pruned') FROM events "
-        "WHERE id=? OR proposal_id=? ORDER BY id",
-        (item.get('event_id'), row['id']))]
+    # The original source can expire independently of the correction.
+    # Bind the same description projection even when the fingerprint holds.
+    events = []
+    for event in db.execute("SELECT *,json_extract(snapshot,'$._content_pruned') AS pruned FROM events "
+                            "WHERE id=? OR proposal_id=? ORDER BY id", (item.get('event_id'), row['id'])):
+        content = store._calendar_description(event) if item['kind'] == 'update' else None
+        events.append((event['id'], event['state'], event['fingerprint'], event['pruned'], content))
     binding = [owners, versions, row['source_hash'], row['payload'], events,
                tuple(operation) if operation else None, tuple(group) if group else None]
     return dict(item, updated_at=row['updated_at'], _binding=digest(binding), _stale=not valid)

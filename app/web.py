@@ -93,6 +93,21 @@ def retained_decision(record):
     return source_label(record.get('decision') or record.get('action'), 'decision')
 
 
+def calendar_changes(case):
+    current, planned = case['current'], case['proposed']
+    if not current or not planned or (case['kind'] == 'update' and current['description_blocked']):
+        return []
+    # Planner-only fields such as participation are not Calendar mutations.
+    # Keep historical plan comparisons separate from the active decision.
+    after = {} if case['kind'] == 'cancel' else dict(planned)
+    if current['description_policy'] == 'preserve':
+        after['description'] = current['description']
+    elif after:
+        text = (after.get('description') or '').strip()
+        after['description'] = '\n'.join(part for part in (text, current['calendar_note']) if part)
+    return preview_changes(current, {key: after.get(key) for key in current})
+
+
 def preview_changes(previous, planned):
     if not isinstance(previous, dict) or not isinstance(planned, dict):
         return []
@@ -112,13 +127,6 @@ def preview_changes(previous, planned):
     changes = []
     for key, label in fields.items():
         before, after = previous.get(key), planned.get(key)
-        if key == 'description' and key in previous:
-            after = (after or '').strip()
-            if planned and previous.get('calendar_note'):
-                after = (after + '\n' + previous['calendar_note']).strip()
-            if before is None:
-                changes.append(dict(label=label, before='wcześniejsza treść niedostępna', after=display(key, after)))
-                continue
         if before != after:
             changes.append(dict(label=label, before=display(key, before), after=display(key, after)))
     return changes
@@ -385,7 +393,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             group_id = item.get('blocked_by_offer_group')
             group = next((g for g in view['groups'] if g['id'] == group_id), None)
             item['selected_for_offer'] = card['selected_for_offer']
-            card['changes'] = preview_changes(card['case']['current'], {} if item.get('kind') == 'cancel' else item)
+            card['changes'] = calendar_changes(card['case'])
             item['blocked_offer'] = bool(group_id or (item.get('alternative_group') and not card['selected_for_offer']))
             item['blocked_offer_message_id'] = group['message_id'] if group else item.get('message_id')
             item['revision'] = revision_for(item)
@@ -460,8 +468,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                                       kind=kind, offset=offset, anchor='detail')
                     back_label = 'Wróć do materiału'
                 context.update(case=case, back=back, back_label=back_label,
-                               changes=preview_changes(case['current'], {} if case['kind'] == 'cancel'
-                                                       else case['proposed']) if case['proposed'] else [])
+                               changes=calendar_changes(case))
             elif section == 'preview':
                 context['agenda_preview'] = present_agenda(store.latest_agenda_plan(preview=True))
             elif section == 'activity':

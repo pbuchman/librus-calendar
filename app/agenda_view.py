@@ -37,9 +37,7 @@ def _confirmed(event, owner, operation, conflict, *, expired):
         observed = review.get('result', {}).get('snapshot') or {}
         if observed.get('id') == event['id']:
             snap = observed
-    description, note = None, ''
-    if not expired:
-        description, note = calendar_description(snap, event['marker'], (operation or {}).get('prepared'))
+    content = calendar_description(snap, event['marker'], (operation or {}).get('prepared'), expired=expired)
     start = _point(snap.get('start') or snap.get('start_time') or snap.get('start_date'))
     # A pending correction must never lend its proposed deadline to an older entry.
     due = owner.get('due_at') if owner.get('start') == start else None
@@ -47,8 +45,9 @@ def _confirmed(event, owner, operation, conflict, *, expired):
                 start=start, end=_point(snap.get('end') or snap.get('end_time') or snap.get('end_date')),
                 all_day=len(str(start)) == 10, due_at=due,
                 temporal_kind=owner.get('temporal_kind'), observed_at=observed_at,
-                state=event['state'], event_id=event['id'], description=description, calendar_note=note,
-                description_blocked=bool(conflict and operation and description is None),
+                state=event['state'], event_id=event['id'], description=content.text, calendar_note=content.note,
+                description_policy=content.policy,
+                description_blocked=bool(conflict and operation and content.policy == 'preserve'),
                 reminders=snap.get('reminders'))
 
 
@@ -80,8 +79,6 @@ def _sources(db):
         data['deleted'] = bool(row['deleted'])
         data['version'] = digest(source_version(data))
         data['retained'] = row['status'] == 'retained' or bool((data.get('metadata') or {}).get('retained'))
-        if data['retained'] or data['deleted']:
-            data.update(text='', title='', sender='', reason=None)
         data['attachment_count'] = (data.get('metadata') or {}).get('attachment_count') or 0
         changes = observed[row['id']]
         data['observed'] = changes[-1][0] if changes else None
@@ -103,6 +100,10 @@ def _sources(db):
                                 retained=row['status'] == 'retained', first_seen=row['discovered_at'],
                                 observed=None, version=None, content_hash=None)
         else:
+            # Sent dates and the mirror's fetch date have different clocks.
+            # A retained message must not reappear through a newer mirror.
+            if row['status'] == 'retained':
+                sources[sid].update(retained=True, status='retained')
             if row['discovered_at']:
                 sources[sid]['first_seen'] = row['discovered_at']
             # A failed retry only updates messages. The mirrored row may
@@ -110,6 +111,8 @@ def _sources(db):
             if row['status'] in ('fetch_failed', 'analysis_failed') and not sources[sid]['retained']:
                 sources[sid]['status'] = row['status']
     for source in sources.values():
+        if source['retained'] or source['deleted']:
+            source.update(text='', title='', sender='', reason=None)
         source['date'] = source.get('published_at') or source['first_seen']
         source['date_label'] = ('Opublikowano' if source.get('published_at') else
                                 'Zarejestrowano' if source['first_seen'] else 'Brak daty publikacji')
@@ -252,6 +255,7 @@ def _project(store, at):
         revisions[aid].append(item)
     operations = {r['proposal_id']: dict(r) for r in db.execute(
         "SELECT proposal_id,status,last_error,json_extract(payload,'$.reviewed_create') AS reviewed_create, "
+        "json_extract(payload,'$.preserve_description') AS preserve_description, "
         f"{PREPARED_DESCRIPTION} AS prepared FROM operations")}
     reasons = {}
     for row in db.execute("SELECT payload FROM agenda_plans WHERE status='applied' ORDER BY created_at,rowid"):
@@ -313,6 +317,12 @@ def _project(store, at):
             owner = proposals.get(event['proposal_id'], {})
             expired = calendar_content_expired(event, owner, sources.get)
             current = _confirmed(event, owner, operations.get(event['proposal_id']), conflict, expired=expired)
+            # Restoring the source cannot widen an approved time adjustment
+            # or a frozen pre-upgrade retry. A fresh review uses live scope.
+            if (item['status'] == 'pending' and item.get('kind') == 'update'
+                    and (item.get('description_policy') == 'preserve'
+                         or (operation and operation['preserve_description']))):
+                current['description_policy'] = 'preserve'
         missing = not active and item['status'] in ('pending', 'review')
         delivery = _delivery(item, current, operation, group, paused, missing)
         # A correction has its own proposal ID. Follow its exact predecessor

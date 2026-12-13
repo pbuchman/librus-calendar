@@ -68,6 +68,8 @@ REASONS = {
     'Supporting current source text is unavailable.': 'Brak aktualnej treści źródła.',
     'An exact owned Calendar target is required.': 'Nie udało się jednoznacznie ustalić wpisu w kalendarzu.',
     'Calendar conflict requires manual review.': 'Sprawdź różnice wobec wpisu w kalendarzu.',
+    'description_policy_changed':
+        'Zmieniła się dostępność opisu. Sprawdź ponownie, które pola zmienią się w kalendarzu.',
     'queued_description_conflict':
         'Wstrzymano wcześniejszą zmianę, aby chronić opis w kalendarzu. Sprawdź propozycję ponownie.',
     'manual_edit_conflict': 'Wpis zmieniono w kalendarzu. Sprawdź tę zmianę przed potwierdzeniem.',

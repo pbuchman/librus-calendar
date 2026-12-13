@@ -2,6 +2,7 @@
 from contextlib import ExitStack, closing
 from dataclasses import replace
 import json
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -18,7 +19,8 @@ from test_review_forms import ProposalInputs
 from test_support import TEST_CONFIG
 
 
-class CalendarEditTests(unittest.TestCase):
+class CalendarScenario(unittest.TestCase):
+    original_description = ''
     note = 'Koniecznie zabrać legitymację.'
 
     def setUp(self):
@@ -33,12 +35,11 @@ class CalendarEditTests(unittest.TestCase):
         self.writer = GoogleCalendarWriter(CALENDAR, OWNER, lambda: TOKEN, transport=self.wire.send)
 
         self.store.save_message(message(subject='Pierwszy etap'))
-        self.store.save_proposals('1', [proposal(description='')], NOW)
+        self.store.save_proposals('1', [proposal(description=self.original_description)], NOW)
         created = self.apply()
         self.assertEqual(created['status'], 'applied')
         self.eid = created['event_id']
         self.event = self.wire.events[self.eid]
-        self.correction('2', 'Brama szkoły')
 
     def open_session(self, path, config):
         self.store = self.session.enter_context(closing(AppStore(path, config=config)))
@@ -58,10 +59,10 @@ class CalendarEditTests(unittest.TestCase):
             self.wire.events[eid].update(body)
         return 200, self.wire.events[eid]
 
-    def correction(self, mid, description):
+    def correction(self, mid, description, **fields):
         self.store.save_message(message(mid))
         item, = self.store.save_proposals(mid, [
-            proposal(kind='update', event_id=self.eid, description=description)], NOW)
+            proposal(kind='update', event_id=self.eid, description=description, **fields)], NOW)
         self.pid = item['id']
         self.endpoint = '/proposals/' + self.pid
 
@@ -112,6 +113,151 @@ class CalendarEditTests(unittest.TestCase):
         for part in ('Źródło: Librus,', 'Nadawca:', 'Wysłano:', 'Fragment:',
                      'Synchronizacja rozpoczęta:', 'librus-calendar:', 'Czas trwania 60 minut'):
             self.assertNotIn(part, page)
+
+    def restart(self):
+        path, config = self.store.path, self.store.config
+        cookies = self.client.cookies
+        self.session.close()
+        self.open_session(path, config)
+        self.client.cookies.update(cookies)
+
+
+class CalendarRetentionTests(CalendarScenario):
+    original_description = 'Dawny opis zbiórki'
+
+    def setUp(self):
+        super().setUp()
+        self.correction('2', 'Brama szkoły', needs_review=True, start='2030-11-10T12:00:00+01:00')
+
+    def expire(self):
+        with self.store.db:
+            self.store.db.execute("UPDATE messages SET sent_at='2026-08-15T10:00:00+02:00' WHERE id='1'")
+        prune_state(self.store, current=NOW, apply=True)
+
+    def check_comparison(self):
+        detail, card = self.pages()
+        for page in (detail, card):
+            changes = page.split('<div class="changes">', 1)[1].split('</div>', 1)[0]
+            self.assertEqual(re.findall(r'<strong>(.*?)</strong>', changes), ['Początek', 'Koniec'])
+            self.assertIn('09:00 → 10.11.2030, 12:00', changes)
+            self.assertIn('10:00 → 10.11.2030, 13:00', changes)
+            self.assertIn('Opis pozostanie bez zmian', changes)
+            self.assertNotIn('Brama szkoły', changes)
+            self.assertNotIn(self.original_description, page)
+            self.assertNotIn('Pierwszy etap', page)
+            self.assert_no_footer(page)
+        return card
+
+    def test_expired_description_is_preserved_from_comparison_to_worker_readback(self):
+        from unittest.mock import patch
+        from app.instance import BoundRuntime
+        from app.sync import SyncController
+        from test_direct_worker import FictionalLibrus
+
+        before = self.reader.read_event(self.eid)
+        self.assertIn(self.original_description, before['description'])
+        _, old = self.pages()
+        self.expire()
+        self.assertEqual(self.submit(old), 409)
+        self.assertEqual(self.submit(self.check_comparison()), 303)
+        self.restart()
+        op, = self.store.queue_operations(NOW, direct_calendar=True)
+        self.assertTrue(op['preserve_description'])
+        self.assertTrue(op['prior_snapshot']['_content_pruned'])
+        self.assertNotIn(self.original_description, self.pages()[0])
+
+        def unchanged(planner, *_args, **_kwargs):
+            planner.calendar = planner.runtime.read_events({self.eid: before})
+            return {'status': 'unchanged', 'items': [], 'model_calls': 0}
+
+        runtime = BoundRuntime(self.reader, self.writer)
+        with patch('app.agenda.AgendaPlanner.run', autospec=True, side_effect=unchanged):
+            run = SyncController(self.store, FictionalLibrus(message('2')), runtime).run(current=NOW)
+        self.assertEqual((run['status'], run['calendar_writes']), ('ok', 1), run)
+        self.assertEqual([call[0] for call in self.wire.writes], ['POST', 'PATCH'])
+        after = self.reader.read_event(self.eid)
+        for data in (self.wire.writes[-1][-1], after):
+            self.assertEqual({k for k, value in data.items() if before.get(k) != value}, {'start', 'end'})
+            self.assertEqual(data['start']['dateTime'], '2030-11-10T12:00:00+01:00')
+            self.assertEqual(data['end']['dateTime'], '2030-11-10T13:00:00+01:00')
+            self.assertEqual(data['description'], before['description'])
+        self.assertFalse(self.store.pending_operations())
+        self.assertNotIn(self.original_description, self.pages()[0])
+
+    def test_deleted_owner_invalidates_old_card_without_changing_fingerprint(self):
+        _, old = self.pages()
+        self.assertIn(self.original_description, old)
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET deleted=1 WHERE id='message:1'")
+        self.assertEqual(self.submit(old), 409)
+        self.assertFalse(self.store.pending_operations())
+        self.assertEqual(self.submit(self.check_comparison()), 303)
+        after = self.readback()
+        self.assertIn(self.original_description, after['description'])
+        self.assertNotIn('Brama szkoły', after['description'])
+
+    def test_expiry_after_approval_requires_new_consent_to_time_only_change(self):
+        _, card = self.pages()
+        self.assertIn(self.original_description + ' → Brama szkoły', card)
+        self.assertEqual(self.submit(card), 303)
+        self.expire()
+        self.restart()
+        self.assertFalse(self.store.queue_operations(NOW, direct_calendar=True))
+        self.assertFalse(self.store.pending_operations())
+        self.assertEqual(self.store.get_proposal(self.pid)['status'], 'review')
+        self.assertEqual(self.submit(self.check_comparison(), 'reject'), 303)
+        self.assertEqual([w[0] for w in self.wire.writes], ['POST'])
+
+    def test_time_only_consent_survives_minimal_decision_storage(self):
+        self.expire()
+        self.assertEqual(self.submit(self.pages()[1]), 303)
+        self.restart()
+        record = self.store.db.execute('SELECT payload FROM decision_intents WHERE id=?', (self.pid,)).fetchone()[0]
+        self.assertEqual(json.loads(record)['proposal'].get('description_policy'), 'preserve')
+        self.assertNotIn(self.original_description, record)
+
+    def test_time_only_retry_after_source_restoration_matches_saved_intent(self):
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET deleted=1 WHERE id='message:1'")
+        before = self.reader.read_event(self.eid)
+        self.assertEqual(self.submit(self.check_comparison()), 303)
+        self.wire.on_write = lambda *_: (429, {})
+        self.assertEqual(self.apply()['status'], 'failed')
+        self.wire.on_write = self.write
+        frozen, = self.store.pending_operations()
+        self.assertTrue(frozen['preserve_description'])
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET deleted=0 WHERE id='message:1'")
+        self.restart()
+        detail, _ = self.pages()
+        changes = detail.split('<div class="changes">', 1)[1].split('</div>', 1)[0]
+        self.assertEqual(re.findall(r'<strong>(.*?)</strong>', changes), ['Początek', 'Koniec'])
+        self.assertIn('Opis pozostanie bez zmian', changes)
+        after = self.readback()
+        self.assertEqual(self.wire.writes[-1][-1], frozen['event'])
+        self.assertEqual(after['description'], before['description'])
+        self.assertEqual(after['start']['dateTime'], '2030-11-10T12:00:00+01:00')
+
+    def test_restored_owner_cannot_widen_an_approved_time_only_change(self):
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET deleted=1 WHERE id='message:1'")
+        _, review = self.pages()
+        self.assertEqual(self.submit(review), 303)
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET deleted=0 WHERE id='message:1'")
+        self.assertFalse(self.store.queue_operations(NOW, direct_calendar=True))
+        self.assertFalse(self.store.pending_operations())
+        detail, card = self.pages()
+        for page in (detail, card):
+            self.assertIn(self.original_description + ' → Brama szkoły', page)
+        self.assertEqual(self.submit(card), 303)
+        self.assertIn('Brama szkoły', self.readback()['description'])
+
+
+class CalendarEditTests(CalendarScenario):
+    def setUp(self):
+        super().setUp()
+        self.correction('2', 'Brama szkoły')
 
     def test_note_between_source_and_sync_is_visible_and_survives_updates(self):
         self.add_note()
@@ -205,13 +351,6 @@ class CalendarEditTests(unittest.TestCase):
         for line in (self.note, newer):
             self.assertEqual(updated['description'].count(line), 1)
         self.assertEqual([call[0] for call in self.wire.writes], ['POST', 'PATCH'])
-
-    def restart(self):
-        path, config = self.store.path, self.store.config
-        cookies = self.client.cookies
-        self.session.close()
-        self.open_session(path, config)
-        self.client.cookies.update(cookies)
 
     def refused_update(self, *, legacy):
         self.add_note()

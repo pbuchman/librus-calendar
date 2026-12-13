@@ -71,7 +71,9 @@ class CalendarComparisonTests(unittest.TestCase):
         prune_state(self.store, current=NOW, apply=True)
         self.assertTrue(self.store.list_events()[0]['snapshot']['_content_pruned'])
         for page in self.pages():
-            self.assertIn('<strong>Opis</strong> wcześniejsza treść niedostępna → Druga brama', page)
+            self.assertIn('Opis pozostanie bez zmian', page)
+            self.assertNotIn('<strong>Opis</strong>', page)
+            self.assertNotIn('→ Druga brama', page)
             self.assertNotIn('Zbiórka', page)
             self.assertNotIn('librus-calendar:', page)
 
@@ -95,7 +97,9 @@ class CalendarComparisonTests(unittest.TestCase):
             self.store.db.execute("UPDATE messages SET sent_at='2026-08-15T10:00:00+02:00' WHERE id='1'")
         prune_state(self.store, current=NOW, apply=True)
         for page in self.pages():
-            self.assertIn('wcześniejsza treść niedostępna → Druga brama', page)
+            self.assertIn('Zapis jest zablokowany', page)
+            self.assertNotIn('<strong>Opis</strong>', page)
+            self.assertNotIn('→ Druga brama', page)
             self.assertNotIn('Spotkanie przy wejściu', page)
 
     def test_manual_change_is_visible_and_bound_to_update_and_cancel(self):
