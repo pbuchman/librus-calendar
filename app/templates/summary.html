@@ -21,7 +21,7 @@
                            'running':'Sprawdzanie trwa. Wyniki pojawią się po zakończeniu.'}[result] }}</p>
   {% elif status.last_error %}<p class="warning">Ostatnie sprawdzenie nie powiodło się. Sprawdź diagnostykę.</p>{% endif %}
   {% if live.freshness.fetch == 'disabled' %}<p class="warning">Pobieranie danych jest wyłączone.</p>
-  {% elif live.timer == 'unconfirmed' %}
+  {% elif 'timer_unconfirmed' in live.warnings %}
     <p class="warning">Brak potwierdzenia planowego uruchomienia o {{ live.planned|wall_time }}.</p>
   {% endif %}
   {% if status.writes_paused %}<p class="warning">Zapisy do kalendarza są wstrzymane. Pobieranie ma osobny harmonogram.</p>{% endif %}

@@ -416,6 +416,33 @@ class ReviewRetentionTests(unittest.TestCase):
         self.reopen()
         self.assertEqual(self.store.get_proposal(self.pid)['status'], 'ignored')
 
+    def test_repaired_review_supports_current_form_and_rejects_replay(self):
+        from fastapi.testclient import TestClient
+        from app.web import create_app
+        from test_review_forms import ProposalInputs
+        with self.store.db:
+            self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))
+        self.reopen()
+        self.assertFalse(self.store.review_snapshot(self.pid)['_stale'])
+        client = self.enterContext(TestClient(
+            create_app(self.store, lambda: None, config=TEST_CONFIG, allow_local=True, now=lambda: NOW),
+            client=('127.0.0.1', 1234)))
+        page = client.get('/review')
+        endpoint = '/proposals/' + self.pid
+        fields = ProposalInputs(endpoint, page.text).fields
+        self.assertEqual(fields['start'], '')
+        self.assertTrue(fields['expected_revision'])
+        fields.update(action='approve', title='Koło językowe', start='2030-03-04', all_day='true')
+        for status in (303, 409):
+            response = client.post(endpoint, data=fields, headers={'origin': 'http://testserver'}, follow_redirects=False)
+            self.assertEqual(response.status_code, status)
+        self.reopen()
+        self.assertTrue(self.store.get_proposal(self.pid)['user_approved'])
+        self.assertEqual(self.store.get_proposal(self.pid)['start'], '2030-03-04')
+        self.store.set_writes_paused(False)
+        operation, = self.store.queue_operations(NOW)
+        self.assertEqual(operation['event']['start']['date'], '2030-03-04')
+
     def test_changed_source_or_conflicting_decision_cannot_restore_review(self):
         with self.store.db:
             self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))

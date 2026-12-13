@@ -1,6 +1,8 @@
 // Screenshot the actual local app. No remote sites, accounts or model calls.
-const [baseURL, output, calendarFile, qaOutput, playwrightModule, browserExecutable] = process.argv.slice(2);
+const [baseURL, output, calendarFile, qaOutput, playwrightModule, browserExecutable, scenario='default'] = process.argv.slice(2);
 const {chromium} = require(playwrightModule);
+const {checkAgenda} = require('./agenda_checks.cjs');
+const {pathToFileURL} = require('node:url');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -64,14 +66,15 @@ async function testLateSummary(page) {
 (async () => {
   const browser = await chromium.launch({headless:true, ...(browserExecutable ? {executablePath:browserExecutable} : {channel:'chromium'})});
   try {
-    const page = await browser.newPage({viewport:{width:1440,height:1080}, deviceScaleFactor:1});
+    assert.match(baseURL, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const page = await browser.newPage({viewport:{width:1440,height:1080}, deviceScaleFactor:1, hasTouch:true});
     const errors = [];
     const blockedRequests = [];
     page.on('pageerror', error => errors.push(String(error)));
-    page.on('console', message => { if(message.type()==='error') errors.push(message.text()); });
+    page.on('console', message => { if(message.type()==='error') errors.push({url:message.location().url, text:message.text()}); });
     await page.route('**/*', route => {
       const url = route.request().url();
-      if(url.startsWith(baseURL+'/') || url.startsWith('file://')) return route.continue();
+      if(url.startsWith(baseURL+'/') || url === pathToFileURL(calendarFile).href) return route.continue();
       blockedRequests.push(url);
       return route.abort();
     });
@@ -80,6 +83,10 @@ async function testLateSummary(page) {
     if(await page.title() !== 'Agenda | Szkolny terminarz') throw Error('Wrong app page identity');
     await page.getByText('Demo — dane fikcyjne / fictional data', {exact:true}).waitFor();
     await page.getByRole('heading',{name:'Najbliższe terminy',exact:true}).waitFor();
+    if (scenario !== 'default') {
+      return await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests,
+                                      scratch:path.dirname(calendarFile)});
+    }
     await testLateSummary(page);
     await page.goto(baseURL+'/messages');
     await page.getByRole('heading',{name:'Wiadomości',exact:true}).waitFor();
@@ -102,6 +109,15 @@ async function testLateSummary(page) {
     await page.screenshot({path:path.join(output,'message-detail.png'),fullPage:true});
     await page.getByRole('link',{name:/^Decyzje/}).click();
     await page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true}).waitFor();
+    const evidence = page.locator('article.proposal').filter({
+      has:page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true})
+    }).locator('details.evidence');
+    const quote = evidence.locator('blockquote').filter({hasText:'Udział jest dobrowolny i wymaga zapisu przez rodzica.'});
+    await evidence.locator('summary').click();
+    assert.ok(await quote.isVisible());
+    await evidence.locator('summary').click();
+    await page.evaluate(()=>window.scrollTo(0,0));
+    assert.equal(await page.locator('blockquote').evaluateAll(items=>items.some(e=>!e.textContent.trim())),false);
     await page.screenshot({path:path.join(output,'extracurricular-review.png'),fullPage:false});
     await page.locator('article.proposal').filter({has:page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true})}).getByRole('button',{name:/^Zatwierdź termin, Dodatkowe warsztaty/}).click();
     const proposals = await (await page.request.get(baseURL+'/api/proposals')).json();
@@ -111,7 +127,7 @@ async function testLateSummary(page) {
     if(await offer.locator('input[type=radio]:checked').count()) throw Error('Offer preselects a date');
     if(!await offer.getByRole('radio').first().isDisabled()) throw Error('Past option selectable');
     await offer.getByRole('radio').nth(1).check();
-    await offer.getByRole('button',{name:'Dodaj wybrany termin',exact:true}).click();
+    await offer.getByRole('button',{name:/^Dodaj wybrany termin, Szkolenie pierwszej pomocy, pozycja /}).click();
     await page.goto(baseURL+'/messages/demo-training-choice');
     await page.getByText('Wybrano termin',{exact:true}).waitFor();
     if(await page.getByRole('radio').count()) throw Error('Closed offer still selectable');
@@ -145,10 +161,10 @@ async function testLateSummary(page) {
     await mobile.getByText('Wybrano termin',{exact:true}).waitFor();
     if(await mobile.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth)) throw Error('Mobile horizontal overflow');
     await mobile.screenshot({path:path.join(qaOutput,'mobile-detail.png'),fullPage:true});
-    await page.goto('file://'+calendarFile);
+    await page.goto(pathToFileURL(calendarFile).href);
     await page.getByText('Demo — dane fikcyjne / fictional data',{exact:true}).waitFor();
     await page.screenshot({path:path.join(output,'calendar-week.png'),fullPage:true});
-    if(errors.length) throw Error('Browser errors: '+errors.join('\n'));
+    if(errors.length) throw Error('Browser errors: '+JSON.stringify(errors));
     if(blockedRequests.length) throw Error('Unexpected remote requests attempted: '+blockedRequests.join('\n'));
     fs.writeFileSync(path.join(qaOutput,'checks.json'),JSON.stringify({
       browser:browser.version(),desktop:[1440,1080],mobile:[390,844],

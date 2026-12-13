@@ -165,6 +165,28 @@ class OfferWebTests(unittest.TestCase):
         self.assertIn('>Odrzuć całą ofertę</button>', page)
         self.assertEqual(self.submit({'decision':'reject'}).status_code, 303)
 
+    def test_stale_group_form_shows_saved_selection_and_link_to_complete_offer(self):
+        self.assertEqual(self.submit({'decision':'select', 'proposal_id':'option1'}).status_code, 303)
+        retry = self.submit({'decision':'select', 'proposal_id':'option2'})
+        self.assertEqual(retry.status_code, 409)
+        self.assertIn('Wybrano termin', retry.text)
+        self.assertIn('09.03.2030, 10:00', retry.text)
+        self.assertIn('href="/messages/m1#detail">Sprawdź aktualny stan oferty', retry.text)
+        self.assertEqual(self.store.group['selected_proposal_id'], 'option1')
+
+    def test_stale_rejected_offer_does_not_invite_a_second_choice(self):
+        self.assertEqual(self.submit({'decision':'reject'}).status_code, 303)
+        retry = self.submit({'decision':'select', 'proposal_id':'option1'})
+        self.assertEqual(retry.status_code, 409)
+        self.assertIn('Odrzucono całą ofertę', retry.text)
+        self.assertNotIn('type="radio"', retry.text)
+        self.assertIsNone(self.store.group['selected_proposal_id'])
+
+    def test_offer_buttons_are_named_for_their_specific_card(self):
+        review = self.client.get('/review').text
+        self.assertIn('aria-label="Dodaj wybrany termin, Szkolenie demo, pozycja ', review)
+        self.assertIn('aria-label="Odrzuć całą ofertę, Szkolenie demo, pozycja ', review)
+
     def test_stale_offer_has_no_decision_controls(self):
         self.store.group['stale'] = True
         page = self.client.get('/review').text

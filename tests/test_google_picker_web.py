@@ -240,6 +240,31 @@ class GooglePickerWebTests(unittest.TestCase):
         self.assertEqual(self.post('/sync').status_code,303)
         self.assertEqual(self.sync,['request'])
 
+    def test_denied_and_cancelled_picker_leave_calendar_unbound(self):
+        state = self.start_callback()
+        refusal = self.client.get('/integrations/google/callback', params={'state': state, 'error': 'access_denied'},
+                                  follow_redirects=False)
+        self.assertEqual(refusal.status_code, 303)
+        failed = self.page(refusal.headers['location'])
+        self.assertIn('Nie udało się dokończyć połączenia', failed.text)
+        self.assertNotIn('access_denied', failed.text)
+        self.assertFalse(self.oauth_fixture.calls)
+        self.assertIsNone(self.oauth_fixture.binding)
+        state = self.start_callback()
+        self.assertEqual(self.callback(state).status_code, 303)
+        choosing = self.page()
+        self.assertIn('Wybierz kalendarz', choosing.text)
+        self.assertIn('id="calendar-hint"', choosing.text)
+        browser = self.client.cookies[self.oidc_name]
+        choice = self.oauth_fixture.grants.panel(OWNER, browser).calendars[0].choice
+        self.assertEqual(self.post('/integrations/google/cancel', origin='http://localhost').status_code, 403)
+        self.assertEqual(self.post('/integrations/google/cancel').status_code, 303)
+        self.assertEqual(self.oauth_fixture.grants.panel(OWNER, browser).status, 'unconnected')
+        self.assertEqual(self.post('/integrations/google/preview', {'calendar': choice}).status_code, 303)
+        self.assertNotIn('Potwierdź ten kalendarz', self.page().text)
+        self.assertIsNone(self.oauth_fixture.binding)
+        self.assertFalse(self.sync)
+
     def test_callback_upstream_error_and_duplicate_parameters_sanitized(self):
         state=self.start_callback()
         duplicate=self.client.get('/integrations/google/callback',

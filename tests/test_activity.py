@@ -200,6 +200,40 @@ class ActivityTests(unittest.TestCase):
                          (readback, 'fictional-event', oid))
         self.assertEqual(self.facts('human_decision'), [])
 
+    def test_expiry_removes_quotes_then_counters_but_keeps_confirmed_future_choice(self):
+        from app.agenda_view import read_agenda
+        from app.data_admin import prune_state
+        from test_core import QUOTE, message, proposal
+        self.store.save_message(message(sent_at=self.stamp))
+        choice, = self.store.save_proposals('1', [proposal(needs_review=True)], NOW)
+        self.store.resolve_proposal(choice['id'], 'approve', current=NOW)
+        self.store.set_writes_paused(False)
+        operation, = self.store.queue_operations(NOW)
+        oid = operation['operation_id']
+        self.assertTrue(self.store.claim_operation(oid))
+        self.store.record_result(oid, dict(status='applied', event_id='demo-trip',
+                                           snapshot=dict(operation['event'], id='demo-trip')))
+        for days, seconds, text, activity_present in ((30, 0, True, True), (30, 1, False, True),
+                                                      (90, 0, False, True), (90, 1, False, False)):
+            with self.subTest(days=days, seconds=seconds):
+                at = NOW.astimezone(timezone.utc) + timedelta(days=days, seconds=seconds)
+                self.clock.return_value = at.isoformat()
+                prune_state(self.store, apply=True, current=at)
+                self.store.start_sync_run()
+                self.store.close()
+                self.store = AppStore(self.path, config=TEST_CONFIG)
+                view = read_agenda(self.store, at=at)
+                case, = view['upcoming']
+                self.assertEqual(case['delivery'], 'confirmed')
+                self.assertEqual(case['decision'], 'approve')
+                self.assertEqual(QUOTE in str(view), text)
+                self.assertEqual(bool(case['evidence']), text)
+                self.assertEqual(len(self.facts('create')), int(activity_present))
+                self.assertEqual(len(self.facts('human_decision')), int(activity_present))
+                self.assertTrue(self.store.get_proposal(choice['id'])['user_approved'])
+                self.assertEqual(len(self.store.list_events()), 1)
+                self.assertEqual(self.store.queue_operations(at), [])
+
     def test_link_records_support_without_new_calendar_effect(self):
         self.announcement('Potrzebne materiały.')
         snapshot, checkpoint = self.incremental()

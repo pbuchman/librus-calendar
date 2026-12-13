@@ -4,7 +4,7 @@
 
 Uruchom `scripts/ui_fixture.py` Pythonem ze środowiska wirtualnego projektu i otwórz `http://127.0.0.1:8795`. W razie potrzeby użyj `--port 8796`. Serwer nasłuchuje tylko lokalnie, tworzy nową tymczasową bazę SQLite i usuwa ją po zamknięciu. Korzysta z jawnej konfiguracji i ustalonego zegara, ignorując prywatną konfigurację, katalog domowy i nadpisania kont przez zmienne środowiskowe. Nie tworzy klienta Librusa, modelu Codex, połączenia Google Calendar, synchronizacji systemd ani zewnętrznego zapisu.
 
-Wszyscy nauczyciele, wiadomości i wyniki analizy są fikcyjni. Zegar wskazuje **6 marca 2030, 10:15 Europe/Warsaw**. Wyświetlany sukces, kopie wydarzeń, cytaty i pochodzenie analizy są danymi demo, a nie dowodem działania usług. Każdy zrzut zawiera widoczne **„Demo — dane fikcyjne / fictional data”**.
+Wszyscy nauczyciele, wiadomości i wyniki analizy są fikcyjni. W wariancie domyślnym zegar wskazuje **6 marca 2030, 10:15 Europe/Warsaw**. Wyświetlany sukces, kopie wydarzeń, cytaty i pochodzenie analizy są danymi demo, a nie dowodem działania usług. Każdy zrzut zawiera widoczne **„Demo — dane fikcyjne / fictional data”**.
 
 | Zrzut | Źródło |
 | --- | --- |
@@ -49,3 +49,32 @@ Sprawdzają brak odszukiwania konfiguracji/domowego katalogu oraz tworzenia rzec
 ## Widoki źródeł i agendy
 
 `/sources` filtruje fikcyjne wiadomości, ogłoszenia i terminarz oraz pokazuje jedno działanie ze wszystkimi źródłami. `/preview` zawiera jeden przygotowany plan agendy: nowe opcjonalne przypomnienie, jedną wycieczkę potwierdzoną trzema źródłami i zachowane odrzucenie. Pokazuje czas zebrania zapisanych źródeł i informuje, że bieżąca aktualność wymaga sprawdzenia przy synchronizacji. Nie ma formularza zatwierdzania/aktywacji ani wywołania modelu. Załączniki są oznaczane i nie są pobierane. Fixture sprawdza prezentację i lokalne decyzje; nie potwierdza działania dostawcy, zbierania źródeł ani produkcji.
+
+## Sprawdź agendę i historię synchronizacji
+
+Uruchom `.venv/bin/python scripts/ui_fixture.py --port 8796 --scenario audit` i otwórz [lokalne demo](http://127.0.0.1:8796). Zacznij od najbliższego terminu, otwórz jego źródło i wróć do listy. W sekcji **Decyzje** zmień godzinę i spróbuj opuścić formularz. Zatrzymaj własny proces klawiszami Ctrl+C przed zmianą wariantu.
+
+| Wariant | Co można sprawdzić |
+| --- | --- |
+| `default` | Wiadomości, podgląd planu oraz oferta szkolenia z trzema terminami. |
+| `audit` | 52 materiały, sześć potwierdzonych wpisów, pięć działań w czterech zadaniach i sprawa bez daty. |
+| `empty` | Pusta agenda, brak podglądu i 24 udane próby bez zmian. |
+| `failure` | Awaria, odzyskanie dostępu, niepewny wynik zapisu i konflikt po wyborze terminu w ofercie „Pracownia A”. |
+| `history` | Druga strona decyzji, różne zakresy historii, zmiana czasu i ręczna próba po brakującym uruchomieniu planowym. |
+
+Poza wariantem `default` przycisk **Sprawdź teraz** przesuwa zegar demo o sekundę i wykonuje lokalną próbę z atrapą kalendarza. Możesz wstrzymać zapisy i sprawdzić, które skutki czekają na wznowienie. Zmiany znikają po zamknięciu procesu.
+
+Aby sprawdzić wszystkie warianty i zachować obrazy poza repozytorium, uruchom poniższe polecenia.
+
+```sh
+QA="$(mktemp -d)"
+npm install --prefix "$QA/tools" playwright
+"$QA/tools/node_modules/.bin/playwright" install chromium
+for variant in default audit empty failure history; do
+  .venv/bin/python scripts/render_demo.py --port 8796 --scenario "$variant" \
+    --playwright-module "$QA/tools/node_modules/playwright" \
+    --output "$QA/$variant/images" --qa-output "$QA/$variant/proof" || exit 1
+done
+```
+
+Jeśli masz już Chrome, pomiń pobieranie Chromium i dodaj do wywołania generatora `--browser-executable "/ścieżka/do/Chrome"`. Raporty i zrzuty znajdziesz w `$QA/<wariant>/proof`. Generator sprawdza m.in. fokus, kontrast, trafianie w kontrolki, powrót do listy i powtórzenie decyzji. Blokuje próby połączeń poza lokalnym serwerem. Widok wyboru kalendarza Google korzysta z właściwego szablonu z fikcyjnymi danymi. Odpowiedzi formularzy Google sprawdza osobno `.venv/bin/python -m unittest discover -s tests -p test_google_picker_web.py` z atrapą. Te próby nie wymagają konta, nie sprawdzają działania usług zewnętrznych i nie zastępują odbioru na urządzeniu fizycznym.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import AppConfig
 from app.core import AppStore
 from app.web import create_app
+from scripts.agenda_fixture import SCENARIOS, fixed_time, make_synthetic_sync, scenario_time, seed_acceptance
 
 DEMO_NOW = datetime(2030, 3, 6, 10, 15, tzinfo=ZoneInfo('Europe/Warsaw'))
 DEMO_STAMP = DEMO_NOW.isoformat()
@@ -59,8 +60,19 @@ CALENDAR_EVENTS = [
 ]
 
 
-def seed_store(path: Path) -> AppStore:
+def seed_store(path: Path, scenario='default') -> AppStore:
     """Explicit demo DB/config; no home configuration or external clients."""
+    if scenario != 'default':
+        now = scenario_time(scenario)
+        with fixed_time(now - timedelta(days=45)):
+            store = AppStore(path, config=DEMO_CONFIG)
+        try:
+            with fixed_time(now):
+                seed_acceptance(store, scenario, now)
+            return store
+        except Exception:
+            store.close()
+            raise
     with patch('app.core.utcnow', return_value=DEMO_STAMP):
         return _seed_store(path)
 
@@ -203,25 +215,32 @@ def seed_sources(store):
                          ('demo-agenda-preview','synthetic-demo-snapshot',json.dumps(plan),json.dumps(metadata),'preview',DEMO_STAMP))
 
 
-def make_demo_app(store: AppStore, port=8795):
-    return create_app(store, sync_request=lambda: None, config=DEMO_CONFIG, allow_local=True,
-                      hosts={f'127.0.0.1:{port}', f'localhost:{port}', 'testserver'},
-                      demo_mode=True, now=lambda: DEMO_NOW)
+def make_demo_app(store: AppStore, port=8795, scenario='default'):
+    sync = make_synthetic_sync(store, scenario, scenario_time(scenario))
+    with patch.dict('os.environ', {'LIBRUS_SYNC_MINUTE': '0' if scenario == 'default' else '15'}):
+        app = create_app(store, sync_request=sync, config=store.config, allow_local=True,
+                         hosts={f'127.0.0.1:{port}', f'localhost:{port}', 'testserver'},
+                         demo_mode=True, now=lambda: sync.now)
+    app.state.demo_time = lambda: sync.now.astimezone(timezone.utc).isoformat()
+    return app
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8795)
+    parser.add_argument('--scenario', choices=SCENARIOS, default='default')
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error('Use an unprivileged local port between 1024 and 65535.')
     import uvicorn
     with tempfile.TemporaryDirectory(prefix='librus-public-demo-') as directory:
-        store = seed_store(Path(directory) / 'state.sqlite3')
+        store = seed_store(Path(directory) / 'state.sqlite3', args.scenario)
         try:
             print(f'{DEMO_LABEL}\nOffline demo: http://127.0.0.1:{args.port}', flush=True)
-            uvicorn.run(make_demo_app(store, args.port), host='127.0.0.1', port=args.port,
-                        proxy_headers=False, access_log=False, log_level='warning')
+            app = make_demo_app(store, args.port, args.scenario)
+            with patch('app.core.utcnow', side_effect=app.state.demo_time):
+                uvicorn.run(app, host='127.0.0.1', port=args.port,
+                            proxy_headers=False, access_log=False, log_level='warning')
         finally:
             store.close()
 

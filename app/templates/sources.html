@@ -41,7 +41,7 @@
     <section aria-label="Wynik analizy">
       <h3>{{ s.result }}</h3>
       {% if s.analyzed_at %}<p>Ostatnia analiza {{ s.analyzed_at|human_date }}</p>{% endif %}
-      {% if s.reason|default('', true)|trim %}<p>{{ reasons.get(s.reason,s.reason) }}</p>{% endif %}
+      {% if s.reason|default('', true)|trim %}<p>{{ reason_label(s.reason) }}</p>{% endif %}
       {% if s.cases %}<h3>Powiązane sprawy</h3>
         <ul class="related">
         {% for case in s.cases %}
@@ -49,7 +49,7 @@
             <a data-open-action="{{ case.id }}" href="{{ link('/actions', case.id, source=s.id, via=section, kind=source_kind, offset=source_offset, anchor='detail') }}">{{ case.title|title_text }}</a>
             <p>{{ case|when }}</p><span class="state {{ case.delivery }}">{{ case|delivery }}</span>
             {% if case.decision_url %}<a data-decision="{{ case.id }}" href="{{ case.decision_url }}"
-              aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}">Otwórz decyzję</a>{% endif %}
+              aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}
           </li>
         {% endfor %}
         </ul>

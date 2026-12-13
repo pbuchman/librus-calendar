@@ -37,8 +37,6 @@ def agenda_integrity() -> str:
     data = (ROOT / 'static' / 'agenda.js').read_bytes()
     return 'sha256-' + base64.b64encode(hashlib.sha256(data).digest()).decode('ascii')
 
-
-
 REVIEW_PAGE_SIZE = 100
 SOURCE_KINDS = {'message': 'Wiadomości', 'announcement': 'Ogłoszenia',
                 'school_event': 'Terminarz', 'substitution': 'Zastępstwa'}
@@ -233,7 +231,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                                  title_text=panel.display_title, delivery=panel.delivery,
                                  row_id=panel.row_id)
     templates.env.globals.update(link=panel.link, day_heading=panel.day_heading, source_kinds=SOURCE_KINDS,
-                                 kinds=panel.KINDS, reasons=panel.REASONS, decisions=panel.DECISIONS,
+                                 kinds=panel.KINDS, reason_label=panel.reason_label, decisions=panel.DECISIONS,
                                  result_labels=panel.RESULT_LABELS, periods=panel.PERIOD_LABELS,
                                  metrics=panel.METRIC_LABELS, fact_labels=panel.FACT_LABELS,
                                  triggers=panel.TRIGGERS, fact_link=panel.fact_link, timeline_slots=panel.timeline_slots)
@@ -632,12 +630,12 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             revision = int(str(form.get('expected_revision', '')))
             group = store.get_proposal_group(group_id, current=decision_at)
             if not group or group['status'] != 'open' or group['stale'] or group['revision'] != revision:
-                return conflict(request)
+                return conflict(request, group_id=group_id)
             store.resolve_proposal_group(group_id, decision, proposal_id=proposal_id, expected_revision=revision, current=decision_at)
         except (ValueError, KeyError):
             active = store.get_proposal_group(group_id, current=decision_at)
             if not active or active['status'] != 'open' or active['stale']:
-                return conflict(request)
+                return conflict(request, group_id=group_id)
             raise HTTPException(400, 'Nie można zapisać tej decyzji. Odśwież ofertę i sprawdź dostępne terminy.') from None
         target = '/review'
         return_to = str(form.get('return_to', ''))
@@ -647,10 +645,10 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             target = '/messages/' + quote(str(group['message_id']), safe='')
         return RedirectResponse(target + '?notice=resolved', status_code=303)
 
-    def conflict(request, proposal_id=None):
-        latest = store.get_proposal(proposal_id) if proposal_id else None
+    def conflict(request, proposal_id=None, *, group_id=None):
+        # Resolve the submitted ID against the same snapshot as the refreshed queue.
         return page(request, section='review', status_code=409, extra={
-            'conflict': True, 'current_proposal': latest,
+            'conflict': True, 'proposal_id': proposal_id, 'group_id': group_id,
         })
 
     @application.post('/proposals/{proposal_id}')

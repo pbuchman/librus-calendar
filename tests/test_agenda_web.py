@@ -88,11 +88,13 @@ class AgendaWebTests(TestCase):
     def test_intentionally_empty_and_retained(self):
         self.store.save_message(dict(id='attachment', subject='Brak treści', text='   ', attachment_count=1))
         self.store.save_message(dict(id='short', subject='Bez treści', text=''))
+        self.store.save_message(dict(id='unavailable', subject='Brak pobrania', partial_fields=['text']))
+        self.store.fail_message('unavailable', 'fetch', 'fetch_failed')
         self.store.save_message(dict(id='old', subject='Stara treść', text='<script>private</script>'))
         with self.store.db as db:
             db.execute("UPDATE sources SET status='retained' WHERE upstream_id='old'")
         for mid, message in [('attachment', 'Załącznik nieanalizowany'), ('short', 'Brak treści'),
-                             ('old', 'Treść usunięto po okresie przechowywania')]:
+                             ('unavailable', 'Treść niedostępna.'), ('old', 'Treść usunięto po okresie przechowywania')]:
             with self.subTest(mid=mid):
                 html = self.client.get('/messages/' + mid).text
                 self.assertIn(message, html)
@@ -100,7 +102,7 @@ class AgendaWebTests(TestCase):
                 self.assertNotIn('<script>private</script>', html)
                 if mid == 'old':
                     self.assertNotIn('private&lt;', html)
-        self.assertEqual(len(self.page('/messages').attrs('data-message-row')), 11)
+        self.assertEqual(len(self.page('/messages').attrs('data-message-row')), 12)
 
     def test_equal_timeline_bins_include_gaps_and_the_last_real_run(self):
         home = self.page('/')
@@ -135,6 +137,13 @@ class AgendaWebTests(TestCase):
         for path in ('/activity/summary', '/static/style.css', '/static/agenda.js', '/api/events',
                      '/does-not-exist', '/sources/unknown'):
             self.assertIn("script-src 'none';", self.client.get(path).headers['content-security-policy'])
+
+    def test_legacy_message_added_does_not_imply_a_calendar_action(self):
+        for path in ('/messages/demo-bulletin', '/sources/message:demo-bulletin'):
+            with self.subTest(path=path):
+                text = self.client.get(path).text
+                self.assertIn('<h3>Przetworzono bez działania</h3>', text)
+                self.assertNotIn('<h3>Dodano</h3>', text)
 
     def test_period_members_and_scope(self):
         before = self.store.db.total_changes

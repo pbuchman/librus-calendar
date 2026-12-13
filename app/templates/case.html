@@ -31,7 +31,7 @@
   <header class="page-heading">
     <h1>{{ case.title|title_text }}</h1>
     {% if case.decision_url %}<a class="button" href="{{ case.decision_url }}" data-decision="{{ case.id }}"
-         aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}">Otwórz decyzję</a>{% endif %}
+         aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}
   </header>
   <p class="state {{ case.delivery }}">{{ case|delivery }}</p>
   {% if case.delivery == 'unknown' %}<p>Odpowiedź nie potwierdziła zapisu. Najpierw sprawdzimy wpis w kalendarzu.</p>
@@ -45,7 +45,7 @@
       {{ comparison(case, changes) }}
       {% if case.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
       <h2>Podstawa działania</h2>
-      <p>{{ reasons.get(case.reason, case.reason) if case.reason else 'Brak zapisanego uzasadnienia.' }}</p>
+      <p>{{ reason_label(case.reason) if case.reason else 'Brak zapisanego uzasadnienia.' }}</p>
       <p>Pewność: {{ case.confidence|source_label('confidence') }}</p>
       {% if case.decision %}<p>Zachowana decyzja rodzica: {{ decisions.get(case.decision,'zapisana') }}.</p>{% endif %}
       {% if case.preference_count %}<p>Automatyczny wybór na podstawie wcześniejszych decyzji. Liczba przykładów {{ case.preference_count }}.</p>
@@ -56,7 +56,7 @@
           <div class="history-entry">
             <h3>{{ previous.title|title_text }}</h3><p>{{ previous|when }}</p>
             <p>{{ decisions.get(previous.decision, 'Zastąpiono nowszą propozycją') }}</p>
-            {% if previous.reason %}<p>{{ reasons.get(previous.reason, previous.reason) }}</p>{% endif %}
+            {% if previous.reason %}<p>{{ reason_label(previous.reason) }}</p>{% endif %}
             {% for source in previous.sources %}
               {% if source.quote %}<blockquote>{{ source.quote }}</blockquote>{% endif %}
               {% if not source.version_matches %}<p>Poprzednia treść jest niedostępna.</p>{% endif %}

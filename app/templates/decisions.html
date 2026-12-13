@@ -8,17 +8,28 @@
   <section role="alert" class="error" tabindex="-1">
     <h2>Nie zapisano ponownie decyzji</h2>
     <p>Aktualny stan mógł się zmienić. Sprawdź najnowszą propozycję i jej źródła.</p>
-    {% if current_proposal %}
-      <p><strong>{{ current_proposal.title|title_text }}</strong> {{ {'pending':'Czeka na zapis', 'applied':'Zapisano', 'ignored':'Pominięto', 'review':'Wymaga sprawdzenia'}.get(current_proposal.status, 'Nieaktualna propozycja') }}</p>
-      {% set current_id = view.by_proposal.get(current_proposal.id) %}
-      {% if current_id in view.by_action %}<a href="{{ link('/actions', current_id, anchor='detail') }}">Sprawdź aktualny stan</a>{% endif %}
-    {% endif %}
+    {% set current = view.by_action.get(view.by_proposal.get(proposal_id)) %}
+    {% set offer = view.groups|selectattr('id', 'equalto', group_id)|first if group_id else none %}
+    {% if current %}
+      <p><strong>{{ current.title|title_text }}</strong> {{ current|delivery }}</p>
+      <a href="{{ link('/actions', current.id, anchor='detail') }}">Sprawdź aktualny stan</a>
+    {% elif offer %}
+      {% set selected = offer.members|selectattr('id', 'equalto', offer.selected_proposal_id)|first %}
+      {% if selected %}<p>Wybrano termin <strong>{{ selected.title|title_text }}</strong> {{ selected|when }}.</p>
+      {% elif offer.status == 'rejected' %}<p>Odrzucono całą ofertę.</p>
+      {% elif offer.stale or offer.status != 'open' %}<p>Ta wersja oferty jest nieaktualna.</p>
+      {% else %}<p>Oferta nadal czeka na decyzję. Sprawdź aktualne terminy.</p>{% endif %}
+      {% if offer.message_id in view.by_message %}
+        <a href="{{ link('/messages', offer.message_id, anchor='detail') }}">Sprawdź aktualny stan oferty</a>
+      {% endif %}
+    {% else %}<p>Brak aktualnego powiązania z tą propozycją.</p>{% endif %}
   </section>
 {% endif %}
 <div class="decisions">
   {% for card in cards %}
-    {% if card.type == 'group' %}{{ offer_card(card.group, 'review', card.anchor) }}
-    {% else %}{% set position = review_offset + loop.index %}{% set p = card.proposal %}{% include 'review.html' %}{% endif %}
+    {% set position = review_offset + loop.index %}
+    {% if card.type == 'group' %}{{ offer_card(card.group, 'review', card.anchor, position) }}
+    {% else %}{% set p = card.proposal %}{% include 'review.html' %}{% endif %}
   {% else %}
     <div class="empty">
       <h2>{{ 'Brak kart na tej stronie' if review_count else 'Brak otwartych decyzji' }}</h2>

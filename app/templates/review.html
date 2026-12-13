@@ -21,7 +21,7 @@
     <a href="{{ link('/actions', case.id, anchor='detail') }}">Szczegóły sprawy</a>
   </div>
   {% if case.past %}<p class="warning">Termin już minął. Sprawdź datę przed podjęciem decyzji.</p>{% endif %}
-  <p>{{ reasons.get(case.reason, case.reason) if case.reason else 'Brak zapisanego uzasadnienia. Sprawdź źródła.' }}</p>
+  <p>{{ reason_label(case.reason) if case.reason else 'Brak zapisanego uzasadnienia. Sprawdź źródła.' }}</p>
   {% if case.current or p.kind in ('update','cancel') %}{{ comparison(case, card.changes) }}{% endif %}
   <details class="evidence">
     <summary>Źródła i cytaty ({{ case.sources|length }})</summary>

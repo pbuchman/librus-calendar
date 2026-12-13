@@ -104,7 +104,12 @@
   matchMedia('(orientation: portrait)').addEventListener('change', () => {
     const active = document.activeElement;
     if (active && active !== document.body) {
-      requestAnimationFrame(() => active.scrollIntoView({block: 'nearest'}));
+      // A tall article can straddle both viewport edges. "nearest" then
+      // leaves its heading off-screen even when the article itself has focus.
+      const block = active.matches('article:target') ? 'start' : 'nearest';
+      requestAnimationFrame(() => {
+        if (document.activeElement === active) active.scrollIntoView({block});
+      });
     }
   });
 

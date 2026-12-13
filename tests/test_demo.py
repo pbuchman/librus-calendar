@@ -117,5 +117,147 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(DEMO_NOW.year, 2030)
 
 
+class AcceptanceDemoTests(unittest.TestCase):
+    def fixture(self, scenario):
+        from contextlib import closing
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        store = self.enterContext(closing(seed_store(Path(directory) / 'temporary.sqlite3', scenario=scenario)))
+        app = make_demo_app(store, scenario=scenario)
+        client = self.enterContext(TestClient(app, client=('127.0.0.1', 50000)))
+        self.assertEqual(client.get('/').status_code, 200)
+        return store, client
+
+    def post(self, client, path, **values):
+        return client.post(path, data={'csrf': client.cookies['librus_csrf'], **values},
+                           headers={'origin': 'http://testserver'}, follow_redirects=False)
+
+    def test_fixture_is_offline_and_repeatable(self):
+        from app.agenda_view import read_agenda
+        blocked = []
+        for target in ('app.config.load_config', 'app.web.load_config', 'pathlib.Path.home',
+                       'legacy_codex_runtime.CodexRuntime', 'app.librus_client.LibrusClient',
+                       'app.google_calendar.GoogleCalendarReader', 'app.google_calendar.GoogleCalendarWriter',
+                       'requests.sessions.Session.request'):
+            blocked.append(self.enterContext(patch(target, side_effect=AssertionError(target))))
+        snapshots = []
+        for _ in range(2):
+            store, client = self.fixture('audit')
+            from scripts.agenda_fixture import scenario_time
+            view = read_agenda(store, at=scenario_time('audit'))
+            source_counts = [sum(s['kind'] == k for s in view['sources'])
+                             for k in ('message', 'announcement', 'school_event', 'substitution')]
+            self.assertEqual(source_counts, [15, 14, 13, 10])
+            self.assertEqual(len(store.list_sources()), 52)
+            self.assertIn('Treść niedostępna.', client.get('/messages/audit-9').text)
+            self.assertEqual(len(view['decisions']), 4)
+            self.assertEqual(len(view['positions']), 5)
+            self.assertEqual(len(view['undated']), 1)
+            self.assertFalse(view['issues'])
+            self.assertEqual(len(store.list_events()), 6)
+            self.assertTrue({'confirmed', 'pending', 'conflict', 'unknown', 'offer', 'review'} <=
+                            {item['delivery'] for item in view['upcoming']})
+            self.assertTrue(any(len(item['sources']) == 3 for item in view['upcoming']))
+            self.assertTrue(any(len(s['action_ids']) == 2 for s in view['messages']))
+            self.assertTrue(any(item['preference_count'] >= 2 for item in view['upcoming']))
+            self.assertEqual(client.get('/sources?offset=50').text.count('data-source-row='), 2)
+            snapshots.append([(c['id'], c['start'], c['delivery']) for c in view['upcoming']])
+        self.assertEqual(*snapshots)
+        self.assertEqual([call for target in blocked for call in target.mock_calls], [])
+
+    def test_renderer_refuses_an_occupied_port_before_starting_a_server_or_browser(self):
+        import socket
+        from scripts.render_demo import main
+        with socket.create_server(('127.0.0.1', 0)) as listener, tempfile.TemporaryDirectory() as directory:
+            port = listener.getsockname()[1]
+            with patch('sys.argv', ['render_demo.py', '--port', str(port), '--output', directory,
+                                    '--qa-output', directory]), patch('subprocess.Popen') as child:
+                with self.assertRaisesRegex(RuntimeError, 'port'):
+                    main()
+                child.assert_not_called()
+
+    def test_demo_clock_writes_utc_in_the_normal_store_format(self):
+        from datetime import timezone, timedelta
+        from scripts.agenda_fixture import scenario_time
+        _, client = self.fixture('audit')
+        stamp = scenario_time('audit').astimezone(timezone.utc)
+        self.assertEqual(client.app.state.demo_time(), stamp.isoformat())
+        self.assertEqual(self.post(client, '/sync').status_code, 303)
+        self.assertEqual(client.app.state.demo_time(), (stamp + timedelta(seconds=1)).isoformat())
+
+    def test_fixture_replay_cannot_duplicate_effect(self):
+        from app.review_form import form_values, revision_for
+        store, client = self.fixture('failure')
+        proposals = [p for p in store.list_proposals('review') if p['message_id'] == 'demo-decision']
+        self.assertEqual(len(proposals), 1)
+        proposal = store.review_snapshot(proposals[0]['id'])
+        fields = {k: v for k, v in form_values(proposal).items() if v}
+        if fields.get('all_day'):
+            fields['all_day'] = 'true'
+        fields.update(expected_revision=revision_for(proposal), action='approve')
+        path = '/proposals/' + proposal['id']
+        self.assertEqual(self.post(client, path, **fields).status_code, 303)
+        self.assertEqual(self.post(client, path, **fields).status_code, 409)
+        for _ in range(2):
+            self.assertEqual(self.post(client, '/sync').status_code, 303)
+            self.assertEqual(client.get('/').status_code, 200)
+        effects = store.db.execute("""SELECT f.kind FROM activity_facts f JOIN operations o ON f.related=o.id
+                                   WHERE o.proposal_id=? AND f.kind='create'""", (proposal['id'],)).fetchall()
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(sum(e['proposal_id'] == proposal['id'] for e in store.list_events()), 1)
+        self.assertEqual(self.post(client, path, **fields).status_code, 409)
+
+    def test_freshness_never_cries_missing_before_the_planned_minute_has_passed(self):
+        store, client = self.fixture('empty')
+        summary = client.get('/activity/summary')
+        self.assertNotIn('Brak potwierdzenia planowego uruchomienia', summary.text)
+        self.assertIn('Ostatni pełny sukces', summary.text)
+        self.assertEqual(store.status()['writes_paused'], False)
+
+    def test_archive_and_current_explanations_are_separate(self):
+        from app.agenda_view import read_agenda
+        from scripts.agenda_fixture import scenario_time
+        audit, client = self.fixture('audit')
+        view = read_agenda(audit, at=scenario_time('audit'))
+        learned, = [item for item in view['upcoming'] if item['preference_count']]
+        detail = client.get('/actions/' + learned['id']).text
+        self.assertNotIn('Automatic acceptance', detail)
+        self.assertIn('Liczba przykładów 2', detail)
+        self.assertNotIn('Zachowana decyzja rodzica', detail)
+        store, failure = self.fixture('failure')
+        changed, = [case for case in read_agenda(store, at=scenario_time('failure'))['upcoming']
+                    if case['title'].endswith('Wycieczka klasy')]
+        response = failure.get('/actions/' + changed['id'])
+        self.assertIn('Poprzednie wersje', response.text)
+        self.assertIn('odrzucono', response.text)
+        self.assertIn('Poprzednia treść jest niedostępna.', response.text)
+        self.assertIn('Organizator potwierdził wycieczkę w nowym terminie.', response.text)
+        self.assertEqual(len(changed['history']), 1)
+
+    def test_history_and_empty_have_independent_windows(self):
+        from app.activity_view import activity_view
+        from app.agenda_view import read_agenda
+        from app.web import REVIEW_PAGE_SIZE
+        store, client = self.fixture('history')
+        from scripts.agenda_fixture import scenario_time
+        now = scenario_time('history')
+        view = read_agenda(store, at=now)
+        self.assertGreater(len(store.list_events(limit=500)), 100)
+        self.assertGreater(len(view['decisions']), REVIEW_PAGE_SIZE)
+        self.assertIn('data-proposal-id=', client.get('/review?offset=100').text)
+        activity = activity_view(store, at=now, period='24h', sync_minute=15)
+        self.assertEqual([activity['counts'][k] for k in ('ok', 'message_new', 'message_processed',
+                          'announcement_new', 'create', 'update')], [24, 3, 3, 1, 2, 1])
+        self.assertEqual(len([r for r in activity['runs'] if not r['facts']]), 22)
+        self.assertEqual(activity['timer'], 'unconfirmed')
+        self.assertEqual(activity['last_attempt']['trigger'], 'manual')
+        self.assertFalse(activity['freshness']['stale'])
+        self.assertEqual(len(activity['runs']), 24)
+        empty, other = self.fixture('empty')
+        self.assertIn('Brak nadchodzących terminów', other.get('/').text)
+        self.assertIn('Nie ma jeszcze zapisanego podglądu', other.get('/preview').text)
+        self.assertEqual(empty.status()['events'], 0)
+        self.assertEqual(empty.status()['messages'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -92,8 +92,13 @@ def _sources(db):
                                 status=row['status'], attachment_count=0, metadata={}, deleted=False,
                                 retained=row['status'] == 'retained', first_seen=row['discovered_at'],
                                 observed=None, version=None, content_hash=None)
-        elif row['discovered_at']:
-            sources[sid]['first_seen'] = row['discovered_at']
+        else:
+            if row['discovered_at']:
+                sources[sid]['first_seen'] = row['discovered_at']
+            # A failed retry only updates messages. The mirrored row may
+            # still say pending or analyzed from the last successful fetch.
+            if row['status'] in ('fetch_failed', 'analysis_failed') and not sources[sid]['retained']:
+                sources[sid]['status'] = row['status']
     for source in sources.values():
         source['date'] = source.get('published_at') or source['first_seen']
         source['date_label'] = ('Opublikowano' if source.get('published_at') else

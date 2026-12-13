@@ -1,6 +1,7 @@
 """Polish presentation helpers for the server-rendered parent panel."""
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import re
 from urllib.parse import quote, urlencode
@@ -57,6 +58,20 @@ REASONS = {
     'Date or meaning needs confirmation.': 'Sprawdź datę i treść propozycji.',
     'Extra activity or unclassified participation requires confirmation.': 'Potwierdź udział w zajęciach.',
     'Past date: no calendar write.': 'Termin już minął.',
+    'Preference evidence does not authorize this action; human review required.':
+        'Dotychczasowe wybory nie wystarczą, żeby potwierdzić udział.',
+    'Existing human intent or external Calendar edit requires approval.':
+        'Sprawdź zmianę ze względu na wcześniejszą decyzję lub edycję w kalendarzu.',
+    'Potential existing duplicate requires review.': 'Sprawdź, czy taki wpis już istnieje.',
+    'Observed holiday window cannot shorten the existing Calendar interval automatically.':
+        'Krótszy okres wolny wymaga potwierdzenia.',
+    'Supporting current source text is unavailable.': 'Brak aktualnej treści źródła.',
+    'An exact owned Calendar target is required.': 'Nie udało się jednoznacznie ustalić wpisu w kalendarzu.',
+    'Calendar conflict requires manual review.': 'Sprawdź różnice wobec wpisu w kalendarzu.',
+    'Prior write must be reconciled before this change can be approved.':
+        'Przed zatwierdzeniem zmiany trzeba ustalić wynik poprzedniego zapisu.',
+    'Prior unknown write reconciled; confirm this newer source correction.':
+        'Potwierdzono wcześniejszy zapis. Sprawdź nową poprawkę ze źródła.',
     'Another alternative was chosen.': 'Wybrano inny termin.',
     'Entire offer rejected by the user.': 'Odrzucono całą ofertę.',
     'Target event is not owned by this application.': 'Nie można potwierdzić, że wpis należy do aplikacji.',
@@ -66,6 +81,17 @@ REASONS = {
     'This source already has an event; confirm whether this is a new date or an update.':
         'To źródło ma już wpis. Sprawdź, czy podano nowy termin.',
 }
+
+
+def reason_label(reason):
+    # Translate only known application annotations. Keep the recorded explanation verbatim.
+    value = re.sub(r'^Automatic acceptance from [0-9]+ independent future human choices\. ', '', reason)
+    for annotation, label in REASONS.items():
+        if value == annotation:
+            return label
+        if value.startswith(annotation + ' '):
+            return label + ' ' + value[len(annotation) + 1:]
+    return value
 
 
 def link(path, identity=None, *, anchor=None, **params):
@@ -191,8 +217,14 @@ def timeline_slots(data):
 
 
 def prepare_agenda(view, page_size):
-    for case in view['by_action'].values():
+    cases = view['by_action'].values()
+    repeats = Counter((c['title'], c['start']) for c in cases)
+    for case in cases:
         case['decision_url'] = review_url(view, case['id'], page_size)
+        case['source_hint'] = ''
+        if repeats[case['title'], case['start']] > 1:
+            case['source_hint'] = next((s['title'] for s in case['sources']
+                                        if s['version_matches'] and s.get('title')), '')
     for source in view['sources']:
         source['cases'] = [view['by_action'][aid] for aid in source['action_ids']]
         source['decisions'] = list(dict.fromkeys(c['decision_url'] for c in source['cases'] if c['decision_url']))
@@ -200,13 +232,15 @@ def prepare_agenda(view, page_size):
             outcome = 'Usunięto u źródła'
         elif source.get('retained'):
             outcome = 'Treść wygasła'
-        elif source['status'] in ('failed', 'analysis_failed', 'fetch_failed'):
+        elif source['status'] == 'fetch_failed':
+            outcome = 'Nie udało się pobrać wiadomości'
+        elif source['status'] in ('failed', 'analysis_failed'):
             outcome = 'Analiza niepełna'
         elif source['status'] in ('pending', 'fetch_pending', 'analysis_pending'):
             outcome = 'Czeka na analizę'
         elif source['decisions']:
             outcome = 'Do sprawdzenia'
-        elif source.get('outcome') in ('linked', 'enriched', 'added'):
+        elif source['kind'] != 'message' and source.get('outcome') in ('linked', 'enriched', 'added'):
             outcome = {'added': 'Dodano', 'linked': 'Powiązano', 'enriched': 'Uzupełniono'}[source['outcome']]
         elif any(c['delivery'] == 'missing' for c in source['cases']):
             outcome = 'Brak aktualnego powiązania'
