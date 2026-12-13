@@ -127,6 +127,8 @@ async function testLateSummary(page) {
     assert.equal(await page.locator('blockquote').evaluateAll(items=>items.some(e=>!e.textContent.trim())),false);
     await page.screenshot({path:path.join(output,'extracurricular-review.png'),fullPage:false});
     await page.locator('article.proposal').filter({has:page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true})}).getByRole('button',{name:/^Zatwierdź termin, Dodatkowe warsztaty/}).click();
+    // The redirected queue can still be parsing the script before its first form.
+    await page.waitForURL(baseURL+'/review?notice=resolved', {waitUntil:'domcontentloaded'});
     const proposals = await (await page.request.get(baseURL+'/api/proposals')).json();
     if(!proposals.some(p=>p.message_id==='demo-robotics' && p.status==='pending' && p.user_approved===true)) throw Error('Approval did not persist');
     const offer = page.locator('.offer-group');
