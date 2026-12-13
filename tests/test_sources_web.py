@@ -70,6 +70,8 @@ class SourcesWebTests(unittest.TestCase):
         self.assertIn('Obecny odczyt nie potwierdził tych godzin', page)
 
     def test_partial_coverage_and_scoped_recovery_are_visible(self):
+        from test_agenda_web import Markup
+
         status = self.store.status()
         status['collection'] = {'open': 1, 'coverage': {'school_event': {
             'complete': 9, 'partial': 1, 'skipped': 0, 'list_complete': False}}}
@@ -83,6 +85,10 @@ class SourcesWebTests(unittest.TestCase):
         for visible in ('Pełne: 9', 'Częściowe: 1', 'Liczba pozostałych pozycji nieznana',
                         'Liczba prób: 5', 'Otwórz źródło', 'Ostatnio odzyskane', 'calendar_detail_markup_invalid'):
             self.assertIn(visible, page)
+        links = [a.get('id') for a in Markup(page).attrs('href') if a['href'] == '/sources/s0']
+        self.assertEqual(len(links), 2)
+        self.assertTrue(all(links))
+        self.assertNotEqual(links[0], links[1])
 
     def test_source_pagination_and_filters_are_bounded(self):
         result = self.client.get('/api/sources?limit=100').json()

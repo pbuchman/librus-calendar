@@ -173,7 +173,7 @@ async function panelReturnChecks({scenario, page, get, visit, size, report, exam
     await check('current case', 'sample:conflict', '[role="alert"] a');
     await check('blocked offer', 'sample:conflict', '.proposal form a');
     await check('current offer', 'sample:offer-conflict', '[role="alert"] a');
-    await check('data gap', 'sample:gap', '#source-health a', {expand:'#source-health > summary'});
+    await check('data gap', 'sample:gap', '#source-health a', {expand:'#source-health > summary', count:2});
   }
 
   if (scenario === 'failure') {

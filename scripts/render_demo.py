@@ -117,7 +117,10 @@ def offline_panels(folder):
             gap = dict(kind='message', source_id=view['by_message']['audit-5'], blocking=True,
                        first_at=start.isoformat(), last_at=start.isoformat(), attempts=1,
                        code='fetch_failed', first_run='demo')
-            snapshot('gap', '/sources', gap_history=dict(open=[gap], recovered=[]))
+            recovered = dict(gap, first_at=(start - timedelta(days=2)).isoformat(),
+                             last_at=(start - timedelta(days=1)).isoformat(), recovered_at=start.isoformat())
+            del recovered['first_run']
+            snapshot('gap', '/sources', gap_history=dict(open=[gap], recovered=[recovered]))
 
 
 def main():
