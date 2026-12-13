@@ -266,6 +266,7 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
         start = date.fromisoformat(str(proposal['start']))
         end = start + timedelta(days=1) if temporal_kind in ('deadline', 'reminder') or not proposal['end'] else date.fromisoformat(str(proposal['end']))
         proposal['start'], proposal['end'] = start.isoformat(), end.isoformat()
+        valid_interval = end > start
         if due is not None:
             past = due.astimezone(timezone.utc) <= current.astimezone(timezone.utc)
         else:
@@ -274,11 +275,16 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
         if len(str(proposal['start'])) <= 10:
             raise ValueError('A timed event requires an explicit time; choose all_day for date-only events.')
         start = as_datetime(proposal['start'])
-        end = as_datetime(proposal['end']) if proposal['end'] else start + timedelta(hours=1)
+        # Warsaw repeats an hour in autumn and skips one in spring. The
+        # default duration is elapsed time, even if the wall clocks match.
+        start_utc = start.astimezone(timezone.utc)
+        end = (as_datetime(proposal['end']) if proposal['end'] else
+               (start_utc + timedelta(hours=1)).astimezone(WARSAW))
+        valid_interval = end.astimezone(timezone.utc) > start_utc
         proposal['default_duration'] = not bool(proposal['end']) or data.get('default_duration') is True
         proposal['start'], proposal['end'] = start.isoformat(), end.isoformat()
-        past = start <= current.astimezone(WARSAW)
-    if end <= start:
+        past = start_utc <= current.astimezone(timezone.utc)
+    if not valid_interval:
         raise ValueError('Event end must be after its start.')
     if past:
         proposal.update(status='ignored', review_reason='Past date: no calendar write.')
@@ -906,7 +912,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         body.update({field: after[field] for field in fields})
         start, end = body['start'], body['end']
         date_field = 'date' if 'date' in start else 'dateTime'
-        if date_field not in start or date_field not in end or as_datetime(end[date_field]) <= as_datetime(start[date_field]):
+        if (date_field not in start or date_field not in end
+                or as_datetime(end[date_field]).astimezone(timezone.utc) <= as_datetime(start[date_field]).astimezone(timezone.utc)):
             raise ValueError('The reviewed Calendar interval requires an explicit start and end correction.')
         history = history or {'event': operation['event'], 'result': result}
         operation.update(action='update', event_id=event_id, expected_fingerprint=result['fingerprint'],

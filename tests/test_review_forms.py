@@ -177,6 +177,34 @@ class ReviewFormTests(unittest.TestCase):
                 if clear:
                     self.assertNotIn('wiadomość nie podaje końca', queued['event']['description'])
 
+    def test_empty_end_uses_elapsed_hour_across_warsaw_clock_changes(self):
+        for start, expected in (('2030-03-31T01:30:00+01:00', '2030-03-31T03:30:00+02:00'),
+                                ('2030-10-27T02:30:00+02:00', '2030-10-27T02:30:00+01:00'),
+                                ('2030-10-27T02:30:00+01:00', '2030-10-27T03:30:00+01:00')):
+            with self.subTest(start=start):
+                store, client, _, endpoint, fields = self.prepare_form(start=start, end=start.replace(':30:', ':45:'))
+                response = self.submit(client, endpoint, {**fields, 'end': '', 'end_time': ''})
+                self.assertEqual(response.status_code, 303)
+                saved, = store.list_proposals()
+                queued, = store.queue_operations(NOW, direct_calendar=True)
+                first, last = (queued['event'][field]['dateTime'] for field in ('start', 'end'))
+                duration = datetime.fromisoformat(last) - datetime.fromisoformat(first)
+                self.assertEqual(duration.total_seconds(), 3600)
+                self.assertEqual((first, last), (start, expected))
+                self.assertEqual(saved['end'], expected)
+                self.assertIn('60 minut', queued['event']['description'])
+
+    def test_empty_all_day_end_still_uses_the_next_civil_day(self):
+        for start, expected in (('2030-03-31', '2030-04-01'), ('2030-10-27', '2030-10-28')):
+            with self.subTest(start=start):
+                store, client, _, endpoint, fields = self.prepare_form(start=start, end='2030-10-29', all_day=True)
+                response = self.submit(client, endpoint, {**fields, 'end': '', 'end_time': ''})
+                self.assertEqual(response.status_code, 303)
+                queued, = store.queue_operations(NOW, direct_calendar=True)
+                self.assertEqual(queued['event']['start'], {'date': start})
+                self.assertEqual(queued['event']['end'], {'date': expected})
+                self.assertNotIn('60 minut', queued['event']['description'])
+
     def test_moving_start_alone_recalculates_the_inferred_end(self):
         store, client, _, endpoint, fields = self.prepare_form()
         response = self.submit(client, endpoint, {**fields, 'start_time': '11:15'})
