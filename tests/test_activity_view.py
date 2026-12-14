@@ -95,6 +95,22 @@ class ActivityViewTests(unittest.TestCase):
         self.run_at(self.at, trigger='timer')
         self.assertNotIn('timer_unconfirmed', self.view()['warnings'])
 
+    def test_secondary_manual_or_ambiguous_launch_does_not_hide_a_missing_timer(self):
+        from app.cli import sync_trigger
+        from test_support import secondary_triggers
+
+        for offset, states in ((4, ('waiting', 'running')), (3, ('running', 'running'))):
+            with patch('subprocess.check_output', return_value=secondary_triggers(*states)):
+                origin = sync_trigger(True, 'librus-calendar-dev-sync.timer')
+            self.run_at(self.at - timedelta(minutes=offset), trigger=origin)
+        view = self.view()
+        self.assertIn('timer_unconfirmed', view['warnings'])
+        self.assertEqual(view['counts']['ok'], 2)
+        self.assertEqual([row['trigger'] for row in view['runs']], ['unknown', 'manual'])
+        with patch('subprocess.check_output', return_value=secondary_triggers('running', 'waiting')):
+            self.run_at(self.at, trigger=sync_trigger(True, 'librus-calendar-dev-sync.path'))
+        self.assertNotIn('timer_unconfirmed', self.view()['warnings'])
+
     def test_retention_advances_coverage_without_turning_history_into_zero(self):
         rid = self.run_at(self.at)
         with run_context(rid, preview=False):

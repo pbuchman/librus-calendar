@@ -1,6 +1,8 @@
 """Metadata is committed with its observed change, never inferred from fetch time."""
 from datetime import timedelta, timezone
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,7 +15,7 @@ from app.cli import sync_trigger
 from app.core import AppStore, digest
 from app.sync import SyncController
 from test_agenda import LEARNER, NOW, action, item, plan
-from test_support import TEST_CONFIG
+from test_support import TEST_CONFIG, secondary_triggers
 
 
 class ActivityTests(unittest.TestCase):
@@ -142,8 +144,10 @@ class ActivityTests(unittest.TestCase):
 
     def test_trigger_requires_positive_proof_and_context_is_reset(self):
         self.assertEqual(sync_trigger(True, 'librus-sync.timer'), 'timer')
-        self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.timer'), 'timer')
-        self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.path'), 'manual')
+        with patch('subprocess.check_output', return_value=secondary_triggers('running', 'dead')):
+            self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.timer'), 'timer')
+        with patch('subprocess.check_output', return_value=secondary_triggers('waiting', 'running')):
+            self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.path'), 'manual')
         self.assertEqual(sync_trigger(True, ''), 'unknown')
         self.assertEqual(sync_trigger(False, 'librus-sync.timer'), 'unknown')
         controller = SyncController(self.store)
@@ -157,6 +161,40 @@ class ActivityTests(unittest.TestCase):
         origin = self.store.db.execute('SELECT trigger,preview FROM activity_runs WHERE run_id=?',
                                        (controller.run_id,)).fetchone()
         self.assertEqual(tuple(origin), ('manual', 0))
+
+    def test_only_the_running_secondary_trigger_counts_even_with_stale_activation_details(self):
+        for timer, path, old_unit, expected in (
+                ('waiting', 'running', 'timer', 'manual'),
+                ('running', 'waiting', 'path', 'timer'),
+                ('running', 'dead', 'timer', 'timer'),  # persistent catch-up before enabling the path
+                ('dead', 'running', 'timer', 'manual'),
+                ('running', 'running', 'timer', 'unknown'),
+                ('running', 'running', 'path', 'unknown'),
+                ('waiting', 'waiting', 'timer', 'unknown'),
+                ('dead', 'dead', 'path', 'unknown')):
+            for timestamp in ('1', '9999999999999999'):
+                with (self.subTest(timer=timer, path=path, old_unit=old_unit, timestamp=timestamp),
+                      patch.dict(os.environ, {'TRIGGER_TIMER_REALTIME_USEC': timestamp}),
+                      patch('subprocess.check_output', return_value=secondary_triggers(timer, path))):
+                    self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.' + old_unit), expected)
+
+    def test_unavailable_or_inconsistent_trigger_state_is_not_timer_proof(self):
+        good = secondary_triggers('running', 'waiting')
+        for reply in ('', good.split('\n\n')[1], good + '\n' + good,
+                      good.replace('LoadState=loaded', 'LoadState=loaded\nLoadState=loaded'),
+                      good.replace('LoadState=loaded', 'invalid'), good.replace('sync.path', 'sync.socket'),
+                      good.replace('sync.service', 'other.service'), good.replace('loaded', 'not-found'),
+                      good.replace('ActiveState=active', 'ActiveState=inactive'), good.replace('waiting', 'failed')):
+            with self.subTest(reply=reply), patch('subprocess.check_output', return_value=reply):
+                self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.timer'), 'unknown')
+        for error in (OSError(), subprocess.CalledProcessError(1, 'systemctl'),
+                      subprocess.TimeoutExpired('systemctl', 2)):
+            with self.subTest(failure=type(error)), patch('subprocess.check_output', side_effect=error):
+                self.assertEqual(sync_trigger(True, 'librus-calendar-dev-sync.timer'), 'unknown')
+        with patch('subprocess.check_output', side_effect=AssertionError('not a secondary scheduled run')):
+            self.assertEqual(sync_trigger(True, 'librus-sync.timer'), 'timer')
+            self.assertEqual(sync_trigger(True, 'other.timer'), 'unknown')
+            self.assertEqual(sync_trigger(False, 'librus-calendar-dev-sync.path'), 'unknown')
 
     def incremental(self):
         return assemble_incremental_snapshot(self.store, {}, current=NOW,
