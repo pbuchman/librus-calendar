@@ -31,3 +31,6 @@ first run the read-only planning POC, then replace the old engine after its acce
 - Keep the application runtime explicitly configured as `gpt-6.1-sol/high` on both hosts. Worker selection does not change the planner or preference-learning model.
 - Show a failed POC's concrete bad input/output and narrow cause before changing it; use a few meaningful acceptance scenarios.
 - Keep real school data, credentials and deployment identifiers private; public examples are fictional. Read the installed Home Dev secrets policy for configuration/deployment. Do not create hourly Codex acceptance automations; keep the app hourly sync.
+
+Codex: On the first request of a new chat, use `set_thread_title` to set a concise Polish title.
+Format: `[Librus] Kontekst • Temat` (max 65 characters). Preserve manually assigned titles.
