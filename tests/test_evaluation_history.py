@@ -169,6 +169,19 @@ class HistoryTests(unittest.TestCase):
         for path in self.workspace.root.rglob('*.sqlite3'):
             self.assertNotIn(b'NEVER_KEEP_AFTER_YEAR',path.read_bytes())
 
+    def test_e03_day_end_gap_is_explicit_only_after_last_eligible_hour(self):
+        for minutes in (60, 59):
+            observed = END - timedelta(minutes=minutes)
+            self.archive.capture_version(source(upstream_id=str(minutes), original_proven=False,
+                                                published_at=observed.isoformat()), observed)
+        frozen = self.archive.freeze(START, END)
+        self.assertEqual(len(frozen['versions']), 2)  # retain both observations, not two due tasks
+        gap, = frozen['gaps']
+        self.assertEqual(gap['reason'], 'next_tick_outside_window')
+        self.assertEqual(gap['source_id'], frozen['versions'][1]['source']['id'])
+        self.assertEqual(gap['start'], frozen['versions'][1]['visible_at'])
+        self.assertEqual(datetime.fromisoformat(gap['end']), END)
+
     def test_e03_old_context_is_named_but_never_inserted_into_replay(self):
         self.archive.capture_version(source(published_at='2026-09-11',original_proven=True),END)
         m=self.archive.freeze(START,END)

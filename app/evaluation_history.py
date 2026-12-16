@@ -61,6 +61,16 @@ def _visibility(source, observed_at, first):
     return _stamp(observed_at), 'observation'
 
 
+def _last_tick(end):
+    return _stamp(end.astimezone(UTC) - timedelta(hours=1))
+
+
+def has_replay_input(manifest):
+    end = datetime.combine(date.fromisoformat(manifest['end']), time.min, WARSAW)
+    last = _last_tick(end)
+    return any(v['visible_at'] <= last and not v['source']['deleted'] for v in manifest['versions'])
+
+
 def _payload(source):
     row = {key: source.get(key) for key in SOURCE_FIELDS}
     for key in ('title', 'sender', 'text', 'url'):
@@ -218,6 +228,10 @@ class Archive:
                     continue
                 if row['visible'] >= _stamp(end):
                     continue
+                if row['visible'] > _last_tick(end):
+                    # It belongs to the archive, but the next scheduled cycle lies outside this period.
+                    gaps.append(dict(kind=source['kind'], source_id=source['id'],
+                                     reason='next_tick_outside_window', start=row['visible'], end=_stamp(end)))
                 day = str(datetime.fromisoformat(row['visible']).astimezone(WARSAW).date())
                 coverage[day][source['kind']] += 1
                 versions.append(dict(source=source, version=row['version'], fingerprint=row['fingerprint'],

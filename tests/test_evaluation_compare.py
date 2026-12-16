@@ -190,6 +190,22 @@ class CompareTests(unittest.TestCase):
         self.assertNotIn('user_approved',str(data))
         self.assertFalse(managed_reference(db,'other','2026-12-16T00:00:00+01:00')['events'])
 
+    def test_e12_missing_reference_revision_is_not_a_planner_failure(self):
+        from app.evaluation_report import attach_sources
+        entry = event('one')
+        key, value = entry['sources'][0]
+        manifest = {'versions':[dict(source=dict(id=key), version=1, fingerprint=digest(1),
+                                visible_at=entry['changed_at'])]}
+        for witnessed, count, excluded in ((value, 1, {}), ('b'*64, 0, {'missing_revision':1})):
+            data = result([]) | {'history':[dict(instant=entry['changed_at'],
+                         observations=[dict(id=key,version=1,content_hash=witnessed)])]}
+            report = compare({'A':data}, dict(events=[entry]), {},
+                             owner_facts=lambda c,r:attach_sources(c,r,manifest))
+            measured = report['profiles']['A']['reference']['missing']
+            self.assertEqual(measured['count'], count)
+            self.assertEqual(measured['denominator'], count)
+            self.assertEqual(measured['excluded'], excluded)
+
     def test_e17_source_at_each_change_never_uses_a_later_reappearance(self):
         from app.evaluation_report import attach_sources
         entry = event('one')

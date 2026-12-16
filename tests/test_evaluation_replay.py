@@ -153,6 +153,25 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(self.rows(run, 'choice')[0]['effect'], 'applied')
         self.assertIn('17:30', self.history(run)[0]['snapshot']['start']['dateTime'])
 
+    def test_e07_no_omission_before_replayed_source_but_missing_output_afterwards(self):
+        self.put(0.5)
+        first, _ = self.play(Fiction(lambda s: [item(s, 'review', review_change='create')]))
+        with first.owner(), first.store() as store:
+            row = store.db.execute("SELECT * FROM proposals").fetchone()
+            expected = row_candidate(row)
+        from app.evaluation_compare import _preferences
+        for offset, expected_status, omissions in ((45, 'source_unavailable', 0), (89, 'missing', 1)):
+            choice = dict(expected, actor='human', verified=True, kind='proposal', decision='approve',
+                          edits={}, action=expected['proposed'], key=digest(offset), reason=None,
+                          stamp=(START+timedelta(minutes=offset)).isoformat())
+            frozen = self.archive.freeze(START, END, choices=[choice])
+            empty, _ = self.play(Fiction(lambda s: [item(s, 'ignore', action=None)]), frozen)
+            prediction, = self.rows(empty, 'prediction')
+            self.assertEqual(prediction['status'], expected_status)
+            score = _preferences([dict(choice, **prediction)])
+            self.assertEqual(score['omissions']['count'], omissions)
+            self.assertEqual(score['coverage']['denominator'], 1)
+
     def test_e11_interruption_after_confirmation_reuses_answer_once(self):
         self.put(0.5)
         m = self.archive.freeze(START, END)

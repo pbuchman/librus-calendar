@@ -193,7 +193,7 @@ def _reconcile(store, calendar, instant):
         store.record_result(operation['operation_id'], result, current=instant, agenda_calendar=before)
 
 
-def _foresee(store, choice, instant, tie):
+def _foresee(store, choice, instant, tie, journal):
     if tie:
         return {'status': 'uncertain_order', 'recommendation': None}
     candidates = []
@@ -211,6 +211,14 @@ def _foresee(store, choice, instant, tie):
                              group=group['id'], revision=group['revision'])
         candidates.append(candidate)
     match = match_choice(choice, candidates)
+    if match['status'] == 'missing':
+        # No model can omit a proposal from a revision it has not yet been shown.
+        # Read only completed hours strictly before the click, not the frozen future.
+        seen = {(s['id'], s['content_hash']) for row in journal.execute(
+            "SELECT result FROM steps WHERE kind='hour' AND instant<?", (_stamp(instant),))
+            for s in json.loads(row[0]).get('observations', [])}
+        if not choice['sources'] or not all(tuple(ref) in seen for ref in choice['sources']):
+            match = {'status': 'source_unavailable'}
     recommendation = match.get('candidate', {}).get('status')
     return dict(match, recommendation=recommendation)
 
@@ -288,7 +296,7 @@ def _simulate(run, manifest, provider, calendar, clock, store):
                     if old:
                         forecast = json.loads(old[0])
                     else:
-                        forecast = _foresee(store, fact, instant, tied)
+                        forecast = _foresee(store, fact, instant, tied, db)
                         _save(db, prediction, stamp, 'prediction', forecast)
                 result = dict(effect=_apply(store, forecast, fact, instant), evidence=fact['key'])
                 if not tied:

@@ -352,6 +352,8 @@ EVAL_WORDS = {
     'unknown_message_date':'Brak daty wysłania', 'body_unavailable':'Nie można potwierdzić treści',
     'archive_gap':'Przerwa archiwizacji', 'all':'Wszystkie źródła', 'learner_unverified':'Nie potwierdzono ucznia',
     'unread_risk':'Odczyt mógłby zmienić status wiadomości',
+    'next_tick_outside_window':'Pierwsza synchronizacja po obserwacji wypada poza zakresem',
+    'source_unavailable':'Przed decyzją symulacja nie znała tej wersji źródła',
     'message':'Wiadomości', 'announcement':'Ogłoszenia', 'event':'Wydarzenia', 'homework':'Zadania',
     'create':'Utworzono', 'update':'Zmieniono', 'cancel':'Odwołano', 'delete':'Usunięto',
     'pending':'Dodaj', 'ignored':'Pomiń', 'review':'Poproś o decyzję', 'approve':'Akceptacja',

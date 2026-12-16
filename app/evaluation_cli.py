@@ -11,7 +11,7 @@ import sqlite3
 import sys
 
 from .core import WARSAW
-from .evaluation_history import Archive, backfill, load_manifest
+from .evaluation_history import Archive, backfill, has_replay_input, load_manifest
 from .evaluation_profiles import (choose_candidate, estimate, estimate_identity, experiment_pin, experiment_planner,
                                   live_binding, resolve_profile)
 from .evaluation_series import launch, run_series, status
@@ -239,7 +239,7 @@ def dispatch(instance,args,now):
     else:
         names=args.profiles
         manifest=load_manifest(workspace,args.dataset)
-    if not manifest['versions']:
+    if not has_replay_input(manifest):
         raise ValueError('evaluation_no_comparable_source')
     sid,_=_approved(instance,binding,manifest,names,getattr(args,'custom_c',None))
     if cmd=='resume' and sid!=args.run:

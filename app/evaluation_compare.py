@@ -246,7 +246,8 @@ def _score_profile(cases, variant, result, reference):
     for case in cases:
         target = case['reference']
         actual = case['profiles'].get(variant)
-        absent = (target or actual or {}).get('unavailable')
+        absent = ((target or actual or {}).get('unavailable')
+                  or case.get('reference_exclusions', {}).get(variant))
         if variant in case['ambiguous']:
             absent = 'ambiguous'
         elif not target and (not reference or reference.get('unavailable')):

@@ -174,6 +174,20 @@ class CommandTests(unittest.TestCase):
             self.assertGreater(len(private['cases'][0]['sources']),0)
             self.assertEqual(live.db.total_changes,before)
 
+    def test_e14_no_eligible_tick_is_not_a_runnable_series(self):
+        from datetime import timedelta
+        from app.evaluation_cli import dispatch
+        archive = Archive(self.workspace, learner=LEARNER)
+        observed = END - timedelta(seconds=1)
+        archive.capture_version(source(original_proven=False, published_at=observed.isoformat()), observed)
+        m = archive.freeze(START, END)
+        job = parse_request(['run', '--dataset', m['dataset_id'], '--profiles', 'A,B,C'], END)
+        with patch('app.evaluation_cli.live_binding'), patch('app.evaluation_cli._workspace', return_value=self.workspace), \
+                patch('app.evaluation_cli._approved', side_effect=AssertionError('no provider access')), \
+                patch('app.evaluation_cli.launch', side_effect=AssertionError('no worker')):
+            with self.assertRaisesRegex(ValueError, 'evaluation_no_comparable_source'):
+                dispatch(object(), job, END)
+
     def test_e14_worker_uses_the_canonical_dev_profile_even_if_the_parent_selected_it_by_cli(self):
         from app.evaluation_series import _spawn
         from app.instance import DEV_DIRECTORY

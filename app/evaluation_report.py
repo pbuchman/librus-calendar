@@ -123,12 +123,22 @@ def attach_sources(cases, results, manifest):
     """Use only the exact revision observed by the time of each calendar change."""
     from collections import defaultdict
     witnessed = defaultdict(set)
-    for data in results.values():
+    available = defaultdict(set)
+    for name, data in results.items():
         for hour in data['history']:
             for entry in hour.get('observations', []):
                 witnessed[entry['id'],entry['content_hash']].add(entry['version'])
+                available[name].add((entry['id'], entry['content_hash']))
     indexed = {(v['source']['id'], v['version']): v for v in manifest['versions']}
     for case in cases:
+        target = case['reference']
+        if target and not target.get('unavailable'):
+            # The same upstream ID is not proof of the reference body. Score omissions
+            # only for revisions actually seen in the corresponding replay.
+            refs = {tuple(ref) for ref in target['sources']}
+            case['reference_exclusions'] = {
+                name: 'missing_revision' if data['status']=='complete' else 'incomplete'
+                for name, data in results.items() if not refs or not refs <= available[name]}
         events = [case['anchor'], *case['profiles'].values()]
         for alternatives in case.get('alternatives', {}).values():
             events.extend(alternatives)
