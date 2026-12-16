@@ -258,14 +258,23 @@ class Archive:
                 if not re.fullmatch('[a-f0-9]{32}', path.name):
                     continue
                 run = resume_run(self.workspace, path.name)
-                if run.read()['start'] >= str(cutoff):
+                state=run.read()
+                if state['start'] >= str(cutoff) or state['reason']=='dataset_expired':
                     continue
                 with run.owner():
+                    from .evaluation_series import _variant
+                    summary = _variant(run, 0)
+                    totals = {k:summary.get(k) for k in (
+                        'input_tokens','output_tokens','cached_tokens','cache_write_tokens','known_usd','usd',
+                        'seconds','calls','reused','unknown_calls','same_state_count','same_state_bytes_a',
+                        'same_state_bytes_b')}
                     if run.state_path.exists():
                         with database(run.state_path, 'simulation:' + run.run_id) as db:
                             _erase_private_rows(db, {'simulation_scope'})
                     with run.transaction() as db:
                         _erase_private_rows(db, {'simulation_scope', 'run'})
+                        db.execute("INSERT INTO steps VALUES('totals','','aggregate','saved','',?)",
+                                   (json.dumps(totals),))
                         db.execute("UPDATE run SET status='failed', reason='dataset_expired'")
         return {'expired': result}
 

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import sys
 
 from .core import utcnow
@@ -21,8 +22,8 @@ def _path(workspace, sid, *, create=False):
     return workspace.directory('experiments', create=create) / identifier(sid)
 
 
-def _record(path, *, write=False, create=False):
-    return database(path/'series.sqlite3', 'series:'+path.name, create=create, readonly=not write)
+def _record(path, *, write=False, create=False, sid=None):
+    return database(path/'series.sqlite3', 'series:'+(sid or path.name), create=create, readonly=not write)
 
 
 def _read(path):
@@ -100,14 +101,19 @@ def launch(workspace, manifest, profiles, sid, *, spawn=_spawn, resume=False):
         else:
             if path.exists() or path.is_symlink():
                 raise ValueError('evaluation_series_already_started')
-            private_directory(path,create=True)
+            # Never claim the only permitted series id before a complete, resumable
+            # journal exists. A crash here precedes the first provider dispatch.
             variants = {name:create_run(workspace,manifest,name).run_id for name in profiles}
-            with _record(path,write=True,create=True) as db:
+            staging = Path(tempfile.mkdtemp(dir=path.parent, prefix='.preparing-'))
+            with _record(staging,write=True,create=True,sid=sid) as db:
                 db.execute('''CREATE TABLE series(id PRIMARY KEY,dataset TEXT,runs TEXT,status TEXT,current TEXT,
                     reason TEXT,head TEXT,created_at TEXT,updated_at TEXT,start TEXT,end TEXT)''')
                 db.execute("INSERT INTO series VALUES(?,?,?,'starting',NULL,NULL,?,?,?,?,?)",
                            (sid,manifest['dataset_id'],json.dumps(variants),_head(),utcnow(),utcnow(),
                             manifest['start'],manifest['end']))
+            if path.exists() or path.is_symlink():
+                raise ValueError('evaluation_series_already_started')
+            staging.rename(path)
         try:
             spawn(sid,fd)
         except BaseException:
@@ -154,6 +160,12 @@ def run_series(workspace,sid,engine,*,lease=None):
 def _variant(run, hours):
     with run.transaction(readonly=True) as db:
         state=dict(db.execute('SELECT * FROM run').fetchone())
+        if state['reason']=='dataset_expired':
+            saved=db.execute("SELECT result FROM steps WHERE id='totals'").fetchone()
+            if saved:
+                state.update(json.loads(saved[0]))
+            state.update(status='expired',hours=hours)
+            return state
         identity=db.execute("SELECT result FROM steps WHERE id='planner'").fetchone()
         identity=json.loads(identity[0]) if identity else {}
         rows=db.execute("SELECT state,result FROM steps WHERE kind='model' ORDER BY instant").fetchall()
@@ -199,6 +211,8 @@ def status(workspace,sid):
             uncertain=any(v.get('unresolved_dispatch') for v in variants.values())
             record.update(status='uncertain' if uncertain else 'interrupted',
                           reason='evaluation_dispatch_unresolved' if uncertain else 'evaluation_worker_stopped')
+    if any(v['status']=='expired' for v in variants.values()):
+        record.update(status='expired', reason='dataset_expired')
     record.pop('runs')
     return dict(record,run_id=sid,panel='/evaluation/'+sid,profiles=variants,hours=hours)
 

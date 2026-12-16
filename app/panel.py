@@ -333,7 +333,7 @@ def source_page(view, *, messages, kind, offset, source_id, from_action):
 
 
 # Evaluation is deliberately a separate view model, not an agenda or a source of approvals.
-EVAL_STATES = {'ready':'Czeka', 'starting':'Przygotowanie', 'running':'W toku', 'complete':'Zakończono',
+EVAL_STATES = {'expired':'Dane wygasły', 'ready':'Czeka', 'starting':'Przygotowanie', 'running':'W toku', 'complete':'Zakończono',
                'interrupted':'Przerwano', 'uncertain':'Nieznany skutek wysłania', 'failed':'Zatrzymano'}
 EVAL_WORDS = {
     'missing':'Brak wpisu', 'extra':'Dodatkowy wpis', 'duplicate':'Duplikat',
@@ -348,6 +348,7 @@ EVAL_WORDS = {
     'school_event':'Terminarz', 'substitution':'Zastępstwa', 'reference_missing':'Brak potwierdzonego zrzutu odniesienia',
     'first_observed_later':'Treść potwierdzono później niż datę publikacji', 'not_applied':'Nie zastosowano',
     'uncertain_order':'Niejednoznaczna kolejność decyzji', 'changed_after_end':'Późniejsza zmiana bez wcześniejszego stanu',
+    'dataset_expired':'Zakończył się rok szkolny. Treści usunięto zgodnie z retencją.',
     'unknown_message_date':'Brak daty wysłania', 'body_unavailable':'Nie można potwierdzić treści',
     'archive_gap':'Przerwa archiwizacji', 'all':'Wszystkie źródła', 'learner_unverified':'Nie potwierdzono ucznia',
     'unread_risk':'Odczyt mógłby zmienić status wiadomości',

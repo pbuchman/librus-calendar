@@ -49,6 +49,15 @@
     </li>{% else %}<li>Nie ma jeszcze wyników. Po rozpoczęciu symulacji zobaczysz tu jej przebieg.</li>{% endfor %}
     </ol>
   </section>
+{% elif progress.status == 'expired' %}
+  <section class="eval-sheet">
+    <h2>Dane wygasły · {{ progress.start|human_date }} – {{ last_day|human_date }}</h2>
+    <p>Po zakończeniu roku szkolnego usunięto źródła i szczegóły. Nie da się powtórzyć tego przebiegu.</p>
+    {% for v,p in progress.profiles.items() %}
+      <p>{{ v }} · próby: {{ p.calls if p.calls is defined else 'brak danych' }} · wejście: {{ p.input_tokens if p.input_tokens is defined else 'brak danych' }}
+        · wyjście: {{ p.output_tokens if p.output_tokens is defined else 'brak danych' }} · szacunek: {{ p.usd ~ ' USD' if p.usd else 'brak danych' }}</p>
+    {% endfor %}
+  </section>
 {% elif not detail %}
   {% set m = report.manifest %}
   <section class="eval-sheet" id="progress">

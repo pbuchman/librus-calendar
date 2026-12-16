@@ -95,6 +95,10 @@ def attach_decisions(cases, results):
 
 def private_report(workspace,sid):
     progress=status(workspace,sid)
+    if progress['status']=='expired':
+        # No attempt to reconstruct purged cases from current data.
+        return dict(progress=progress,cases=[],profiles={},labels_version=None,
+                    target=dict(passed=False,reduction=None,reasons=['dataset_expired']))
     manifest=load_manifest(workspace,progress['dataset'])
     results={name:_variant(workspace,state,manifest) for name,state in progress['profiles'].items()}
     reference=load_reference(workspace,manifest)
@@ -115,8 +119,10 @@ def private_report(workspace,sid):
 
 def summary(report):
     """No titles, messages, source identifiers, account/profile names or raw receipts."""
-    manifest=report['manifest']
     data=report['progress']
+    if data['status']=='expired':
+        return dict(data,cases=0,target=report['target'],replay_available=False)
+    manifest=report['manifest']
     return dict(data,scores=report['profiles'],target=report['target'],labels_version=report['labels_version'],
                 cases=len(report['cases']),source_versions=len(manifest['versions']),
                 source_gaps=dict(Counter(g['reason'] for g in manifest['gaps'])),

@@ -172,3 +172,43 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(code,2)
             self.assertNotIn('Fikcyjna',output)
             self.assertEqual(json.loads(output)['error'],'evaluation_librus_unavailable')
+
+    def test_e04_year_rollover_erases_series_bodies_keeps_usage_and_disables_resume(self):
+        from datetime import date, timedelta
+        from app.evaluation_series import list_series
+        from app.evaluation_report import private_report,summary
+        archive = Archive(self.workspace, learner=LEARNER)
+        archive.capture_version(source(text='NEVER_RETAIN_BODY',published_at=(END-timedelta(hours=10)).isoformat()),END)
+        manifest = archive.freeze(END-timedelta(days=1),END)
+        sid='b'*32
+        launch(self.workspace,manifest,['A'],sid,spawn=lambda *_:None)
+        run_series(self.workspace,sid,lambda _:Fiction(lambda s:[item(s,'ignore',action=None)]))
+        before=status(self.workspace,sid)['profiles']['A']
+        self.assertGreater(before['input_tokens'],0)
+        for _ in range(2):
+            archive.expire_before(date(2027,9,1))
+            report=summary(private_report(self.workspace,sid))
+            self.assertEqual(list_series(self.workspace)[0]['status'],'expired')
+            self.assertEqual(report['status'],'expired')
+            self.assertEqual(report['profiles']['A']['input_tokens'],before['input_tokens'])
+            self.assertEqual(report['profiles']['A']['calls'],before['calls'])
+            self.assertFalse(report['target']['passed'])
+            self.assertIn('dataset_expired',report['target']['reasons'])
+            self.assertEqual(report['cases'],0)
+            for db in self.workspace.root.rglob('*.sqlite3'):
+                self.assertNotIn(b'NEVER_RETAIN_BODY',db.read_bytes())
+        with self.assertRaises(ValueError):
+            launch(self.workspace,manifest,['A'],sid,resume=True,spawn=lambda *_:None)
+
+    def test_e14_interruption_before_publication_does_not_consume_run_id(self):
+        from app.evaluation_series import list_series
+        archive=Archive(self.workspace,learner=LEARNER)
+        manifest=archive.freeze(START,END)
+        sid='b'*32
+        with patch('app.evaluation_series.create_run',side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                launch(self.workspace,manifest,['A'],sid,spawn=lambda *_:None)
+        self.assertEqual(list_series(self.workspace),[])
+        calls=[]
+        launch(self.workspace,manifest,['A'],sid,spawn=lambda *args:calls.append(args[0]))
+        self.assertEqual(calls,[sid])
