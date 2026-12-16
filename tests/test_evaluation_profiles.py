@@ -205,6 +205,77 @@ class ProfileTests(unittest.TestCase):
                 self.assertTrue(receipt['reused'])
                 self.assertNotIn('synthetic-only', row['result'])
 
+    def test_e09_all_profiles_rehearsed_through_exact_adapter_without_transport(self):
+        from datetime import datetime, timedelta, timezone
+        from dataclasses import asdict
+        from app.core import digest
+        from app.evaluation_profiles import EVIDENCE, experiment_pin, experiment_planner, estimate_identity
+        from app.evaluation_history import Archive
+        from app.evaluation_series import launch, run_series
+        from app.evaluation_report import private_report
+        from app.evaluation_state import Workspace
+        from app.google_binding import SETTING
+        from app.instance import calendar_binding_digest
+        from test_evaluation_history import source, LEARNER
+        from test_evaluation_replay import START
+        from test_agenda import item, plan
+        self.store.set_setting(SETTING, json.dumps(asdict(self.binding)))
+        self.store.set_setting('calendar_binding', self.binding.calendar_id)
+        self.store.set_setting('calendar_owner_binding', self.binding.owner_email)
+        workspace = Workspace(self.directory.parent.parent / 'evaluation', self.store.path)
+        archive = Archive(workspace, learner=LEARNER)
+        school = source(original_proven=False, published_at=START.isoformat(),
+                        text='Zadanie terminowe. Dowód: person@example.invalid')
+        archive.capture_version(school, START + timedelta(minutes=5))
+        manifest = archive.freeze(START, START + timedelta(days=1))
+        base, _ = _planner(self.instance, self.store, self.binding)
+        profiles = [resolve_profile('A'),resolve_profile('B'),resolve_profile('C',approved_model='gpt-6-luna')]
+        proof = dict(series_id='c'*32,dataset=manifest['dataset_id'],binding=calendar_binding_digest(self.binding),
+                     profiles={p.name:experiment_pin(base,p)[1] for p in profiles},
+                     evidence={k:digest(['fictional',k]) for k in EVIDENCE},
+                     valid_until=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
+                     estimate_id=estimate_identity(manifest,profiles,base,self.binding))
+        private_json(self.directory/'evaluation-approval.json',proof)
+        from app.evaluation_cli import _approved
+        sid, pinned = _approved(self.instance,self.binding,manifest,['A','B','C'])
+        self.assertEqual(sid, proof['series_id'])
+        private_json(self.directory/'evaluation-approval.json', proof | {'estimate_id':digest('unreviewed')})
+        with self.assertRaisesRegex(RuntimeFailure,'unapproved'):
+            pinned['B'].check_admission()
+        private_json(self.directory/'evaluation-approval.json',proof)
+        calls=[]
+        def engine(name):
+            adapter = pinned[name]
+            def post(url,body,headers,timeout):
+                envelope=json.loads(body)
+                self.assertEqual(envelope['tools'],[])
+                self.assertFalse(envelope['store'])
+                self.assertNotIn('person@example.invalid',envelope['input'])
+                self.assertNotIn('fixture-announcement',envelope['input'])
+                wire=json.loads(envelope['input'].rsplit('\n',1)[1])
+                view = wire if name=='A' else wire['data']
+                self.assertEqual(len(view['sources']),1)
+                self.assertEqual(len(view['sources'][0]['id'])==64,name=='A')
+                output=valid_reply(envelope['model'])
+                output['usage']['input_tokens_details']={'cached_tokens':0,'cache_write_tokens':0}
+                output['output'][1]['content'][0]['text']=json.dumps(plan(view,[item(view)]))
+                calls.append(name)
+                return 200,json.dumps(output).encode()
+            adapter._post=post
+            return adapter
+        with patch('socket.socket.connect',side_effect=AssertionError('no external calls')):
+            launch(workspace,manifest,['A','B','C'],proof['series_id'],spawn=lambda *_:None)
+            run_series(workspace,proof['series_id'],engine)
+            report=private_report(workspace,proof['series_id'])
+        self.assertEqual(calls,['A','B','C'])
+        self.assertEqual(len(report['cases']),1)
+        self.assertEqual(set(report['cases'][0]['profiles']),set(calls))
+        self.assertEqual(len(report['cases'][0]['sources']),1)
+        for variant in report['results'].values():
+            self.assertEqual((variant['ticks'],variant['calls'],variant['same_state_count']),(24,1,1))
+            self.assertEqual(variant['events'][0]['changes'][0]['action'],'create')
+            self.assertNotIn('~',str(variant['events']))
+
     def test_e10_bound_experiment_rechecks_dataset_profile_and_delivery_evidence(self):
         from app.evaluation_profiles import experiment_pin, experiment_planner
         from app.core import digest

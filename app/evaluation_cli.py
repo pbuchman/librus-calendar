@@ -188,11 +188,17 @@ def _approved(instance,binding,manifest,names,custom=None):
         raise ValueError('evaluation_profile_unapproved')
     if receipt.get('estimate_id')!=estimate_identity(manifest,chosen,base,binding):
         raise ValueError('evaluation_estimate_changed')
+    pinned = {}
     for profile in chosen:
         adapter=experiment_planner(instance,binding,profile,manifest['dataset_id'])
         if adapter.series_id!=receipt['series_id']:
             raise ValueError('evaluation_series_mismatch')
-    return receipt['series_id'],chosen
+        pinned[profile.name] = adapter
+    if receipt != _private_doc(instance.directory/'evaluation-approval.json'):
+        raise ValueError('evaluation_authorization_changed')
+    for adapter in pinned.values():
+        adapter.check_admission()
+    return receipt['series_id'],pinned
 
 
 def _workspace(instance):
@@ -235,7 +241,7 @@ def dispatch(instance,args,now):
         manifest=load_manifest(workspace,args.dataset)
     if not manifest['versions']:
         raise ValueError('evaluation_no_comparable_source')
-    sid,profiles=_approved(instance,binding,manifest,names,getattr(args,'custom_c',None))
+    sid,_=_approved(instance,binding,manifest,names,getattr(args,'custom_c',None))
     if cmd=='resume' and sid!=args.run:
         raise ValueError('evaluation_series_mismatch')
     return launch(workspace,manifest,names,sid,resume=cmd=='resume')
@@ -253,15 +259,15 @@ def _worker(sid,fd):
         binding=live_binding(instance)
         progress=status(workspace,sid)
         manifest=load_manifest(workspace,progress['dataset'])
-        expected,profiles=_approved(instance,binding,manifest,list(progress['profiles']))
+        expected,pinned=_approved(instance,binding,manifest,list(progress['profiles']))
         if expected!=sid:
             raise ValueError('evaluation_series_mismatch')
     except Exception:
         _stage(_path(workspace,sid),'failed','evaluation_authorization_changed')
         raise
-    by_name={profile.name:profile for profile in profiles}
-    run_series(workspace,sid,lambda name:experiment_planner(
-        instance,binding,by_name[name],manifest['dataset_id']),lease=fd)
+    # Reuse the exact receipt-bound adapters across variants. A replacement
+    # quote or withdrawal between A and B invalidates the pending callbacks.
+    run_series(workspace,sid,pinned.__getitem__,lease=fd)
 
 
 if __name__=='__main__':
