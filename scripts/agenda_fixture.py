@@ -459,7 +459,8 @@ class SyntheticEvaluation:
             return dict(entry, changes=[dict(entry, action='create', at=at),
                                        dict(entry, action='update', at='2030-03-02T10:00:00+01:00')])
         events = [fact(i, 9,'PROD') for i in range(10)]
-        ref = dict(events=events, gaps=[])
+        ref = dict(events=events, gaps=[dict(id='fictional-reference',reason='missing_change_snapshot',count=2)]
+                   if run_id[0]=='4' else [])
         results, profiles, choices = {}, {}, {}
         for name in 'ABC':
             decision = dict(key='demo-choice', stamp='2030-03-02T09:42:00+01:00', verified=True, decision='approve',

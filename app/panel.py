@@ -384,6 +384,7 @@ EVAL_WORDS = {
     'planner_egress_unapproved':'Brak aktualnego potwierdzenia uprawnień',
     'planner_incomplete':'Odpowiedź niepełna', 'planner_model_mismatch':'Inny model niż zatwierdzony',
     'planner_refused':'Model odmówił odpowiedzi', 'missing_snapshot':'Brak potwierdzonego stanu wpisu',
+    'missing_change_snapshot':'Potwierdzono operację, ale brakuje jej stanu kalendarza',
     'regression':'Nowy błąd', 'binding_violation':'Naruszenie decyzji', 'token_target':'Brak potwierdzenia 60%',
     'missing_variant':'Brak A lub B', 'lost_coverage':'Spadek pokrycia', 'different_dataset':'Różne dane',
     'more_interventions':'Więcej próśb o decyzję', 'omission':'Pominięta decyzja',

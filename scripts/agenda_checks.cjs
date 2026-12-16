@@ -188,6 +188,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.match(await get('#eval-gaps').innerText(),/Nieodczytana wiadomość/);
     assert.match(await get('#eval-gaps').innerText(),/Brak daty publikacji/);
     assert.match(await get('#eval-gaps').innerText(),/02[.]03[.]2030, 10:27:04/);
+    assert.match(await get('#eval-gaps').innerText(),/Potwierdzono operację, ale brakuje jej stanu kalendarza \(2\)/);
     await shot('gaps');
     report('E15 E16','No start controls; running, refresh, interrupt and partial archive',
            {states:3,progress:'47/288',forms:await get('main form').count()});

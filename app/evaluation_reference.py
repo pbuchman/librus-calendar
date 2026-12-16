@@ -1,6 +1,6 @@
 """Narrow, read-only view of confirmed managed events. No OAuth, messages or human choices."""
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 import json
 
 from .core import digest, utcnow
@@ -19,10 +19,23 @@ _PROVENANCE = """json_extract(p.payload,'$.agenda_sources') AS origins,
 
 
 def _time(value):
-    if not value:
+    # SQLite json_extract returns a JSON object as text but removes the
+    # quotation marks of ISO strings in historical Calendar snapshots.
+    if not isinstance(value, str) or not value:
         return None
-    data = json.loads(value)
-    return data.get('date') or data.get('dateTime')
+    try:
+        if value.startswith('{'):
+            data = json.loads(value)
+            value = data.get('date') or data.get('dateTime')
+        if not isinstance(value, str):
+            return None
+        if len(value) == 10 and date.fromisoformat(value).isoformat() == value:
+            return value
+        if len(value) > 10 and value[10] == 'T' and datetime.fromisoformat(value).utcoffset() is not None:
+            return value
+    except (ValueError, RecursionError):
+        pass
+    return None
 
 
 def _facts(row):
@@ -36,13 +49,17 @@ def _facts(row):
                 changed_at=row['changed_at'],sources=refs)
 
 
+def _usable(entry):
+    return bool(isinstance(entry['title'], str) and entry['title'] and entry['start'] and entry['end'])
+
+
 def managed_reference(db, calendar_id, end):
     if db.execute('PRAGMA query_only').fetchone()[0] != 1 or not calendar_id:
         raise ValueError('evaluation_read_only_required')
     stop = datetime.fromisoformat(end)
     if stop.tzinfo is None:
         raise ValueError('evaluation_time_invalid')
-    history, later = defaultdict(list), defaultdict(int)
+    history, later, incomplete = defaultdict(list), defaultdict(int), defaultdict(list)
     # Only an applied result linked to a managed event on this exact calendar.
     # Do not SELECT proposal payloads, descriptions, reasons or decision flags.
     sql = """SELECT e.id,o.updated_at AS changed_at,json_extract(o.payload,'$.action') AS action,
@@ -51,27 +68,33 @@ def managed_reference(db, calendar_id, end):
              LEFT JOIN proposals p ON p.id=o.proposal_id
              WHERE e.calendar_id=? AND o.status='applied' ORDER BY o.updated_at,o.id"""
     for row in db.execute(sql,(calendar_id,)):
-        if datetime.fromisoformat(row['changed_at'])>=stop:
+        stamp = datetime.fromisoformat(row['changed_at'])
+        if stamp >= stop:
             later[row['id']]+=1
             continue
         entry = _facts(row)
-        history[row['id']].append(dict(entry, at=row['changed_at'], action=row['action']))
-    events, gaps = [], []
+        if _usable(entry):
+            history[row['id']].append(dict(entry, at=row['changed_at'], action=row['action']))
+        else:
+            incomplete[row['id']].append(stamp)
+    events = []
+    gaps = [dict(id=key,reason='missing_change_snapshot',count=len(stamps))
+            for key,stamps in sorted(incomplete.items())]
     sql = """SELECT e.id,e.updated_at AS changed_at,e.state AS saved_state,
              """ + _snapshot('e.snapshot') + ',' + _PROVENANCE + """
              FROM events e LEFT JOIN proposals p ON p.id=e.proposal_id
              WHERE e.calendar_id=? ORDER BY e.id"""
     for row in db.execute(sql,(calendar_id,)):
-        changes = history[row['id']]
+        changes = sorted(history[row['id']], key=lambda c: datetime.fromisoformat(c['at']))
         if datetime.fromisoformat(row['changed_at']) < stop:
             event = _facts(row)
             event['state'] = row['saved_state']
-        elif changes:
+        elif changes and all(datetime.fromisoformat(changes[-1]['at']) > stamp for stamp in incomplete.get(row['id'], ())):
             event = {k:v for k,v in changes[-1].items() if k not in ('at','action')}
         else:
-            gaps.append(dict(id=row['id'],reason='changed_after_end'))
+            gaps.append(dict(id=row['id'],reason='missing_snapshot' if row['id'] in incomplete else 'changed_after_end'))
             continue
-        if not (event['start'] and event['end'] and event['title']):
+        if not _usable(event):
             gaps.append(dict(id=row['id'],reason='missing_snapshot'))
             continue
         if not event['sources']:

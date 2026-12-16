@@ -133,7 +133,7 @@
           <p>Od {{ gap_time(gap.start) }} do {{ gap_time(gap.end) }}{% if gap.end %} (koniec wyłączny){% endif %}</p>
           {% if gap.source_id %}<p class="hint">Źródło {{ gap.source_id }}</p>{% endif %}
         </li>{% endfor %}
-        {% for gap in report.reference.gaps %}<li>PROD · {{ reason(gap.reason) }} · {{ gap.id }}</li>{% endfor %}
+        {% for gap in report.reference.gaps %}<li>PROD · {{ reason(gap.reason) }}{% if gap.count %} ({{ gap.count }}){% endif %} · {{ gap.id }}</li>{% endfor %}
       </ol>
       </details>
     {% endif %}

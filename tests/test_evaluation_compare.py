@@ -160,6 +160,49 @@ class CompareTests(unittest.TestCase):
         variants['A']['input_tokens']=0
         self.assertIsNone(compare(variants,reference,labels)['target']['reduction'])
 
+    def test_e12_reference_normalizes_legacy_dates_and_does_not_invent_unseen_updates(self):
+        import json
+        import sqlite3
+        from app.evaluation_reference import managed_reference
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript('''CREATE TABLE events(id,calendar_id,proposal_id,snapshot,updated_at,state);
+            CREATE TABLE proposals(id,payload,message_id,source_hash);
+            CREATE TABLE operations(id,proposal_id,payload,result,updated_at,status);''')
+        doc=dict(summary='Legacy',start='2026-12-19',end='2026-12-20',status='confirmed')
+        typed=dict(summary='Timed',start='2026-12-19T13:00:00+01:00',
+                   end={'dateTime':'2026-12-19T13:30:00+01:00'},status='confirmed')
+        bad=dict(typed,start='not-an-iso-date')
+        before='2026-12-13T09:00:00+01:00'
+        middle='2026-12-15T10:00:00+01:00'
+        after='2026-12-17T11:00:00+01:00'
+        for key,data,stamp in [('L',doc,before),('T',typed,middle),('U',doc,after),('X',bad,before)]:
+            p=dict(agenda_sources=[dict(source_id='message:'+key,source_hash='v')])
+            db.execute("INSERT INTO proposals VALUES(?,?,?,?)",(key,json.dumps(p),key,'v'))
+            db.execute("INSERT INTO events VALUES(?,?,?,?,?,'active')",(key,'cal',key,json.dumps(data),stamp))
+        for key,prior,stamp in [('L',doc,before),('T',None,before),('U',doc,before),('U',None,middle),('U',typed,after)]:
+            raw=dict(event_id=key,description='NEVER-EXPOSE')
+            if prior is not None:
+                raw['snapshot']=prior
+            db.execute("INSERT INTO operations VALUES(?,?,?,?,?,'applied')",
+                       (key+stamp,key,json.dumps(dict(action='update')),json.dumps(raw),stamp))
+        db.commit()
+        db.execute('PRAGMA query_only=ON')
+        saved=db.total_changes
+        view=managed_reference(db,'cal','2026-12-16T00:00:00+01:00')
+        self.assertEqual(db.total_changes,saved)
+        events={e['id']:e for e in view['events']}
+        self.assertEqual(set(events),{'L','T'})
+        self.assertEqual(events['L']['start'],'2026-12-19')
+        self.assertEqual(events['L']['changes'][0]['end'],'2026-12-20')
+        self.assertEqual(events['T']['start'],'2026-12-19T13:00:00+01:00')
+        self.assertEqual(events['T']['changes'],[])
+        self.assertIn(dict(id='T',reason='missing_change_snapshot',count=1),view['gaps'])
+        self.assertIn(dict(id='U',reason='missing_snapshot'),view['gaps'])
+        self.assertIn(dict(id='X',reason='missing_snapshot'),view['gaps'])
+        self.assertNotIn('NEVER-EXPOSE',str(view))
+
     def test_e12_reference_is_read_only_scoped_and_excludes_later_updates_and_private_notes(self):
         import sqlite3
         from app.evaluation_reference import managed_reference
