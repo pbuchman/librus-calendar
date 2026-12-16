@@ -406,6 +406,10 @@ class EvaluationPanel:
         return private_report(self.workspace, run_id)
 
 
+class EvaluationFilterError(ValueError):
+    pass
+
+
 def evaluation_view(access, run_id=None, case_id=None, selected='all'):
     from .evaluation_compare import Labels
     from .evaluation_state import identifier
@@ -418,13 +422,14 @@ def evaluation_view(access, run_id=None, case_id=None, selected='all'):
     filters = {'all':'Wszystkie', 'different':'Różnice', 'pending':'Do oceny', 'unavailable':'Brak danych'}
     filters.update({v:'Różnice: '+v for v in profiles})
     if selected not in filters:
-        raise LookupError('evaluation_filter_invalid')
+        raise EvaluationFilterError('evaluation_filter_invalid')
     root = '/evaluation/' + run_id
     cases = []
     for case in report['cases']:
         findings = case['findings']
-        case['different'] = [v for v, f in findings.items() if f['differences'] or f.get('delay_seconds', 0) and
-                             f['delay_seconds'] > 0]
+        case['different'] = [v for v in profiles if case['verified'].get(v) or
+                             findings.get(v, {}).get('differences') or
+                             (findings.get(v, {}).get('delay_seconds') or 0) > 0]
         case['unavailable'] = any(f.get('unavailable') for f in findings.values())
         case['path'] = root + '/cases/' + case['id']
         case['href'] = link(case['path'], filter=selected)
@@ -437,6 +442,13 @@ def evaluation_view(access, run_id=None, case_id=None, selected='all'):
             cases.append(case)
     if case_id is not None and not base['detail']:
         raise ValueError('evaluation_case_missing')
+    if case_id is not None and not any(c['id']==case_id for c in cases):
+        # Rating can remove the current item from a filter, notably “Do oceny”.
+        visible = {c['id'] for c in cases}
+        position = next(i for i,c in enumerate(report['cases']) if c['id']==case_id)
+        following = (c['id'] for c in report['cases'][position+1:] if c['id'] in visible)
+        target = next(following, cases[-1]['id'] if cases else None)
+        base['back'] = link(root, filter=selected, anchor=('case-'+target if target else 'comparisons'))
     base.update(report=report, root=root, filters=filters, cases=cases, progress=report['progress'],
                 last_day=(date.fromisoformat(report['progress']['end']) - timedelta(days=1)).isoformat())
     return base

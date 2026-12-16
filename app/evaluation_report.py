@@ -72,7 +72,7 @@ def attach_decisions(cases, results):
         action=fact['action']
         if not action.get('start') or not action.get('end'):
             continue
-        anchor=dict(id=key,title=action.get('title',''),start=action['start'],end=action['end'],
+        anchor=dict(id=key,title=action.get('title',''),start=action['start'],end=action['end'],stamp=fact['stamp'],
                     sources=fact['sources'],state='active')
         matches=[c for c in cases if any(_versions(e)==_versions(anchor) and _title(e)==_title(anchor)
                  for e in [c['anchor'],*c['profiles'].values()])]
@@ -93,6 +93,38 @@ def attach_decisions(cases, results):
             case.pop('choice_expected',None)
 
 
+def attach_sources(cases, results, manifest):
+    """Use only the exact revision observed by the time of each calendar change."""
+    from collections import defaultdict
+    witnessed = defaultdict(set)
+    for data in results.values():
+        for hour in data['history']:
+            for entry in hour.get('observations', []):
+                witnessed[entry['id'],entry['content_hash']].add(entry['version'])
+    indexed = {(v['source']['id'], v['version']): v for v in manifest['versions']}
+    for case in cases:
+        events = [case['anchor'], *case['profiles'].values()]
+        for alternatives in case.get('alternatives', {}).values():
+            events.extend(alternatives)
+        for choice in case.get('choices', []):
+            events.extend(choice['variants'].values())
+        used, unknown = set(), set()
+        for event in events:
+            for step in [event, *event.get('changes', [])]:
+                stamp = step.get('at') or step.get('changed_at') or step.get('stamp')
+                moment = datetime.fromisoformat(stamp).timestamp() if stamp else None
+                for sid, value in step.get('sources', []):
+                    candidates = [version for version in witnessed[sid,value] if (sid,version) in indexed
+                                  and (moment is None or
+                                       datetime.fromisoformat(indexed[sid,version]['visible_at']).timestamp() <= moment)]
+                    if candidates and (moment is not None or len(candidates)==1):
+                        used.add((sid, max(candidates)))
+                    else:
+                        unknown.add((sid, value))
+        case['sources'] = [v for k,v in indexed.items() if k in used]
+        case['unresolved_sources'] = len(unknown)
+
+
 def private_report(workspace,sid):
     progress=status(workspace,sid)
     if progress['status']=='expired':
@@ -103,17 +135,10 @@ def private_report(workspace,sid):
     results={name:_variant(workspace,state,manifest) for name,state in progress['profiles'].items()}
     reference=load_reference(workspace,manifest)
     labels=Labels(workspace)
-    report=compare(results,reference,labels.latest(),owner_facts=attach_decisions)
-    source_versions={}
-    for data in results.values():
-        for hour in data['history']:
-            for entry in hour.get('observations',[]):
-                source_versions[entry['id'],entry['content_hash']]=entry['version']
-    for case in report['cases']:
-        refs={tuple(ref) for item in [case['anchor'],*case['profiles'].values()] for ref in item.get('sources',[])}
-        versions={(sid,source_versions.get((sid,h))) for sid,h in refs}
-        case['sources']=[v for v in manifest['versions'] if (v['source']['id'],v['version']) in versions]
-        case['unresolved_sources']=sum(v is None for _,v in versions)
+    def enrich(cases, variants):
+        attach_decisions(cases,variants)
+        attach_sources(cases,variants,manifest)
+    report=compare(results,reference,labels.latest(),owner_facts=enrich)
     return dict(report,progress=progress,manifest=manifest,results=results,reference=reference)
 
 

@@ -181,6 +181,27 @@ class PanelTests(unittest.TestCase):
         self.assertIn('Za mało dowodów', client.get(url).text)
         self.assertIn('Zwrócony model:', client.get(RESULT).text)
 
+    def test_e19_rated_case_returns_to_next_pending_and_shows_owner_only_disagreement(self):
+        _, client = self.panel()
+        listing = client.get(RESULT + '?filter=pending').text
+        links = re.findall(r'id="comparison-link-([a-f0-9]{64})" href="([^"]+)"',listing)
+        key, url = links[0]
+        other = links[1][0]
+        token = re.search(r'name="csrf" value="([^"]+)"',client.get(url).text)[1]
+        rated = client.post(url.split('?')[0]+'/label?filter=pending',
+                            data={'selection':'none','expected_revision':'0','csrf':token},
+                            headers={'origin':'http://testserver'})
+        self.assertEqual(303,rated.status_code)
+        after = client.get(rated.headers['location']).text
+        self.assertIn('?filter=pending#case-'+other,after)
+        self.assertNotIn('?filter=pending#case-'+key,after)
+        pending = client.get(RESULT+'?filter=pending').text
+        self.assertNotIn('id="case-'+key+'"',pending)
+        actual = client.get(RESULT+'?filter=A').text
+        self.assertIn('id="case-'+key+'"',actual)
+        self.assertIn('Według oceny: Dodatkowy wpis',actual)
+        self.assertIn('bez kontekstu sprzed',actual)
+
     def test_e19_case_links_survive_browser_history_and_all_sections_have_focus_targets(self):
         _, client = self.panel()
         listing = client.get(RESULT + '?filter=B').text

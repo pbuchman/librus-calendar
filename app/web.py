@@ -543,7 +543,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 raise HTTPException(400, 'Wybierz jeden filtr.')
             try:
                 return panel.evaluation_view(evaluation, run_id, case_id, query.get('filter','all'))
-            except LookupError:
+            except panel.EvaluationFilterError:
                 raise HTTPException(400, 'Nieznany filtr.') from None
             except (ValueError, FileNotFoundError):
                 raise HTTPException(404, 'Nie znaleziono wyniku lub minął okres przechowywania.') from None

@@ -367,7 +367,8 @@ def compare(results, reference, labels, *, owner_facts=None):
     for case in cases:
         seen_versions = {tuple(ref) for item in [case['anchor'],*case['profiles'].values()]
                          for ref in item.get('sources', [])}
-        case['id'] = digest(['evaluation-case-v2', case['id'], sorted(seen_versions)])
+        revisions = sorted((v['source']['id'], v['version'], v['fingerprint']) for v in case.get('sources', []))
+        case['id'] = digest(['evaluation-case-v3', case['id'], sorted(seen_versions), revisions])
         case['label'] = labels.get(case['id'])
         if not case['label'] and case.get('choice_expected'):
             case['label']=dict(origin='verified_choice',revision=0,expected=case['choice_expected'])

@@ -180,6 +180,28 @@ class CompareTests(unittest.TestCase):
         self.assertNotIn('user_approved',str(data))
         self.assertFalse(managed_reference(db,'other','2026-12-16T00:00:00+01:00')['events'])
 
+    def test_e17_source_at_each_change_never_uses_a_later_reappearance(self):
+        from app.evaluation_report import attach_sources
+        entry = event('one')
+        key, value = entry['sources'][0]
+        def moment(h):
+            return f'2026-12-14T{h:02d}:00:00+01:00'
+        manifest = {'versions':[dict(source=dict(id=key),version=i,fingerprint=digest(i),
+                                      visible_at=moment(8+i)) for i in [1,2,3]]}
+        observations = [dict(instant=moment(8+i), observations=[dict(id=key,version=i,
+                            content_hash=value if i!=2 else 'b'*64)]) for i in [1,2,3]]
+        def review():
+            return compare({'A':result([entry]) | {'history':observations}},dict(events=[entry]),{},
+                           owner_facts=lambda c,r:attach_sources(c,r,manifest))['cases'][0]
+        old = review()
+        self.assertEqual([v['version'] for v in old['sources']],[1])
+        entry['changed_at']=moment(11)
+        entry['changes'].append(dict(entry['changes'][0],at=moment(11),action='update'))
+        restored = review()
+        self.assertEqual([v['version'] for v in restored['sources']],[1,3])
+        self.assertNotEqual(old['id'],restored['id'])
+        self.assertEqual(restored['unresolved_sources'],0)
+
     def test_e13_new_variant_revision_never_inherits_label_via_unchanged_reference(self):
         ref=dict(events=[event('one')])
         old=compare({'A':result([event('one')])},ref,{})['cases'][0]

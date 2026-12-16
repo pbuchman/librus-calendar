@@ -117,6 +117,7 @@
   </section>
   <section class="eval-sheet">
     <h2>{{ 'Brak pełnej historii' if m.gaps or report.reference.gaps or report.reference.unavailable else 'Pokrycie danych' }}</h2>
+    <p>Start z pustym kalendarzem, bez kontekstu sprzed okna. Terminy po jego końcu mogą wynikać ze źródeł w zakresie.</p>
     <p>Wersje źródeł: {{ m.versions|length }} · decyzje: {{ m.choices|length }} · luki: {{ m.gaps|length }}.</p>
     <p>Odniesienie: PROD · {{ report.reference.events|length }} wpisów · {{ report.reference.gaps|length }} luk.
       {% if report.reference.unavailable %}{{ reason(report.reference.unavailable) }}.{% endif %}</p>
@@ -136,7 +137,7 @@
       {% for day,kinds in m.coverage.items() %}<p>{{ day|human_date }} · {% for kind,n in kinds.items() %}{{ reason(kind) }}: {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endfor %}
     </details>
     <details><summary>Dowody decyzji</summary>
-      {% for fact in m.choices %}<p>{{ fact.stamp|human_date }} · {{ reason(fact.decision) }} · {{ 'potwierdzono' if fact.verified else reason(fact.status or 'missing_evidence') }}</p>
+      {% for fact in m.choices %}<p>{{ fact.stamp|human_date }} · {{ reason(fact.decision) }} · {{ 'potwierdzono' if fact.verified else reason(fact.reason or fact.status or 'missing_evidence') }}</p>
       {% else %}<p>Brak potwierdzonych decyzji w zakresie.</p>{% endfor %}
     </details>
   </section>
@@ -154,7 +155,10 @@
         <p>{% if c.label %}{{ 'Decyzja właściciela' if c.label.origin == 'verified_choice' else 'Oceniono' }}{% else %}Bez oceny{% endif %}
           {% if c.unavailable %} · Niepełne dane{% endif %}</p>
         <div class="eval-grid">
-          {% for v, f in c.findings.items() %}<p><strong>{{ v }}</strong> · {{ variation(f) }}</p>{% endfor %}
+          {% for v in progress.profiles %}<p><strong>{{ v }}</strong>
+            {% if v in c.findings %} · {{ variation(c.findings[v]) }}{% endif %}
+            {% if v in c.verified %} · Według oceny: {% for code in c.verified[v] %}{{ reason(code) }}{% if not loop.last %}, {% endif %}{% else %}zgodne{% endfor %}{% endif %}
+          </p>{% endfor %}
         </div>
       </li>
       {% else %}<li>Brak wyników dla tego filtra.</li>{% endfor %}
