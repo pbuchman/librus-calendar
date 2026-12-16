@@ -68,6 +68,30 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             _planner(ordinary, self.store, self.binding)
 
+    def test_e10_real_exhausted_ledger_is_ignored_on_dev_and_retained_unmodified(self):
+        from app.core import digest
+        from app.responses_planner import SQLiteBudget
+        budget = SQLiteBudget(self.store.db, day_limit=1000000, month_limit=2000000,
+                              total_limit=3000000,budget_scope=digest(['openai-project',self.profile['project']]))
+        budget.reserve(1000000)
+        def rows():
+            return [tuple(x) for x in self.store.db.execute(
+                "SELECT key,value FROM settings WHERE key LIKE 'responses_budget%' ORDER BY key")]
+        old=rows()
+        self.assertEqual(len(old),2)
+        with self.assertRaisesRegex(RuntimeFailure,'budget_exhausted'):
+            budget.reserve(1)
+        dev, _ = _planner(self.instance, self.store, self.binding)
+        with patch.object(dev,'_post',return_value=(200,json.dumps(valid_reply(dev.identity.model)).encode())) as post:
+            self.assertEqual(dev.plan(self.req).input_tokens,100)
+            post.assert_called_once()
+        self.assertEqual(old,rows())
+        ordinary, _ = _planner(replace(self.instance,require_calendar_pin=False), self.store, self.binding)
+        with patch.object(ordinary,'_post',side_effect=AssertionError('PROD remains guarded')):
+            with self.assertRaisesRegex(RuntimeFailure,'budget_exhausted'):
+                ordinary.plan(self.req)
+        self.assertEqual(old,rows())
+
     def test_e10_deployment_alone_does_not_invalidate_ordinary_dev_baseline(self):
         from app.instance import _planner_activation_key
         planner, _ = _planner(self.instance, self.store, self.binding)

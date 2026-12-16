@@ -1,7 +1,7 @@
 """Read-only UI composition. Only aggregate summary() may leave the private UI."""
 from collections import Counter
 from datetime import datetime
-from .core import WARSAW
+from .core import WARSAW, digest
 import json
 
 from .evaluation_compare import Labels, compare, _case, _identity, _versions, _title, _differences
@@ -11,29 +11,55 @@ from .evaluation_series import status
 from .evaluation_state import database, resume_run
 
 
+def interventions(plans):
+    """Count the requests actually materialized. An offer key is local to one plan."""
+    seen = set()
+    count = offers = repeated = 0
+    for items in plans:
+        requests = {}
+        for item in items:
+            if item.get('operation') != 'review' and item.get('status') != 'review':
+                continue
+            group = item.get('offer_group_id') or item.get('new_offer_key')
+            key = ('offer',group) if group else ('proposal',item.get('action_id') or item['proposal_id'])
+            witness = digest([sorted((r['source_id'],r['source_hash']) for r in item['sources']),
+                              item.get('review_change'),item.get('action'),
+                              None if group else item.get('action_id')])
+            requests.setdefault(key,[]).append(witness)
+        for key, witnesses in requests.items():
+            count += 1
+            offers += int(key[0]=='offer')
+            proof = digest([key[0],sorted(witnesses)])
+            repeated += int(proof in seen)
+            seen.add(proof)
+    return dict(interventions=count,offers=offers,repeated_interventions=repeated)
+
+
 def _variant(workspace, state, manifest):
     run=resume_run(workspace,state['id'])
     facts={c['key']:c for c in manifest['choices']}
-    events,decisions,hours,interventions,offers=[],[],[],set(),set()
+    events,decisions,hours,plans=[],[],[],{}
     if run.state_path.exists():
         with database(run.state_path,'simulation:'+run.run_id,readonly=True) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone():
                 events=managed_reference(db,'simulation',datetime.fromisoformat(manifest['end']).replace(tzinfo=WARSAW).isoformat())['events']
-                for plan in db.execute("SELECT payload FROM agenda_plans WHERE status='applied' ORDER BY created_at"):
-                    for item in json.loads(plan[0])['items']:
-                        if item.get('operation')=='review':
-                            offer=item.get('offer_group_id') or item.get('new_offer_key')
-                            key=offer or item.get('action_id') or item['proposal_id']
-                            interventions.add(key)
-                            if offer:
-                                offers.add(key)
+                for plan in db.execute("SELECT id,payload FROM agenda_plans WHERE status='applied' ORDER BY created_at"):
+                    plans[plan['id']] = json.loads(plan['payload'])['items']
     with run.transaction(readonly=True) as db:
+        receipts = {}
+        for row in db.execute("SELECT instant,state,result FROM steps WHERE kind='model'"):
+            data = json.loads(row['result'])
+            receipts[row['instant']] = dict(state=row['state'], usd=data.get('usd'),
+                usage=data.get('usage'), reused=data.get('reused',False), error=data.get('error'))
         predictions={}
         for row in db.execute("""SELECT id,kind,instant,result FROM steps
                               WHERE kind IN ('hour','prediction','choice') ORDER BY instant,rowid"""):
             body=json.loads(row['result'])
             if row['kind']=='hour':
-                hours.append(dict(body,instant=row['instant']))
+                actions = [dict(operation=i['operation'],reason=i.get('reason'),
+                                title=(i.get('action') or {}).get('title'))
+                           for i in plans.get(body.get('plan_id'), [])]
+                hours.append(dict(body,instant=row['instant'],actions=actions,receipt=receipts.get(row['instant'])))
             elif row['kind']=='prediction':
                 predictions[row['id'].split(':',1)[1]]=body
             else:
@@ -43,7 +69,7 @@ def _variant(workspace, state, manifest):
                 decisions.append(dict(fact, **{k:pred[k] for k in ('status','recommendation')},
                                       effect=body['effect'], candidate=pred.get('candidate')))
     return dict(state,events=events,decisions=decisions,history=hours,
-                interventions=len(interventions),offers=len(offers),binding_violations=sum(
+                **interventions(plans.values()),binding_violations=sum(
                     d['verified'] and d['status']=='matched' and d['effect'] not in ('applied','already_applied') for d in decisions))
 
 

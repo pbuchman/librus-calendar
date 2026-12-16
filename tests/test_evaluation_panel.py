@@ -64,6 +64,28 @@ class PanelTests(unittest.TestCase):
                 self.assertIn('Codex', result.text)
         self.assertIsNone(client.get(RESULT).headers.get('refresh'))
 
+    def test_e16_daily_inspector_preserves_dst_and_never_issues_a_request(self):
+        from app.panel import evaluation_hours
+        _, client = self.panel()
+        self.assertIn('Sprawdź godzinę',client.get(RESULT).text)
+        for day in ['2030-03-13','2030-02-28','not-a-date','2030-03-02&day=2030-03-04']:
+            self.assertEqual(400,client.get(RESULT+'?day='+day).status_code,day)
+        url=RESULT+'?filter=B&day=2030-03-02'
+        result=client.get(url)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.text.count('class="eval-hour"'),24)
+        self.assertIn('09:00 CET',result.text)
+        self.assertIn('Zapis prognozy',result.text)
+        self.assertIn('zbiórka pod zegarem',result.text)
+        self.assertIn('0.003075 USD',result.text)
+        self.assertIn('Zmiana w kalendarzu',result.text)
+        self.assertEqual(result.text,client.get(url).text)
+        bare=dict(results={},manifest=dict(versions=[]))
+        autumn=evaluation_hours(bare,'2026-10-25')
+        self.assertEqual([row['time'] for row in autumn[2:4]],['02:00 CEST','02:00 CET'])
+        self.assertEqual(len(autumn),25)
+        self.assertEqual(len(evaluation_hours(bare,'2027-03-28')),23)
+
     def test_e17_filter_exact_source_prediction_before_choice_and_history(self):
         _, client = self.panel()
         listing = client.get(RESULT + '?filter=B')

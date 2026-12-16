@@ -406,11 +406,45 @@ class EvaluationPanel:
         return private_report(self.workspace, run_id)
 
 
+def evaluation_hours(report, day):
+    """Expand only one selected local day. Key the repeated 02:00 by UTC, never its label."""
+    from .evaluation_state import hour_ticks
+    start = datetime.fromisoformat(day).replace(tzinfo=WARSAW)
+    rows = {int(t.timestamp()):dict(time=t.strftime('%H:%M %Z'),utc=t.astimezone(timezone.utc).isoformat(),
+                                   variants={},sources={}) for t in hour_ticks(start,start+timedelta(days=1))}
+    versions = {(v['source']['id'],v['version']):v for v in report['manifest']['versions']}
+    def step(stamp):
+        instant = int(datetime.fromisoformat(stamp).timestamp())
+        return instant - instant%3600
+    for name, result in report['results'].items():
+        for row in rows.values():
+            row['variants'][name] = dict(hour=None,changes=[],decisions=[])
+        for hour in result.get('history', []):
+            row = rows.get(step(hour['instant']))
+            if not row:
+                continue
+            row['variants'][name]['hour'] = hour
+            for observation in hour.get('observations', []):
+                key = observation['id'],observation['version']
+                if key in versions:
+                    row['sources'][key] = versions[key]
+        for event in result['events']:
+            for change in event.get('changes',[]):
+                row = rows.get(step(change['at']))
+                if row:
+                    row['variants'][name]['changes'].append(change)
+        for choice in result['decisions']:
+            row = rows.get(step(choice['stamp']))
+            if row:
+                row['variants'][name]['decisions'].append(choice)
+    return list(rows.values())
+
+
 class EvaluationFilterError(ValueError):
     pass
 
 
-def evaluation_view(access, run_id=None, case_id=None, selected='all'):
+def evaluation_view(access, run_id=None, case_id=None, selected='all', day=None):
     from .evaluation_compare import Labels
     from .evaluation_state import identifier
     base = dict(states=EVAL_STATES, words=EVAL_WORDS, selected=selected, detail=None, report=None)
@@ -423,6 +457,14 @@ def evaluation_view(access, run_id=None, case_id=None, selected='all'):
     filters.update({v:'Różnice: '+v for v in profiles})
     if selected not in filters:
         raise EvaluationFilterError('evaluation_filter_invalid')
+    if day is not None:
+        try:
+            if date.fromisoformat(day).isoformat()!=day or not report['progress']['start']<=day<report['progress']['end']:
+                raise ValueError()
+        except ValueError:
+            raise EvaluationFilterError('evaluation_filter_invalid') from None
+        if report['progress']['status'] != 'expired' and not case_id:
+            base.update(inspection_day=day,hour_rows=evaluation_hours(report,day))
     root = '/evaluation/' + run_id
     cases = []
     for case in report['cases']:

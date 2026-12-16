@@ -299,7 +299,8 @@ def _score_profile(cases, variant, result, reference):
     checked['wrong_updates'] = metric(0, 0, no_label | Counter(no_comparable_path=reviewed))
     return dict(reference=metrics,verified=checked,
                 preferences=_preferences(result.get('decisions',[])),
-                interventions=result['interventions'], binding_violations=result.get('binding_violations',0))
+                interventions=result['interventions'], binding_violations=result.get('binding_violations',0),
+                repeated=metric(result.get('repeated_interventions',0), result['interventions']))
 
 
 def _coverage(result):
@@ -341,7 +342,8 @@ def _target(results, cases):
         reasons.append('regression')
     if b.get('binding_violations'):
         reasons.append('binding_violation')
-    if b['interventions'] > a['interventions']:
+    if (b['interventions'] > a['interventions'] or
+            b.get('repeated_interventions',0) > a.get('repeated_interventions',0)):
         reasons.append('more_interventions')
     if _preferences(b['decisions'])['omissions']['count'] > _preferences(a['decisions'])['omissions']['count']:
         reasons.append('omission')

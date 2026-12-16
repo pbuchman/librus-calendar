@@ -474,7 +474,16 @@ class SyntheticEvaluation:
                                   cache_write_tokens=0, same_state_count=4, same_state_bytes_a=29000,
                                   same_state_bytes_b=10000)
             items = [fact(i, 10 if name=='B' and i in (0,7) else 9, name) for i in range(10)]
-            results[name] = dict(profiles[name], events=items, decisions=[decision], interventions=3, offers=1)
+            history = []
+            for i in range(profiles[name]['ticks']):
+                instant = datetime(2030,3,1,tzinfo=WARSAW)+timedelta(hours=i)
+                called = 33<=i<=36
+                history.append(dict(instant=instant.isoformat(),model_calls=int(called),actions=[],
+                                    observations=[dict(id=key+'0',version=2)] if i==33 else [],
+                                    receipt=dict(usd='0.003075',usage=dict(input_tokens=2500,output_tokens=31))
+                                            if called else None))
+            results[name] = dict(profiles[name], events=items, decisions=[decision], history=history,
+                                 interventions=3, offers=1)
         progress = dict(profiles=profiles, start='2030-03-01', end='2030-03-13', head='f'*40, dataset='e'*64,
                         current='B', run_id=run_id, status=state, hours=288, created_at=at, panel='/evaluation/'+run_id,
                         reason='evaluation_worker_stopped' if state=='interrupted' else None)

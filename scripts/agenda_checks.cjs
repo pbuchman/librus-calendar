@@ -195,6 +195,25 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await open(3);
       await screen();
       assert.equal(await get('.eval-column').count(),3);
+      await get('.eval-day input[type=date]').fill('2030-03-02');
+      await key(get('.eval-day button'));
+      await get('#eval-hour-10').waitFor();
+      assert.equal(await get('.eval-hour').count(),24);
+      await key(get('#eval-hour-10 > summary'));
+      await key(get('#eval-hour-10 details > summary'));
+      await screen();
+      const hour = await get('#eval-hour-10').innerText();
+      assert.match(hour,/09:00 CET/);
+      assert.match(hour,/zbiórka pod zegarem/);
+      assert.match(hour,/Zapis prognozy/);
+      assert.match(hour,/0[.]003075 USD/);
+      assert.match(hour,/Zmiana w kalendarzu/);
+      await shot('hour-'+width);
+      await key(get('#hour-inspector a.switch'));
+      await get('#hour-inspector').waitFor();
+      assert.equal(await get('.eval-hour').count(),0);
+      report('E16 E17','Selected 24-hour day, true first receipt and source, decision and three calendars',
+             {width,height,selectedDay:'2030-03-02',hour:9,overflow:0});
       const initial = await get('.eval-case time').evaluateAll(rows => rows.map(t=>Date.parse(t.dateTime)));
       assert.deepEqual(initial,[...initial].sort((a,b)=>a-b));
       await get('#variant-B details').first().locator('summary').click();

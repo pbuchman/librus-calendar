@@ -539,12 +539,12 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             if not evaluation.available():
                 raise HTTPException(404, 'Widok niedostępny.')
             query = request.query_params
-            if len(query.getlist('filter')) > 1:
-                raise HTTPException(400, 'Wybierz jeden filtr.')
+            if len(query.getlist('filter')) > 1 or len(query.getlist('day')) > 1:
+                raise HTTPException(400, 'Wybierz jeden filtr i jeden dzień.')
             try:
-                return panel.evaluation_view(evaluation, run_id, case_id, query.get('filter','all'))
+                return panel.evaluation_view(evaluation, run_id, case_id, query.get('filter','all'),query.get('day'))
             except panel.EvaluationFilterError:
-                raise HTTPException(400, 'Nieznany filtr.') from None
+                raise HTTPException(400, 'Nieznany filtr lub dzień poza zakresem.') from None
             except (ValueError, FileNotFoundError):
                 raise HTTPException(404, 'Nie znaleziono wyniku lub minął okres przechowywania.') from None
 

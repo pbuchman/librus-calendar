@@ -101,6 +101,7 @@
           {% endfor %}
           <p>Trafność prognoz: {{ ratio(score.preferences.accuracy) }} · pokrycie: {{ ratio(score.preferences.coverage) }}{{ excluded(score.preferences.coverage) }}.</p>
           <p>Brak prognozy: {{ ratio(score.preferences.abstentions) }} · pominięto: {{ ratio(score.preferences.omissions) }}.</p>
+          <p>Powtórne prośby o tę samą decyzję: {{ ratio(score.repeated) }}. Liczymy powtórki z tą samą treścią i wersją.</p>
           <p>Naruszenia decyzji: {{ score.binding_violations }}.</p>
           {% for name,count in score.verified.correct.excluded.items() %}<p>Poza oceną: {{ reason(name) }} · {{ count }}</p>{% endfor %}
         </details>
@@ -140,6 +141,57 @@
       {% for fact in m.choices %}<p>{{ fact.stamp|human_date }} · {{ reason(fact.decision) }} · {{ 'potwierdzono' if fact.verified else reason(fact.reason or fact.status or 'missing_evidence') }}</p>
       {% else %}<p>Brak potwierdzonych decyzji w zakresie.</p>{% endfor %}
     </details>
+  </section>
+  <section id="hour-inspector" class="eval-sheet" tabindex="-1">
+    <h2>Sprawdź godzinę</h2>
+    <p>Wybierz dzień, aby zobaczyć źródła, koszty, zmiany i prognozy w czasie polskim.</p>
+    <form method="get" action="{{ root }}#hour-inspector" class="eval-day">
+      <input type="hidden" name="filter" value="{{ selected }}">
+      <label>Dzień <input type="date" name="day" required min="{{ progress.start }}" max="{{ last_day }}"
+            value="{{ inspection_day or last_day }}"></label>
+      <button type="submit">Pokaż godziny</button>
+    </form>
+    {% if inspection_day %}
+      <h3>{{ inspection_day|human_date }} · {{ hour_rows|length }} godzin</h3>
+      {% for row in hour_rows %}
+        <details class="eval-hour" id="eval-hour-{{ loop.index }}">
+          <summary><time datetime="{{ row.utc }}">{{ row.time }}</time>
+          {% if row.sources %} · wersje źródeł: {{ row.sources|length }}{% endif %}
+          {% for v,entry in row.variants.items() if entry.hour and entry.hour.model_calls %} · {{ v }}: {{ entry.hour.model_calls }}{% endfor %}
+          </summary>
+          {% for version in row.sources.values() %}
+            <details><summary>{{ version.source.title or reason(version.source.kind) }} · wersja {{ version.version }}</summary>
+              <p>Obserwacja: {{ version.observed_at|human_date }}</p>
+              <p class="verbatim">{{ version.source.text if not version.source.deleted and version.source.text else 'Brak dostępnej treści.' }}</p>
+            </details>
+          {% endfor %}
+          <div class="eval-grid">
+          {% for v,entry in row.variants.items() %}
+            <section class="eval-column">
+              <h3>{{ v }}</h3>
+              {% if entry.hour %}
+                <p>Próby: {{ entry.hour.model_calls }}{% if not entry.hour.model_calls %} · bez wywołania{% endif %}</p>
+                {% set r = entry.hour.receipt %}
+                {% if r %}
+                  <p>Szacunek: {{ r.usd ~ ' USD' if r.usd is not none else 'koszt nieznany' }}{% if r.reused %} · użyto ponownie{% endif %}</p>
+                  {% if r.usage %}<p>Wejście: {{ r.usage.input_tokens }} · wyjście: {{ r.usage.output_tokens }}</p>{% endif %}
+                  {% if r.error %}<p>{{ reason(r.error) }}</p>{% endif %}
+                {% endif %}
+                {% for a in entry.hour.actions %}<p>{{ reason(a.operation) }}{% if a.title %}: {{ a.title }}{% endif %} · {{ a.reason or 'bez uzasadnienia' }}</p>{% endfor %}
+              {% else %}<p>Brak zakończonego kroku.</p>{% endif %}
+              {% for c in entry.changes %}<p>Zmiana w kalendarzu · {{ reason(c.action) }}</p>{{ term(c) }}{% endfor %}
+              {% for d in entry.decisions %}
+                <p>Zapis prognozy · {{ reason(d.recommendation or d.status) }}</p>
+                {% if d.candidate and d.candidate.proposed %}{{ term(d.candidate.proposed) }}{% endif %}
+                <p>Decyzja {{ d.stamp|human_date }} · {{ reason(d.decision) }} · {{ reason(d.effect) }}</p>
+              {% endfor %}
+            </section>
+          {% endfor %}
+          </div>
+        </details>
+      {% endfor %}
+      <a class="switch" href="{{ link(root, filter=selected, anchor='hour-inspector') }}">Zamknij dzień</a>
+    {% endif %}
   </section>
   <section id="comparisons" class="eval-sheet" tabindex="-1">
     <h2>Porównanie kalendarzy · {{ cases|length }}/{{ report.cases|length }}</h2>

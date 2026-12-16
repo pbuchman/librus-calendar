@@ -103,6 +103,16 @@ class CompareTests(unittest.TestCase):
         b['history']=[dict(instant='one',observations=[])]
         self.assertFalse(compare({'A':a,'B':b},ref,self.labels.latest())['target']['passed'])
 
+    def test_e12_offer_is_one_request_but_same_key_in_later_plans_is_not_silently_removed(self):
+        from app.evaluation_report import interventions
+        def ask(i, rev='v1'):
+            return dict(operation='review',new_offer_key='local-key',action_id=str(i),
+                        sources=[dict(source_id='s',source_hash=rev)],action=dict(title='One',start=str(i)))
+        plans = [[ask(i) for i in range(3)], [ask(i) for i in range(3)], [ask(i,'v2') for i in range(3)]]
+        measurements=interventions(plans)
+        self.assertEqual(measurements,dict(interventions=3, offers=3, repeated_interventions=1))
+        self.assertEqual(interventions([[dict(ask(i),new_offer_key=None) for i in range(3)]])['interventions'],3)
+
     def test_e12_unresolved_same_title_and_origin_never_force_a_pair(self):
         report=compare({'A':result([event('One',hour='10'), event('One',hour='11')])},
                        dict(events=[event('One',hour='09')]),{})
