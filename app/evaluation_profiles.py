@@ -6,7 +6,7 @@ import json
 
 PRICE_DATE = '2026-12-16'
 ORIGINAL = 'agenda-wire-v1'
-COMPACT = 'agenda-compact-v2'
+COMPACT = 'agenda-compact-v2.1'
 
 
 @dataclass(frozen=True)

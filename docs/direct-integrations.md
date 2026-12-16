@@ -149,7 +149,12 @@ Fictional invocation, with an exclusive end at local midnight:
 
 Alternatively use `--profile gpt-6.1-sol,high,original,v1` and
 `--profile gpt-6.1-sol,high,compact,v2` in order, never together with
-`--profiles`. For C choose only a provider-verified, agreed cheaper model.
+`--profiles`. The v2 shortcut resolves to the current compact revision
+(`agenda-compact-v2.1`); confirm its exact fingerprint in the estimate.
+This revision removes exact Calendar copies and factors generated metadata
+only after projection. Original changed messages stay verbatim. It cannot
+reuse a quote or a response from the previous encoding.
+For C choose only a provider-verified, agreed cheaper model.
 The cheapest documented candidate is provisional until project approval.
 One protected series ID, one local worker and a held file lease prevent
 concurrent re-execution. A fresh request for the same dates gets new empty

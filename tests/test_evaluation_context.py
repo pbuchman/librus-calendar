@@ -90,6 +90,69 @@ class ContextTests(unittest.TestCase):
         with self.assertRaises(RuntimeFailure):
             restore(bad,refs)
 
+    def test_e09_deduplicate_only_exact_calendar_copies_without_changing_protected_edits(self):
+        raw = fixture(42, 30)
+        for i, entry in enumerate(raw['agenda']):
+            action = entry['action']
+            if i % 2:
+                action.update(all_day=True, start='2030-03-08', end='2030-03-09')
+            def boundary(k):
+                return ({'date': action[k]} if action['all_day'] else
+                        {'dateTime': action[k], 'timeZone': 'Europe/Warsaw'})
+            desc = (f'Zachowaj tekst {i}. Źródło: Librus, ogłoszenie https://example.invalid/{i} '
+                    f'Karty {i} Nadawca: Szkoła Wysłano: 2030-03-01T10:00:00+01:00 '
+                    f'Synchronizacja rozpoczęta: 01.03.2030 11:00:00 (Europe/Warsaw) https://example.invalid/t/{i}')
+            entry['calendar'][0]['current'] = dict(summary=action['title'], start=boundary('start'),
+                                                    end=boundary('end'), description=desc)
+        edited = raw['agenda'][-1]['calendar'][0]
+        edited.update(externally_changed=True)
+        edited['current'].update(summary='Poprawione ręcznie', start={'date':'2030-03-07'},
+                                 description='Ręczna notatka z kontaktem https://example.invalid/manual')
+        projected, _ = PlannerProjection(bytes(32)).for_evaluation()(raw)
+        before = deepcopy(projected)
+        a, _ = encode(projected, resolve_profile('A'))
+        b, refs = encode(projected, resolve_profile('B'))
+        c, _ = encode(projected, resolve_profile('C', approved_model='gpt-6-luna'))
+        self.assertEqual(a, agenda_prompt(projected))
+        self.assertEqual(b, c)
+        self.assertEqual(expand(b, refs), before)
+        self.assertEqual(projected, before)
+        self.assertEqual(b.count('Synchronizacja rozpoczęta:'), 0)
+        self.assertNotIn('[librus-private:', b)
+        self.assertIn('calendar[0].current', b)
+        self.assertIn('Poprawione ręcznie', b)
+        self.assertIn('2030-03-07', b)
+        self.assertIn('Zachowaj tekst 15.', b)
+        self.assertNotEqual(resolve_profile('B').wire, 'agenda-compact-v2')
+
+    def test_e09_dotted_keys_marker_boundaries_and_original_source_text_cannot_confuse_layout(self):
+        data = deepcopy(self.snapshot)
+        token = '[librus-private:' + 'e'*24 + ']'
+        data['sources'][0]['text'] += token
+        for i, entry in enumerate(data['agenda']):
+            entry['calendar'][0]['current'] = {
+                'description':token+'123 '+token+' '+str(i), 'a.b':'literal', 'a':{'b':'nested'}}
+            entry['links'].append(dict(entry['links'][0], relation='context'))
+        wire, refs = encode(data, resolve_profile('B'))
+        self.assertEqual(expand(wire, refs), data)
+        self.assertIn(data['sources'][0]['text'], wire)
+        self.assertIn('literal', wire)
+
+    def test_e09_user_notes_that_resemble_generated_metadata_stay_as_notes(self):
+        projected = deepcopy(self.snapshot)
+        text = ('Ręczna notatka. Źródło: Librus, ogłoszenie Nadawca: Szkoła '
+                'Wysłano: 2030-03-01T10:00:00+01:00 Synchronizacja rozpoczęta: '
+                '01.03.2030 11:00:00 (Europe/Warsaw) ')
+        for i, entry in enumerate(projected['agenda']):
+            event = entry['calendar'][0]
+            event['externally_changed'] = bool(i%2)
+            tag = '[librus-private:'+'a'*24+']' if i%2 else 'prywatny dopisek'
+            event['current'] = {'description':text+tag}
+        wire, refs = encode(projected, resolve_profile('B'))
+        self.assertIn(text, wire)
+        self.assertNotIn('syncWarsaw', wire.rsplit('\n', 1)[1])
+        self.assertEqual(expand(wire, refs), projected)
+
     def test_e09_overflow_and_unknown_contract_rejected_before_provider(self):
         self.snapshot['sources'][0]['text']='a' * 340000
         for name in ('A','B'):

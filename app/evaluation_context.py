@@ -28,6 +28,11 @@ class References:
     allowed: dict = field(default_factory=dict, repr=False)
     prefix: str = '~'
 
+    def alias(self, raw):
+        if raw not in self.aliases:
+            self.aliases[raw] = self.prefix + str(len(self.aliases) + 1)
+        return self.aliases[raw]
+
 
 def _error():
     return RuntimeFailure('planner_projection_reference_invalid')
@@ -54,12 +59,7 @@ def _reference_map(snapshot):
             raise _error()
     refs = References(snapshot['snapshot_hash'], prefix=prefix)
 
-    def allocate(raw):
-        if raw not in refs.aliases:
-            refs.aliases[raw] = prefix + str(len(refs.aliases) + 1)
-        return refs.aliases[raw]
-
-    short = _substitute(snapshot, allocate)
+    short = _substitute(snapshot, refs.alias)
     sources = short.get('source_catalog', []) + short.get('sources', [])
     refs.allowed = dict(sources={(s['id'], s['content_hash']) for s in sources},
                         actions={entry['id'] for entry in short.get('agenda', [])},
@@ -96,6 +96,105 @@ def _deltas(snapshot, *, reverse=False):
                 decision['proposalDelta'] = delta
 
 
+# Only the pre-existing Calendar projection is factored. Changed messages and
+# evidence quotes remain verbatim; opaque contact markers never become prose.
+_CONTACT = re.compile(r'\[librus-private:[0-9a-f]{24}\](?!\d)')
+_CALENDAR_GUIDE = ('current.sameAction means copy the parent action title and both endpoints '
+                   '(date or dateTime in Europe/Warsaw). Structured descriptions separate the original '
+                   'note from generated source, sender, sent, syncWarsaw and private tag. ')
+_FLAT_GUIDE = 'In flatAgenda only, dotted fields denote paths and [0] a singleton list. '
+
+
+def _footer(value, prefix):
+    """Recognize only a complete generated trailer. Never infer missing text."""
+    parts = {}
+    for key, separator in [('tag', ' (Europe/Warsaw) '), ('syncWarsaw', ' Synchronizacja rozpoczęta: '),
+                           ('sent', ' Wysłano: '), ('sender', ' Nadawca: '), ('source', 'Źródło: Librus, ')]:
+        if value.count(separator) != 1:
+            return None
+        value, _, parts[key] = value.rpartition(separator)
+    if not (re.fullmatch(re.escape(prefix)+r'\d+', parts['tag'])
+            and re.fullmatch(r'\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}', parts['syncWarsaw'])
+            and re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ][0-9Z:.+\-]+', parts['sent'])):
+        return None
+    return dict(note=value, **parts)
+
+
+def _calendar(snapshot, refs, *, inverse=None):
+    """Remove only exact copies, even when another event has been edited manually."""
+    changed = False
+    for entry in snapshot.get('agenda', []):
+        action = entry.get('action') or {}
+        for event in entry.get('calendar', []):
+            current = event.get('current')
+            if not isinstance(current, dict):
+                continue
+            field = 'date' if action.get('all_day') else 'dateTime'
+            extra = {} if field == 'date' else {'timeZone': 'Europe/Warsaw'}
+            copy = dict(summary=action.get('title'), **{
+                k: {field:action.get(k), **extra} for k in ('start', 'end')})
+            desc = current.get('description')
+            if inverse is not None:
+                if current.pop('sameAction', None):
+                    current.update(copy)
+                if isinstance(desc, dict):
+                    desc = ('{note}Źródło: Librus, {source} Nadawca: {sender} Wysłano: {sent} '
+                            'Synchronizacja rozpoczęta: {syncWarsaw} (Europe/Warsaw) {tag}').format(**desc)
+                if isinstance(desc, str):
+                    current['description'] = re.sub(re.escape(refs.prefix)+r'\d+',
+                                                    lambda m: inverse[m[0]], desc)
+                continue
+            if 'sameAction' in current or isinstance(desc, dict):
+                raise _error()
+            if all(action.get(k) for k in ('title','start','end')) and all(
+                    agenda._input_json(current.get(k)) == agenda._input_json(v) for k,v in copy.items()):
+                for key in copy:
+                    del current[key]
+                current['sameAction'] = field
+                changed = True
+            if isinstance(desc, str):
+                shorter = _CONTACT.sub(lambda m: refs.alias(m[0]), desc)
+                pieces = _footer(shorter, refs.prefix) if event.get('externally_changed') is False else None
+                current['description'] = pieces or shorter
+                changed |= bool(pieces or shorter != desc)
+    return changed
+
+
+def _flatten(entries):
+    """Collapse nested headers, not content. Unusual field names use the ordinary representation."""
+    def paths(obj):
+        row = {}
+        for key, value in obj.items():
+            if not key.isidentifier():
+                raise ValueError()
+            if isinstance(value, dict) and value:
+                row.update({key+'.'+k: v for k,v in paths(value).items()})
+            elif (isinstance(value, list) and len(value)==1
+                  and isinstance(value[0], dict) and value[0]):
+                row.update({key+'[0].'+k: v for k,v in paths(value[0]).items()})
+            else:
+                row[key] = value
+        return row
+    try:
+        return [paths(entry) for entry in entries]
+    except ValueError:
+        return None
+
+
+def _nested(row):
+    result = {}
+    for path, value in row.items():
+        keys = path.split('.')
+        obj = result
+        for key in keys[:-1]:
+            if key.endswith('[0]'):
+                obj = obj.setdefault(key[:-3], [{}])[0]
+            else:
+                obj = obj.setdefault(key, {})
+        obj[keys[-1]] = value
+    return result
+
+
 def _layout(data):
     """Factor repeating shapes and equal values, always preserving changed bodies."""
     shapes = defaultdict(list)
@@ -116,17 +215,20 @@ def _layout(data):
     for fields, rows in shapes.items():
         if len(rows) < 3:
             continue
-        fixed = {k: rows[0][k] for k in fields if k not in ('text', 'visible_text')
+        fixed = {k: rows[0][k] for k in fields if k.rsplit('.',1)[-1] not in ('text', 'visible_text')
                  and all(agenda._input_json(row[k]) == agenda._input_json(rows[0][k]) for row in rows[1:])}
         variable = [k for k in fields if k not in fixed]
         token = '#' + str(len(tables) + 1)
         tables[token] = dict(fields=variable, fixed=fixed)
         index[fields] = token
 
+    used = set()
+
     def pack(value):
         if isinstance(value, dict):
             token = index.get(tuple(sorted(value)))
             if token:
+                used.add(token)
                 return {token: [pack(value[k]) for k in tables[token]['fields']]}
             return {k: pack(v) for k, v in value.items()}
         if isinstance(value, list):
@@ -134,11 +236,13 @@ def _layout(data):
                 shape = tuple(sorted(value[0]))
                 tag = index.get(shape)
                 if tag and all(isinstance(v, dict) and tuple(sorted(v)) == shape for v in value):
+                    used.add(tag)
                     return {tag+'*': [[pack(v[k]) for k in tables[tag]['fields']] for v in value]}
             return [pack(v) for v in value]
         return value
 
-    return {'layouts': tables, 'data': pack(data)}
+    packed = pack(data)
+    return {'layouts': {k:v for k,v in tables.items() if k in used}, 'data': packed}
 
 
 def encode(projected_snapshot, profile):
@@ -149,9 +253,16 @@ def encode(projected_snapshot, profile):
     original = agenda._agenda_wire_snapshot(projected_snapshot)
     short, refs = _reference_map(projected_snapshot)
     _deltas(short)
-    body = _layout(short)
+    guide = _CALENDAR_GUIDE if _calendar(short, refs) else ''
+    body = agenda._input_json(_layout(short))
+    if len(short.get('agenda', [])) >= 3 and (flat := _flatten(short['agenda'])):
+        packed = _layout(dict(short, agenda=flat))
+        other = agenda._input_json(dict(packed, flatAgenda=True))
+        if len(other.encode()) + len(_FLAT_GUIDE) < len(body.encode()):
+            guide += _FLAT_GUIDE
+            body = other
     policy = agenda.agenda_policy(projected_snapshot, compact=True)
-    wire = policy + LEGEND + agenda._input_json(body)
+    wire = policy + guide + LEGEND + body
     size = len(wire.encode('utf-8'))
     if size > agenda.MAX_INPUT_BYTES:
         raise agenda.AgendaContextOverflow(size, original)
@@ -177,6 +288,9 @@ def expand(wire, refs):
         return value
 
     expanded = unpack(record['data'])
+    if record.get('flatAgenda'):
+        expanded['agenda'] = [_nested(row) for row in expanded['agenda']]
+    _calendar(expanded, refs, inverse=inverse)
     _deltas(expanded, reverse=True)
     return _substitute(expanded, inverse.__getitem__)
 
