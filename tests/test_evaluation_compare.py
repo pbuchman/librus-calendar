@@ -12,10 +12,12 @@ from app.evaluation_state import Workspace
 def event(name, *, source=None, day='2026-12-19', hour='09', revision='v1', **extra):
     sid = 'message:' + (source or name)
     start = f'{day}T{hour}:00:00+01:00'
-    return dict(dict(id=name, title=name, sources=[[sid, digest([sid, revision])]],
-                     start=start, end=f'{day}T{int(hour)+1:02}:00:00+01:00',
-                     state='active', changed_at='2026-12-14T09:00:00+01:00',
-                     changes=[dict(action='create', at='2026-12-14T09:00:00+01:00', start=start)]), **extra)
+    e = dict(dict(id=name, title=name, sources=[[sid, digest([sid, revision])]],
+                  start=start, end=f'{day}T{int(hour)+1:02}:00:00+01:00',
+                  state='active', changed_at='2026-12-14T09:00:00+01:00'), **extra)
+    if 'changes' not in e:
+        e['changes'] = [dict(e, action='create', at=e['changed_at'])]
+    return e
 
 
 def result(events, tokens=100000):
@@ -50,6 +52,56 @@ class CompareTests(unittest.TestCase):
         self.assertIsNone(stats['preferences']['accuracy']['rate'])
         self.assertEqual(len([c for c in report['cases'] if c['anchor']['title']=='source']),1)
         self.assertFalse(report['target']['passed'])
+
+    def test_e12_correct_start_alone_never_confirms_first_correct_change(self):
+        target = event('one')
+        actual = deepcopy(target)
+        invalid = dict(actual['changes'][0], title='Wrong name')
+        actual['changes'] = [invalid, dict(actual['changes'][0], action='update',
+                                            at='2026-12-14T10:00:00+01:00')]
+        report = compare({'A':result([actual])},dict(events=[target]),{})
+        self.assertEqual(report['profiles']['A']['reference']['delays_seconds'], [3600])
+        del actual['changes'][1]['end']
+        report = compare({'A':result([actual])},dict(events=[target]),{})
+        self.assertEqual(report['profiles']['A']['reference']['late']['denominator'], 0)
+
+    def test_e12_equal_update_counts_do_not_prove_equal_paths(self):
+        target = event('one')
+        target['changes'].append(dict(target['changes'][0],action='update'))
+        actual = deepcopy(target)
+        actual['changes'][1]['end']='2026-12-19T13:00:00+01:00'
+        report = compare({'A':result([actual])},dict(events=[target]),{})
+        self.assertEqual(report['profiles']['A']['reference']['wrong_updates']['count'],1)
+        self.assertEqual(report['profiles']['A']['verified']['wrong_updates']['denominator'],0)
+
+    def test_e23_losing_an_individual_prediction_is_not_masked_by_same_totals(self):
+        e=event('one')
+        ref=dict(events=[e])
+        a,b = result([e]),result([e],40000)
+        key=compare({'A':a,'B':b},ref,{})['cases'][0]['id']
+        self.labels.save_label(key,0,dict(kind='event',event=e))
+        good=dict(key='one',verified=True,decision='approve',recommendation='applied',status='matched')
+        other=dict(good,key='two',recommendation='ignored')
+        a['decisions']=[good,other]
+        b['decisions']=[dict(good,recommendation='ignored'),dict(other,recommendation='applied')]
+        report=compare({'A':a,'B':b},ref,self.labels.latest())
+        self.assertFalse(report['target']['passed'])
+        self.assertIn('regression',report['target']['reasons'])
+        b['decisions']=[good]
+        self.assertIn('lost_coverage',compare({'A':a,'B':b},ref,self.labels.latest())['target']['reasons'])
+        b['decisions']=[good,other]
+        b['input_tokens']=0
+        self.assertFalse(compare({'A':a,'B':b},ref,self.labels.latest())['target']['passed'])
+
+    def test_e23_missing_an_hour_or_revision_is_not_a_compaction_saving(self):
+        e=event('one')
+        ref=dict(events=[e])
+        a,b = result([e]),result([e],40000)
+        key=compare({'A':a,'B':b},ref,{})['cases'][0]['id']
+        self.labels.save_label(key,0,dict(kind='event',event=e))
+        a['history']=[dict(instant='one',observations=[dict(id='x',version='a')])]
+        b['history']=[dict(instant='one',observations=[])]
+        self.assertFalse(compare({'A':a,'B':b},ref,self.labels.latest())['target']['passed'])
 
     def test_e12_unresolved_same_title_and_origin_never_force_a_pair(self):
         report=compare({'A':result([event('One',hour='10'), event('One',hour='11')])},

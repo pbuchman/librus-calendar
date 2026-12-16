@@ -179,17 +179,36 @@ def metric(count, total, excluded=None):
                 excluded=dict(excluded or {}))
 
 
+def _complete_change(change):
+    # A timestamp or matching date alone says nothing about the first correct
+    # source, revision, title, end, or cancellation. Never infer it from the final row.
+    return all(change.get(k) for k in ('action', 'at', 'title', 'state', 'start', 'end', 'sources'))
+
+
 def _path(expected, actual):
     if not (expected and actual):
         return None
-    target = _instant(expected['start']).timestamp()
+
     def first(event):
         candidates = [_instant(h['at']) for h in event.get('changes', [])
-                      if h.get('at') and h.get('start') and _instant(h['start']).timestamp() == target
-                      and (h['action']=='cancel') == (event['state']=='cancelled')]
+                      if _complete_change(h) and _identity(h) == _identity(expected)
+                      and (h['action']=='cancel') == (expected['state']=='cancelled')]
         return min(candidates, key=lambda dt: dt.timestamp()) if candidates else None
     left, right = first(expected), first(actual)
     return int(right.timestamp()-left.timestamp()) if left and right else None
+
+
+def _updates(event):
+    changes = event.get('changes', [])
+    if not changes or not all(_complete_change(h) for h in changes):
+        return None
+    return [_identity(h) for h in changes if h['action']=='update']
+
+
+def _prediction(d):
+    if d['status'] != 'matched' or d.get('recommendation') not in ('ignored', 'pending', 'applied'):
+        return None
+    return (d['recommendation'] == 'ignored') == (d['decision'] in ('ignore','reject'))
 
 
 def _preferences(decisions):
@@ -204,13 +223,13 @@ def _preferences(decisions):
             missing += int(d['status'] == 'missing')
             bad[d['status']] += 1
             continue
-        recommendation = d.get('recommendation')
-        if recommendation not in ('ignored', 'pending', 'applied'):
+        prediction = _prediction(d)
+        if prediction is None:
             abstain += 1
             bad['abstention'] += 1
             continue
         comparable += 1
-        correct += int((recommendation == 'ignored') == (d['decision'] in ('ignore','reject')))
+        correct += int(prediction)
     return dict(accuracy=metric(correct, comparable, bad), coverage=metric(comparable, verified, bad),
                 abstentions=metric(abstain, verified), omissions=metric(missing, verified))
 
@@ -247,11 +266,12 @@ def _score_profile(cases, variant, result, reference):
             delay = _path(target, actual) if target and actual and not _differences(target, actual) else None
             if delay is not None:
                 lags.append(delay)
-            if actual and target and target.get('changes'):
-                changes += 1
-                updates = lambda e: sum(x['action']=='update' for x in e.get('changes',[]))
-                if updates(target)!=updates(actual):
-                    problems.append('wrong_updates')
+            if actual and target:
+                old, new = _updates(target), _updates(actual)
+                if old is not None and new is not None:
+                    changes += 1
+                    if old != new:
+                        problems.append('wrong_updates')
             totals.update(problems)
             case['findings'][variant] = {'differences':problems,'delay_seconds':delay,'duplicates':duplicates}
         label = case.get('label')
@@ -272,9 +292,21 @@ def _score_profile(cases, variant, result, reference):
     metrics['late'] = metric(sum(v>0 for v in lags),len(lags),
                              excluded | Counter(no_comparable_path=possible-len(lags)))
     metrics['delays_seconds'] = lags
-    return dict(reference=metrics,verified={k:metric(verified[k],reviewed,no_label) for k in ('correct',*ERRORS)},
+    metrics['wrong_updates'] = metric(totals['wrong_updates'], changes,
+                                      excluded | Counter(no_comparable_path=possible-changes))
+    checked = {k: metric(verified[k], reviewed, no_label) for k in ('correct', *ERRORS)}
+    # Owner labels concern final events only, not a series of intermediate edits.
+    checked['wrong_updates'] = metric(0, 0, no_label | Counter(no_comparable_path=reviewed))
+    return dict(reference=metrics,verified=checked,
                 preferences=_preferences(result.get('decisions',[])),
                 interventions=result['interventions'], binding_violations=result.get('binding_violations',0))
+
+
+def _coverage(result):
+    if 'history' not in result:
+        return None
+    return [(row['instant'], sorted((s['id'], s['version']) for s in row.get('observations', [])))
+            for row in result['history']]
 
 
 def _target(results, cases):
@@ -283,12 +315,14 @@ def _target(results, cases):
         return dict(reduction=None, passed=False, reasons=['missing_variant'])
     reasons = []
     at,bt = a.get('input_tokens'),b.get('input_tokens')
-    reduction = 100*(at-bt)/at if at and bt is not None and not (a['unknown_calls'] or b['unknown_calls']) else None
+    reduction = 100*(at-bt)/at if at and bt and not (a['unknown_calls'] or b['unknown_calls']) else None
     if reduction is None or reduction<60:
         reasons.append('token_target')
-    if not a['dataset'] or a['dataset']!=b['dataset'] or a['hours']!=b['hours']:
+    if (not a['dataset'] or a['dataset']!=b['dataset'] or a['hours']!=b['hours']
+            or _coverage(a) != _coverage(b)):
         reasons.append('different_dataset')
     if any(v['status']!='complete' or not v['calls'] or v['ticks']!=v['hours'] or v['unknown_calls']
+           or 'history' in v and len(v['history']) != v['hours']
            or v.get('incomplete_output') or v.get('skipped_steps') for v in (a,b)):
         reasons.append('incomplete')
     pairs = [case['verified'] for case in cases if case['verified'].keys() >= {'A','B'}]
@@ -298,13 +332,20 @@ def _target(results, cases):
         reasons.append('regression')
     if any('A' in c['verified'] and 'B' not in c['verified'] for c in cases):
         reasons.append('lost_coverage')
+    before, after = ({d['key']:_prediction(d) for d in variant['decisions'] if d['verified']}
+                     for variant in (a, b))
+    if (before.keys() != after.keys() or any(value is not None and after.get(key) is None
+                                             for key, value in before.items())):
+        reasons.append('lost_coverage')
+    if any(value is True and after.get(key) is not True for key, value in before.items()):
+        reasons.append('regression')
     if b.get('binding_violations'):
         reasons.append('binding_violation')
     if b['interventions'] > a['interventions']:
         reasons.append('more_interventions')
     if _preferences(b['decisions'])['omissions']['count'] > _preferences(a['decisions'])['omissions']['count']:
         reasons.append('omission')
-    return dict(reduction=reduction, passed=not reasons, reasons=reasons, verified_cases=len(pairs),
+    return dict(reduction=reduction, passed=not reasons, reasons=list(dict.fromkeys(reasons)), verified_cases=len(pairs),
                 input_a=at,input_b=bt,calls_a=a['calls'],calls_b=b['calls'])
 
 

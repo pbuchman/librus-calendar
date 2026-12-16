@@ -454,15 +454,15 @@ class SyntheticEvaluation:
         def fact(i, hour, name):
             start = f'2030-03-{3+i:02}T{hour:02}:00:00+01:00'
             end = f'2030-03-{3+i:02}T{hour+1:02}:00:00+01:00'
-            changes = [dict(action='create', at=at, start=start, end=end),
-                       dict(action='update', at='2030-03-02T10:00:00+01:00', start=start, end=end)]
-            return dict(id=str(i)+name, title='Wyjście do planetarium' if i==0 else f'Zajęcia w ogrodzie {i}',
-                        start=start, end=end, sources=[[key+str(i), 'd'*64]], changes=changes, state='active')
+            entry = dict(id=str(i)+name, title='Wyjście do planetarium' if i==0 else f'Zajęcia w ogrodzie {i}',
+                         start=start, end=end, sources=[[key+str(i), 'd'*64]], state='active')
+            return dict(entry, changes=[dict(entry, action='create', at=at),
+                                       dict(entry, action='update', at='2030-03-02T10:00:00+01:00')])
         events = [fact(i, 9,'PROD') for i in range(10)]
         ref = dict(events=events, gaps=[])
         results, profiles, choices = {}, {}, {}
         for name in 'ABC':
-            decision = dict(stamp='2030-03-02T09:42:00+01:00', verified=True, decision='approve',
+            decision = dict(key='demo-choice', stamp='2030-03-02T09:42:00+01:00', verified=True, decision='approve',
                             effect='applied', status='matched', recommendation='review', action=events[0])
             choices[name] = decision
             profiles[name] = dict(status=state, dataset='e'*64, hours=288, ticks=288 if state=='complete' else 47,
