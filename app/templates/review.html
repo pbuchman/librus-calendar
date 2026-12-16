@@ -85,6 +85,7 @@
       {% endif %}
     {% endif %}
     {% if case.selected_review %}<p id="scope-{{ position }}">{{ offer_scope() }}</p>{% endif %}
+    {% if has_evaluation %}{% include 'decline.html' %}{% endif %}
     <div class="actions">
       <p class="action-context"><strong>Propozycja {{ position }} · {{ p.title|title_text|truncate(72) }}</strong>
         <span>{{ p|when }}</span>

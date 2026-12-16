@@ -330,3 +330,227 @@ def source_page(view, *, messages, kind, offset, source_id, from_action):
                 following=link(base, kind=kind, offset=offset+50, anchor='directory') if offset+50 < len(items) else None,
                 parent=parent, source_groups=[g for g in view['groups']
                                              if selected and view['by_message'].get(g['message_id']) == source_id])
+
+
+# Evaluation is deliberately a separate view model, not an agenda or a source of approvals.
+EVAL_STATES = {'expired':'Dane wygasły', 'ready':'Czeka', 'starting':'Przygotowanie', 'running':'W toku', 'complete':'Zakończono',
+               'interrupted':'Przerwano', 'uncertain':'Nieznany skutek wysłania', 'failed':'Zatrzymano'}
+EVAL_WORDS = {
+    'missing':'Brak wpisu', 'extra':'Dodatkowy wpis', 'duplicate':'Duplikat',
+    'wrong_time':'Inna godzina', 'wrong_date':'Inny dzień', 'wrong_title':'Inny tytuł',
+    'wrong_source':'Inne źródło', 'wrong_version':'Inna wersja', 'wrong_updates':'Inny przebieg zmian',
+    'cancellation':'Różnica w odwołaniu', 'late':'Opóźnienie', 'correct':'Zgodne z oceną',
+    'unknown':'Nie można ustalić', 'outside_window':'Poza zakresem', 'not_adjudicated':'Bez oceny',
+    'incomplete':'Niepełny przebieg', 'missing_evidence':'Brak dowodu', 'ambiguous':'Niejednoznaczne powiązanie',
+    'insufficient_evidence':'Za mało dowodów', 'origin_not_observed':'Brak obserwacji źródła',
+    'no_reference':'Brak odniesienia', 'unread':'Nieodczytana wiadomość',
+    'evaluation_interrupted':'Przerwano przez operatora', 'evaluation_step_failed':'Nie udało się dokończyć kroku',
+    'school_event':'Terminarz', 'substitution':'Zastępstwa', 'reference_missing':'Brak potwierdzonego zrzutu odniesienia',
+    'first_observed_later':'Treść potwierdzono później niż datę publikacji', 'not_applied':'Nie zastosowano',
+    'uncertain_order':'Niejednoznaczna kolejność decyzji', 'changed_after_end':'Późniejsza zmiana bez wcześniejszego stanu',
+    'dataset_expired':'Zakończył się rok szkolny. Treści usunięto zgodnie z retencją.',
+    'unknown_message_date':'Brak daty wysłania', 'body_unavailable':'Nie można potwierdzić treści',
+    'unknown_publication':'Brak daty publikacji. Nie można potwierdzić wcześniejszej dostępności',
+    'archive_gap':'Przerwa archiwizacji', 'all':'Wszystkie źródła', 'learner_unverified':'Nie potwierdzono ucznia',
+    'unread_risk':'Odczyt mógłby zmienić status wiadomości',
+    'next_tick_outside_window':'Pierwsza synchronizacja po obserwacji wypada poza zakresem',
+    'source_unavailable':'Przed decyzją symulacja nie znała tej wersji źródła',
+    'message':'Wiadomości', 'announcement':'Ogłoszenia', 'event':'Wydarzenia', 'homework':'Zadania',
+    'create':'Utworzono', 'update':'Zmieniono', 'cancel':'Odwołano', 'delete':'Usunięto',
+    'pending':'Dodaj', 'ignored':'Pomiń', 'review':'Poproś o decyzję', 'approve':'Akceptacja',
+    'ignore':'Odrzucenie', 'reject':'Odrzucenie', 'confirm_cancel':'Potwierdzenie odwołania',
+    'select':'Wybór terminu', 'applied':'Zastosowano', 'already_applied':'Już zastosowano',
+    'matched':'Dopasowano', 'missing_revision':'Brak wersji historycznej', 'abstention':'Brak prognozy',
+    'provider':'Publikacja', 'observation':'Pierwsza potwierdzona obserwacja', 'end_of_day':'Koniec dnia',
+    'evaluation_worker_stopped':'Praca przerwana przed zakończeniem',
+    'evaluation_dispatch_unresolved':'Brak potwierdzenia odpowiedzi. Nie powtarzaj zapytania.',
+    'evaluation_launch_interrupted':'Przerwa podczas uruchamiania',
+    'no_comparable_path':'Brak porównywalnej historii zmian', 'missing_origin':'Brak potwierdzonego pochodzenia',
+    'conflict':'Konflikt z wyborem', 'edit_unavailable':'Nie można potwierdzić pełnej korekty',
+    'planner_insufficient_quota':'Dostawca wskazał brak środków lub przekroczenie limitu',
+    'planner_credit_balance_exhausted':'Wyczerpały się przedpłacone środki organizacji',
+    'planner_organization_usage_limit_exceeded':'Osiągnięto limit użycia przydzielony organizacji przez OpenAI',
+    'planner_organization_spend_limit_exceeded':'Osiągnięto limit wydatków organizacji',
+    'planner_project_spend_limit_exceeded':'Osiągnięto limit wydatków projektu',
+    'planner_api_key_spend_limit_exceeded':'Osiągnięto limit wydatków klucza API',
+    'planner_billing_hard_limit_reached':'Osiągnięto limit wydatków u dostawcy',
+    'planner_rate_limit_exceeded':'Dostawca ograniczył częstotliwość żądań',
+    'planner_http_429':'Dostawca odrzucił żądanie (429), bez dokładnej przyczyny',
+    'planner_http_401':'Dostawca odmówił uwierzytelnienia',
+    'planner_http_403':'Brak uprawnień u dostawcy',
+    'planner_timeout':'Przekroczono czas oczekiwania na odpowiedź',
+    'planner_unavailable':'Połączenie z dostawcą nie powiodło się',
+    'planner_response_invalid':'Odpowiedź nie spełnia wymagań',
+    'planner_egress_unapproved':'Brak aktualnego potwierdzenia uprawnień',
+    'planner_incomplete':'Odpowiedź niepełna', 'planner_model_mismatch':'Inny model niż zatwierdzony',
+    'planner_refused':'Model odmówił odpowiedzi', 'missing_snapshot':'Brak potwierdzonego stanu wpisu',
+    'missing_change_snapshot':'Potwierdzono operację, ale brakuje jej stanu kalendarza',
+    'regression':'Nowy błąd', 'binding_violation':'Naruszenie decyzji', 'token_target':'Brak potwierdzenia 60%',
+    'missing_variant':'Brak A lub B', 'lost_coverage':'Spadek pokrycia', 'different_dataset':'Różne dane',
+    'more_interventions':'Więcej próśb o decyzję', 'omission':'Pominięta decyzja',
+}
+
+
+def latest_dev_denial(store):
+    # This is the ordinary DEV planner, not a series, preview or provider response.
+    from .responses_planner import PROVIDER_DENIALS
+    with store.lock:
+        row = store.db.execute('''SELECT status,created_at,
+              CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.provider_denial') END
+            FROM agenda_plans WHERE status IN ('failed','applied')
+            ORDER BY created_at DESC,rowid DESC LIMIT 1''').fetchone()
+    if row and row[0] == 'failed' and row[2] in PROVIDER_DENIALS:
+        return dict(stamp=row[1], code=row[2])
+    return None
+
+
+class EvaluationPanel:
+    def __init__(self, instance, workspace):
+        self.instance = instance
+        self.workspace = workspace
+
+    def available(self):
+        from .config import ConfigurationError
+        from .evaluation_profiles import live_binding
+        import sqlite3
+        try:
+            live_binding(self.instance)
+        except (ConfigurationError, ValueError, OSError, sqlite3.Error):
+            return False
+        return True
+
+    def list(self):
+        from .evaluation_series import list_series
+        return list_series(self.workspace)
+
+    def report(self, run_id):
+        from .evaluation_report import private_report
+        return private_report(self.workspace, run_id)
+
+
+def evaluation_hours(report, day):
+    """Expand only one selected local day. Key the repeated 02:00 by UTC, never its label."""
+    from .evaluation_state import hour_ticks
+    start = datetime.fromisoformat(day).replace(tzinfo=WARSAW)
+    rows = {int(t.timestamp()):dict(time=t.strftime('%H:%M %Z'),utc=t.astimezone(timezone.utc).isoformat(),
+                                   variants={},sources={}) for t in hour_ticks(start,start+timedelta(days=1))}
+    versions = {(v['source']['id'],v['version']):v for v in report['manifest']['versions']}
+    def step(stamp):
+        instant = int(datetime.fromisoformat(stamp).timestamp())
+        return instant - instant%3600
+    for name, result in report['results'].items():
+        for row in rows.values():
+            row['variants'][name] = dict(hour=None,changes=[],decisions=[])
+        for hour in result.get('history', []):
+            row = rows.get(step(hour['instant']))
+            if not row:
+                continue
+            row['variants'][name]['hour'] = hour
+            for observation in hour.get('observations', []):
+                key = observation['id'],observation['version']
+                if key in versions:
+                    row['sources'][key] = versions[key]
+        for event in result['events']:
+            for change in event.get('changes',[]):
+                row = rows.get(step(change['at']))
+                if row:
+                    row['variants'][name]['changes'].append(change)
+        for choice in result['decisions']:
+            row = rows.get(step(choice['stamp']))
+            if row:
+                row['variants'][name]['decisions'].append(choice)
+    return list(rows.values())
+
+
+class EvaluationFilterError(ValueError):
+    pass
+
+
+def _gap_time(value):
+    when = local(value)
+    if not when:
+        return 'nieznanej daty'
+    if len(value) == 10:
+        return when.strftime('%d.%m.%Y')
+    stamp = when.strftime('%d.%m.%Y, %H:%M:%S')
+    if when.microsecond:
+        stamp += f'.{when.microsecond:06d}'.rstrip('0')
+    return stamp + ' ' + when.tzname()
+
+
+def evaluation_view(access, run_id=None, case_id=None, selected='all', day=None):
+    from .evaluation_compare import Labels
+    from .evaluation_state import identifier
+    base = dict(states=EVAL_STATES, words=EVAL_WORDS, selected=selected, detail=None, report=None,
+                gap_time=_gap_time)
+    if run_id is None:
+        return dict(base, series=access.list())
+    identifier(run_id, 32)
+    report = access.report(run_id)
+    profiles = report['progress']['profiles']
+    filters = {'all':'Wszystkie', 'different':'Różnice', 'pending':'Do oceny', 'unavailable':'Brak danych'}
+    filters.update({v:'Różnice: '+v for v in profiles})
+    if selected not in filters:
+        raise EvaluationFilterError('evaluation_filter_invalid')
+    if day is not None:
+        try:
+            if date.fromisoformat(day).isoformat()!=day or not report['progress']['start']<=day<report['progress']['end']:
+                raise ValueError()
+        except ValueError:
+            raise EvaluationFilterError('evaluation_filter_invalid') from None
+        if report['progress']['status'] != 'expired' and not case_id:
+            base.update(inspection_day=day,hour_rows=evaluation_hours(report,day))
+    root = '/evaluation/' + run_id
+    cases = []
+    for case in report['cases']:
+        findings = case['findings']
+        case['different'] = [v for v in profiles if case['verified'].get(v) or
+                             findings.get(v, {}).get('differences') or
+                             (findings.get(v, {}).get('delay_seconds') or 0) > 0]
+        case['unavailable'] = any(f.get('unavailable') for f in findings.values())
+        case['path'] = root + '/cases/' + case['id']
+        case['href'] = link(case['path'], filter=selected)
+        if case_id == case['id']:
+            base.update(detail=case, back=link(root, filter=selected, anchor='case-'+case_id),
+                        label_url=link(case['path']+'/label', filter=selected),
+                        ratings=Labels(access.workspace).history(case_id))
+        if (selected == 'all' or selected in case['different'] or selected == 'different' and case['different']
+                or selected == 'pending' and not case['label'] or selected == 'unavailable' and case['unavailable']):
+            cases.append(case)
+    if case_id is not None and not base['detail']:
+        raise ValueError('evaluation_case_missing')
+    if case_id is not None and not any(c['id']==case_id for c in cases):
+        # Rating can remove the current item from a filter, notably “Do oceny”.
+        visible = {c['id'] for c in cases}
+        position = next(i for i,c in enumerate(report['cases']) if c['id']==case_id)
+        following = (c['id'] for c in report['cases'][position+1:] if c['id'] in visible)
+        target = next(following, cases[-1]['id'] if cases else None)
+        base['back'] = link(root, filter=selected, anchor=('case-'+target if target else 'comparisons'))
+    base.update(report=report, root=root, filters=filters, cases=cases, progress=report['progress'],
+                last_day=(date.fromisoformat(report['progress']['end']) - timedelta(days=1)).isoformat())
+    return base
+
+
+def expected_rating(case, form):
+    choice = form.get('selection')
+    if choice == 'none':
+        return dict(kind='none')
+    if choice in ('unknown', 'outside_window', 'insufficient_evidence'):
+        return dict(kind='exclude', reason=choice)
+    if choice == 'manual':
+        title = str(form.get('title','')).strip()
+        if not title or len(title)>240 or form.get('state') not in ('active','cancelled'):
+            raise ValueError('evaluation_manual_invalid')
+        times = {}
+        for key in ('start','end'):
+            instant = datetime.strptime(str(form[key]), '%Y-%m-%dT%H:%M')
+            aware = instant.replace(tzinfo=WARSAW)
+            if aware.utcoffset() != aware.replace(fold=1).utcoffset():
+                raise ValueError('evaluation_clock_ambiguous')
+            times[key] = aware.isoformat()
+        event = dict(title=title, state=form['state'], sources=case['anchor']['sources'], **times)
+    else:
+        event = case['reference'] if choice == 'PROD' else case['profiles'].get(choice)
+    if not event:
+        raise ValueError('evaluation_selection_invalid')
+    return dict(kind='event', selected=choice, event=event)

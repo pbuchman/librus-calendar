@@ -137,6 +137,11 @@ def remember_group_choice(store, row, members, decision, selected_id):
 
 def preference_snapshot(db):
     """Also works with old read-only databases; never silently omit examples."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='simulation_scope'").fetchone():
+        if db.execute("SELECT 1 FROM simulation_scope WHERE purpose LIKE 'simulation:%'").fetchone():
+            row = db.execute("SELECT value FROM settings WHERE key='simulation_examples'").fetchone()
+            if row:
+                return json.loads(row[0])
     settings = _settings(db)
     if not settings:
         return {'enabled': False, 'examples': []}

@@ -139,6 +139,10 @@
       document.querySelector('[aria-invalid=true], main > [role=alert], .decision-form [role=alert][tabindex]:not([hidden])') ||
       ((point?.id || anchor.startsWith('decision-')) && document.getElementById('main'));
     if (!target) return;
+    // A native fragment may already have focused its section. Do not steal focus
+    // back from a control the reader reached before hashchange or the next frame.
+    if (document.body.dataset.section === 'evaluation' && document.activeElement !== target &&
+        target.contains(document.activeElement)) return;
     const settings = target.closest('details');
     if (settings) settings.open = true;
     target.focus({preventScroll: true});

@@ -83,3 +83,87 @@ checkout or service account should be able to modify the running code.
 
 The existing production service keeps its installed wheel until a separately
 authorized deployment. A source merge does not switch any running instance.
+
+## DEV planner policy and migration
+
+Only the protected secondary installation under
+`~/.config/librus-calendar-dev` with mandatory account/calendar pin, an
+identified tailnet owner and no local-access mode selects DEV. A request or
+a pin on a different deployment does not change policy. The production rules
+above are unchanged. Recheck the confirmed grant, project, authorization and
+**provider-enforced** spending boundary before upgrading that secondary
+installation. A budget alert or the old local ledger is not proof of funding.
+
+On DEV only, existing `responses.json` still loads. The six fields in
+`app.instance.FINANCIAL` can be removed or left inert. No DEV request reserves,
+computes exposure against, or consults the old spending ledger. Do not clear
+it. The endpoint, project, data/retention approval, redaction policy, schema,
+input-size and output checks remain mandatory. Ordinary sync is fixed at
+`gpt-6.1-sol/high`. Experiments never inherit approval for another projection.
+
+A protected `evaluation-approval.json` is separate from the planner settings.
+It binds one series ID and dataset to the current Calendar binding digest,
+the exact per-profile fingerprints, the `estimate_id` returned by the
+delivered quote (including model, pricing, assumptions, deployment binding
+and dataset), an absolute UTC-compatible expiry and
+references (SHA-256 digests) to verified evidence for project access, provider
+enforcement, funding, delivery of the estimate and specific owner approval.
+Only provision this record after actually verifying the evidence; hashes are
+not proof by themselves. Do not put credentials, event text or raw provider
+responses in a receipt. A change to consent or the grant interrupts execution.
+A missing receipt fails closed. A lost response is not a retry instruction.
+
+On DEV, [documented provider denials](https://help.openai.com/en/articles/6614457-troubleshooting-api-usage-and-spend-limits)
+distinguish depleted prepaid balance, assigned usage, spending restrictions
+(organization, project or key) and request rate. The evaluation index shows
+a denial from the last ordinary plan separately from the simulations. Only
+recognized codes are kept, never provider error messages. An unspecified
+quota response does not prove which restriction applied.
+
+Reporting rates checked 2026-12-16: [Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
+[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
+[Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
+Check the [current price table](https://developers.openai.com/api/docs/pricing/)
+and [cache write rules](https://developers.openai.com/api/docs/guides/prompt-caching/)
+again before real use. Standard processing only; cached reads and writes are
+subsets of input, reasoning is part of output. Missing cache details mean the
+list-price cost may be unknown. Never infer actual project credits from usage.
+
+### Running a historical DEV experiment
+
+Use the installed release's interpreter on the registered secondary instance,
+as the service owner, with its config path and calendar pin. Confirm a named
+owner, a private work directory and a separate active data directory. Existing
+account credentials are needed only by the importer. Never copy or replace
+credentials, reset state, stop the regular timer, or use rebuild for a replay.
+The narrow reference reader accepts only a query-only view of managed events
+and confirmed writes. Keep its private, time-stamped projection on the DEV
+side; no PROD database, human decisions or preferences enter a model request.
+
+Fictional invocation, with an exclusive end at local midnight:
+
+```sh
+"$PY" -I -m app.cli evaluation preflight --last-days 60 --profiles A,B,C
+"$PY" -I -m app.cli evaluation import --from 2026-10-17 --until 2026-12-16
+"$PY" -I -m app.cli evaluation estimate --dataset "$DATASET" --profiles A,B,C
+# Stop here until the actual scope, coverage, funding and delivery receipt have been verified.
+"$PY" -I -m app.cli evaluation run --dataset "$DATASET" --profiles A,B,C
+"$PY" -I -m app.cli evaluation status --run "$RUN"
+"$PY" -I -m app.cli evaluation report --run "$RUN"
+# Only after a confirmed interruption:
+"$PY" -I -m app.cli evaluation resume --run "$RUN"
+```
+
+Alternatively use `--profile gpt-6.1-sol,high,original,v1` and
+`--profile gpt-6.1-sol,high,compact,v2` in order, never together with
+`--profiles`. The v2 shortcut resolves to the current compact revision
+(`agenda-compact-v2.1`); confirm its exact fingerprint in the estimate.
+This revision removes exact Calendar copies and factors generated metadata
+only after projection. Original changed messages stay verbatim. It cannot
+reuse a quote or a response from the previous encoding.
+For C choose only a provider-verified, agreed cheaper model.
+The cheapest documented candidate is provisional until project approval.
+One protected series ID, one local worker and a held file lease prevent
+concurrent re-execution. A fresh request for the same dates gets new empty
+virtual states and needs separate authorization. Review results at
+`/evaluation/RUN`; an owner rating is not a live preference, action or write.

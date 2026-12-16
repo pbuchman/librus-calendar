@@ -382,6 +382,9 @@ class SyncController:
                 from .data_admin import prune_state
                 if not dry_run:
                     incidents.checkpoint('sync', 'retention')
+                    if getattr(self.store, 'evaluation_workspace', None) is not None:
+                        from .evaluation_history import capture_before_retention
+                        result['archive'] = capture_before_retention(self.store, current)
                     result['retention'] = prune_state(self.store, days=self.history_days, apply=True, current=current)
         except SyncInterrupted as error:
             if self.failure_observer is not None:

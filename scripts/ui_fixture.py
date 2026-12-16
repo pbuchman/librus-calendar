@@ -62,6 +62,10 @@ CALENDAR_EVENTS = [
 
 def seed_store(path: Path, scenario='default') -> AppStore:
     """Explicit demo DB/config; no home configuration or external clients."""
+    if scenario.startswith('evaluation'):
+        directory = path.parent / ('live-' + path.stem)
+        directory.mkdir(mode=0o700)
+        path = directory / path.name
     if scenario != 'default':
         now = scenario_time(scenario)
         with fixed_time(now - timedelta(days=45)):
@@ -216,11 +220,15 @@ def seed_sources(store):
 
 
 def make_demo_app(store: AppStore, port=8795, scenario='default'):
+    evaluation = None
+    if scenario.startswith('evaluation'):
+        from scripts.agenda_fixture import SyntheticEvaluation
+        evaluation = SyntheticEvaluation(store, scenario)
     sync = make_synthetic_sync(store, scenario, scenario_time(scenario))
     with patch.dict('os.environ', {'LIBRUS_SYNC_MINUTE': '0' if scenario == 'default' else '15'}):
         app = create_app(store, sync_request=sync, config=store.config, allow_local=True,
                          hosts={f'127.0.0.1:{port}', f'localhost:{port}', 'testserver'},
-                         demo_mode=True, now=lambda: sync.now)
+                         demo_mode=True, now=lambda: sync.now, evaluation=evaluation)
     app.state.demo_time = lambda: sync.now.astimezone(timezone.utc).isoformat()
     return app
 

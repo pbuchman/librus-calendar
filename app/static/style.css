@@ -414,3 +414,51 @@ body:has(#sync-summary[data-writes-paused=true]) .decision-effect {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto; transition: none; animation: none; }
 }
+
+/* Evaluation uses the existing school planner rail. The comparison stacks instead of scrolling sideways. */
+.mast:has(#menu-evaluation) { flex-wrap: wrap; }
+.tabs:has(#menu-evaluation) { flex-wrap: wrap; }
+.evaluation { display: grid; gap: var(--gap); }
+.evaluation .page-heading, .evaluation .range, .evaluation .filters { margin: 0; }
+.eval-sheet { padding: var(--pad); border: 1px solid var(--line); border-radius: var(--radius); background: var(--sheet); }
+.eval-sheet > :where(div, nav, details, form, article, .switch, h3, ul, ol) { margin-top: 1rem; }
+.eval-sheet p { max-inline-size: 80ch; }
+.eval-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr)); gap: 1rem; margin-block: 1rem; }
+.eval-grid > * { margin: 0; }
+.eval-column { padding: 1rem; background: var(--paper); border-radius: .65rem; }
+.eval-column h3 { margin-bottom: .6rem; }
+.eval-column progress { display: block; width: 100%; accent-color: var(--blue); margin-block: .4rem; }
+.eval-sheet summary { color: var(--blue); font-weight: 600; padding-block: .7rem; }
+.eval-list > li { padding-block: 1rem; border-block-start: 1px solid var(--line); }
+.eval-list > li:last-child { padding-bottom: 0; }
+.eval-case > time { display: block; color: var(--note); margin-bottom: .2rem; }
+.eval-case .eval-grid { margin: .4rem 0 0; color: var(--note); gap: .45rem; }
+.eval-case:target { background: var(--blue-wash); box-shadow: .6rem 0 var(--blue-wash), -.6rem 0 var(--blue-wash); }
+.eval-source .verbatim { margin-block: .4rem 1rem; }
+.eval-timeline li { padding-inline-start: .9rem; margin-block: .8rem; border-inline-start: .2rem solid var(--line); }
+.eval-timeline time { color: var(--note); }
+#eval-rating legend { font-weight: 650; }
+#eval-rating label, .decline-reason { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem;
+                                      padding-block: .45rem; min-height: 2.75rem; cursor: pointer; }
+#eval-rating label:has(input[type=radio]) { display: grid; grid-template-columns: 1.3rem 1fr; }
+#eval-rating input[type=radio] { width: 1.15rem; height: 1.15rem; margin: 0; }
+#eval-rating input:not([type=radio]), #eval-rating select, .decline-reason select {
+  display: block; min-height: 2.75rem; padding: .5rem; border: 1px solid var(--edge);
+  width: min(100%, 24rem); border-radius: .5rem; background: var(--sheet); }
+#eval-rating button, .decline-reason { margin-top: .75rem; }
+@media (max-width: 45rem) {
+  .tabs #menu-evaluation { grid-column: 1 / -1; }
+  .eval-grid { grid-template-columns: 1fr; }
+  .eval-sheet { padding: 1rem; }
+  .eval-column { padding: .8rem; }
+  .evaluation .filters { gap: .5rem; }
+  .evaluation .filters a { padding-inline: .65rem; }
+  #eval-rating button { width: 100%; }
+}
+
+.eval-day { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+.eval-day label { display: grid; gap: .25rem; max-width: 100%; }
+.eval-day input { min-width: 0; min-height: 2.75rem; max-width: 100%; font: inherit; }
+.eval-hour { border-top: 1px solid var(--line); }
+.eval-sheet .eval-hour + .eval-hour { margin-block-start: 0; }
+.eval-hour > details { padding-inline-start: .4rem; }

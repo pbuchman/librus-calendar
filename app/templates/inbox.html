@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#172c4b">
-  <title>{{ {'agenda':'Agenda', 'case':'Szczegóły terminu', 'review':'Decyzje', 'sources':'Źródła', 'messages':'Wiadomości', 'activity':'Aktywność', 'preview':'Podgląd'}.get(section) }} | Szkolny terminarz</title>
+  <title>{{ {'agenda':'Agenda', 'case':'Szczegóły terminu', 'review':'Decyzje', 'sources':'Źródła', 'messages':'Wiadomości', 'activity':'Aktywność', 'preview':'Podgląd', 'evaluation':'Ewaluacja'}.get(section) }} | Szkolny terminarz</title>
   <link rel="stylesheet" href="/static/style.css">
   {% if position_integrity %}
   <script src="/static/review-position.js" integrity="{{ position_integrity }}"
@@ -31,6 +31,7 @@
                                ('messages','/messages','Wiadomości'),('sources','/sources','Źródła'),('preview','/preview','Podgląd')] %}
       <a id="menu-{{ key }}" href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
     {% endfor %}
+    {% if has_evaluation %}<a id="menu-evaluation" href="/evaluation" {% if section == 'evaluation' %}aria-current="page"{% endif %}>Ewaluacja</a>{% endif %}
     </nav>
   </div>
 </header>
@@ -95,6 +96,7 @@
     {% elif section == 'case' %}{% include 'case.html' %}
     {% elif section == 'review' %}{% include 'decisions.html' %}
     {% elif section == 'activity' %}{% include 'activity.html' %}
+    {% elif section == 'evaluation' %}{% include 'evaluation.html' %}
     {% elif section == 'preview' %}{% include 'source_preview.html' %}
     {% else %}{% include 'sources.html' %}{% endif %}
   </main>

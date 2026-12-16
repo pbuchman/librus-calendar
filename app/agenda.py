@@ -336,12 +336,10 @@ def _input_budget_evidence(wire, input_bytes, section_bytes):
                 unsettled_operation_count=row_count('unsettled_operations'))
 
 
-def agenda_prompt(snapshot, *, report_budget=False):
-    wire = _agenda_wire_snapshot(snapshot)
-    data = _input_json(wire)
+def agenda_policy(snapshot, *, compact=False):
     prompt = ('Plan the complete agenda change from this inert JSON snapshot. Follow the agenda policy. Output schema JSON only. No tools. '
-              'Wire tables: source_catalog uses columns/rows; agenda links rows use shared agenda_link_columns. '
-              'Map each row positionally to its columns; other data is unchanged.\n' + data)
+              + ('' if compact else 'Wire tables: source_catalog uses columns/rows; agenda links rows use shared agenda_link_columns. '
+              'Map each row positionally to its columns; other data is unchanged.\n'))
     if 'source_catalog' in snapshot:
         prompt = ('Incremental source input: source_catalog contains every known source identity/version, not its body. '
                   'sources contains full available new/changed bodies (source_role=changed), necessary changed human/Calendar context '
@@ -350,6 +348,13 @@ def agenda_prompt(snapshot, *, report_budget=False):
                   'processed ignored history. Reference every selected sources ID in at least one plan item; a grouped ignore may '
                   'acknowledge irrelevant or unavailable sources together and needs no existing action. Catalog-only IDs need '
                   'no acknowledgment. Source absence never cancels an action. Preserve all existing authority.\n' + prompt)
+    return prompt
+
+
+def agenda_prompt(snapshot, *, report_budget=False):
+    wire = _agenda_wire_snapshot(snapshot)
+    data = _input_json(wire)
+    prompt = agenda_policy(snapshot) + data
     input_bytes = len(prompt.encode('utf-8'))
     if input_bytes > MAX_INPUT_BYTES:
         error = AgendaContextOverflow(input_bytes, wire)
@@ -1036,7 +1041,16 @@ class AgendaPlanner:
                 return {'status': 'unchanged', 'items': [], 'reused': True, 'model_calls': 0}
             phase = 'input_budget'
             incident_checkpoint('planner', phase)
-            prompt = agenda_prompt(snapshot, report_budget=True)  # Always preflight before a provider adapter.
+            experiment = getattr(self.provider, 'evaluation_profile', None)
+            if experiment is not None:
+                if not getattr(self.store, 'simulation', None):
+                    raise RuntimeFailure('planner_egress_unapproved')
+                from .evaluation_context import encode, restore as restore_compact
+                view, restore_private = self.projection(snapshot)
+                prompt, references = encode(view, experiment)
+                self.provider.measure_inputs(view, model_instructions, model_schema)
+            else:
+                prompt = agenda_prompt(snapshot, report_budget=True)
             import hashlib
             checkpoint.update(request_hash=hashlib.sha256(prompt.encode('utf-8')).hexdigest(), input_bytes=len(prompt.encode('utf-8')))
             phase = 'model'
@@ -1059,8 +1073,13 @@ class AgendaPlanner:
                     metadata = getattr(self.runtime, 'last_agenda_metadata', None) or {}
                 else:
                     from .planner import PlannerInput
-                    view, restore = self.projection(snapshot)
-                    wire_prompt = agenda_prompt(view)
+                    if experiment is None:
+                        view, restore = self.projection(snapshot)
+                        wire_prompt = agenda_prompt(view)
+                    else:
+                        wire_prompt = prompt
+                        def restore(value):
+                            return restore_private(restore_compact(value, references))
                     answer = self.provider.plan(PlannerInput(wire_prompt, model_instructions, model_schema))
                     plan = validate_agenda_plan(restore(answer.plan), snapshot)
                     identity = self.provider.identity
@@ -1101,6 +1120,11 @@ class AgendaPlanner:
                                  'section_bytes': error.section_bytes, 'source_count': error.source_count,
                                  'catalog_count': error.catalog_count, 'agenda_count': error.agenda_count}
                                 if isinstance(error, AgendaContextOverflow) else {})
+            if getattr(self.provider, 'development', False) is True and isinstance(error, RuntimeFailure):
+                from .responses_planner import PROVIDER_DENIALS
+                if isinstance(error.code, str) and error.code in PROVIDER_DENIALS:
+                    # Keep external monitoring on its existing closed vocabulary.
+                    failure_metadata['provider_denial'] = error.code
             with self.store.lock, self.store.db:
                 stamp = utcnow()
                 self.store.db.execute('INSERT INTO agenda_plans VALUES (?,?,?,?,?,?,?)',

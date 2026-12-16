@@ -17,13 +17,13 @@ from app.runtime_contract import event_fingerprint
 from app.source_admin import write_private_json
 from app.source_store import source_identity
 
-SCENARIOS = ('default', 'audit', 'empty', 'failure', 'history')
+SCENARIOS = ('default', 'audit', 'empty', 'failure', 'history', 'evaluation', 'evaluation-empty')
 LEARNER = {'id': 'demo-learner', 'class_id': 'demo-class'}
 MINUTE = 15
 
 
 def scenario_time(scenario: str) -> datetime:
-    if scenario == 'audit':
+    if scenario in ('audit','evaluation'):
         return datetime(2030, 12, 29, 9, 59, 59, tzinfo=WARSAW)
     if scenario == 'history':
         return datetime(2030, 12, 29, 10, 17, tzinfo=WARSAW)
@@ -393,7 +393,7 @@ def seed_acceptance(store: AppStore, scenario: str, now: datetime) -> None:
         raise ValueError('Unknown demo scenario')
     store.demo_unconfirmed = {}
     store.set_writes_paused(False)
-    if scenario == 'audit':
+    if scenario in ('audit','evaluation'):
         _audit(store, now)
     elif scenario == 'history':
         _history(store, now)
@@ -427,3 +427,79 @@ def make_synthetic_sync(store: AppStore, scenario: str, now: datetime) -> Callab
     run.now = now
     run.conflict_sent = False
     return run
+
+
+class SyntheticEvaluation:
+    """Fictional captures and failures, real scorer and independent ratings journal."""
+    def __init__(self, store, scenario):
+        from app.evaluation_history import attach_capture
+        from app.evaluation_state import Workspace
+        self.empty = scenario == 'evaluation-empty'
+        self.workspace = Workspace(store.path.parent.parent / ('eval-' + store.path.stem), store.path)
+        attach_capture(store, self.workspace)
+
+    def available(self):
+        return True
+
+    def list(self):
+        return [] if self.empty else [self.report(n*32)['progress'] for n in ('3','1','2','4')]
+
+    def report(self, run_id):
+        from app.evaluation_compare import compare, Labels
+        if self.empty or run_id not in {n*32 for n in '1234'}:
+            raise ValueError('missing')
+        state = {'1':'running', '2':'interrupted', '3':'complete', '4':'complete'}[run_id[0]]
+        at = '2030-03-02T09:00:00+01:00'
+        key = 'demo-school-message-' + run_id[0]
+        def fact(i, hour, name):
+            start = f'2030-03-{3+i:02}T{hour:02}:00:00+01:00'
+            end = f'2030-03-{3+i:02}T{hour+1:02}:00:00+01:00'
+            entry = dict(id=str(i)+name, title='Wyjście do planetarium' if i==0 else f'Zajęcia w ogrodzie {i}',
+                         start=start, end=end, sources=[[key+str(i), 'd'*64]], state='active')
+            return dict(entry, changes=[dict(entry, action='create', at=at),
+                                       dict(entry, action='update', at='2030-03-02T10:00:00+01:00')])
+        events = [fact(i, 9,'PROD') for i in range(10)]
+        ref = dict(events=events, gaps=[dict(id='fictional-reference',reason='missing_change_snapshot',count=2)]
+                   if run_id[0]=='4' else [])
+        results, profiles, choices = {}, {}, {}
+        for name in 'ABC':
+            decision = dict(key='demo-choice', stamp='2030-03-02T09:42:00+01:00', verified=True, decision='approve',
+                            effect='applied', status='matched', recommendation='review', action=events[0])
+            choices[name] = decision
+            profiles[name] = dict(status=state, dataset='e'*64, hours=288, ticks=288 if state=='complete' else 47,
+                                  model='model-testowy' if name!='C' else 'mniejszy-model-testowy',
+                                  context='pełny' if name=='A' else 'zwarty', effort='high', prompt_version='test-v1',
+                                  redaction_version='fictional', calls=4, unknown_calls=0, reused=0,
+                                  seconds=12, instant=at, usd='0.0123', known_usd='0.0123',
+                                  input_tokens=10000 if name=='A' else 3950, cached_tokens=124, output_tokens=124,
+                                  cache_write_tokens=0, same_state_count=4, same_state_bytes_a=29000,
+                                  same_state_bytes_b=10000)
+            items = [fact(i, 10 if name=='B' and i in (0,7) else 9, name) for i in range(10)]
+            history = []
+            for i in range(profiles[name]['ticks']):
+                instant = datetime(2030,3,1,tzinfo=WARSAW)+timedelta(hours=i)
+                called = 33<=i<=36
+                history.append(dict(instant=instant.isoformat(),model_calls=int(called),actions=[],
+                                    observations=[dict(id=key+'0',version=2)] if i==33 else [],
+                                    receipt=dict(usd='0.003075',usage=dict(input_tokens=2500,output_tokens=31))
+                                            if called else None))
+            results[name] = dict(profiles[name], events=items, decisions=[decision], history=history,
+                                 interventions=3, offers=1)
+        progress = dict(profiles=profiles, start='2030-03-01', end='2030-03-13', head='f'*40, dataset='e'*64,
+                        current='B', run_id=run_id, status=state, hours=288, created_at=at, panel='/evaluation/'+run_id,
+                        reason='evaluation_worker_stopped' if state=='interrupted' else None)
+        gap = dict(kind='message', reason='unread', start='2030-03-01', end='2030-03-03')
+        undated = dict(kind='school_event', reason='unknown_publication', start='2030-03-01T00:00:00+01:00',
+                       end='2030-03-02T09:27:04+00:00')
+        manifest = dict(gaps=[gap,undated] if run_id[0]=='4' else [], choices=[choices['A']], coverage={'2030-03-02':{'message':10}},
+                        versions=[], reference_id='f'*64)
+        report = compare(results, ref, Labels(self.workspace).latest())
+        for i, case in enumerate(report['cases']):
+            text = 'Uwaga: zbiórka pod zegarem. <script>fikcja</script>\n' + 'Prosimy o punktualność. '*80 + 'X'*420
+            source = dict(kind='message', id=key+str(i), title='Informacja o zajęciach', text=text, sender='Sekretariat',
+                          published_at=at, deleted=False)
+            version = dict(visible_at=at, observed_at=at, precision='provider', version=2, source=source)
+            manifest['versions'].append(version)
+            case.update(sources=[version], unresolved_sources=0)
+        report['cases'][0]['choices']=[dict(variants=choices)]
+        return dict(report, progress=progress, manifest=manifest, reference=ref, results=results)
