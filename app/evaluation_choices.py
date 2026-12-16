@@ -162,13 +162,25 @@ def _historical_proposal(db, key, subject, stamp, version, decision):
     if len(items) != 1:
         return None
     entry = items[0]
-    if (entry.get('operation'), entry.get('review_change')) != ('review', 'create') or not entry.get('action'):
+    if (entry.get('operation'), entry.get('review_change')) != ('review', 'create') or 'action' not in entry:
         return None
     reason, refs = entry['reason'], entry['sources']
-    raw = dict(entry['action'], kind='create', confidence='high', source_quote='', needs_review=True,
+    undated = entry['action'] is None
+    raw = dict(entry['action'] or {}, kind='create', confidence='high', source_quote='', needs_review=True,
                review_reason=reason, user_approved=False, user_edited=False, user_rejected=False,
                deletion_approved=False, event_id=None)
-    original = normalize_proposal(raw, datetime.fromisoformat(plan['created_at']))
+    if undated:
+        # The same factual placeholder used by _prepare_item for a new
+        # undated review. Only the exact before-click revision below proves
+        # that this version was shown; never reconstruct from its later title.
+        raw.update(title='Termin lub zastosowanie do potwierdzenia', start=None, end=None, all_day=True,
+                   temporal_kind='event', due_at=None, activity_scope='unknown')
+    try:
+        original = normalize_proposal(raw, datetime.fromisoformat(plan['created_at']))
+    except (ValueError,TypeError,OverflowError):
+        if not undated:
+            return None
+        original = dict(raw,status='review',needs_review=True)
     original.update(status='review', needs_review=True, review_reason=reason,
                     id=subject, message_id=row['message_id'], canonical_action_id=entry['action_id'],
                     source_id=refs[0]['source_id'], source_hash=refs[0]['source_hash'],

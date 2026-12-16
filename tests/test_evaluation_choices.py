@@ -95,6 +95,39 @@ class ChoiceTests(unittest.TestCase):
             self.store.db.execute("UPDATE activity_facts SET version='altered' WHERE kind='human_decision'")
         self.assertFalse(any(f['verified'] for f in migration_report(self.store.db)))
 
+    def test_e07_undated_legacy_refusal_is_verified_only_with_the_exact_preimage(self):
+        from app.agenda import materialize_plan, assemble_agenda_snapshot
+        from test_agenda import item, plan
+        self.store.evaluation_choices = None
+        self.store.ingest_sources(dict(learner={'id':'example','class_id':'example'},
+                                       sources=[], complete_kinds=[]), NOW)
+        for i in range(2):
+            stamp = NOW + timedelta(hours=i)
+            with simulated_time(stamp):
+                self.store.save_message(dict(MESSAGE, id=f'old-undated-{i}'))
+                snapshot = assemble_agenda_snapshot(self.store, {}, current=stamp)
+                ref = next(x for x in snapshot['sources'] if x['id'] == f'message:old-undated-{i}')
+                task = item(snapshot, operation='review', review_change='create', action=None,
+                            sources=[{'source_id':ref['id'],'source_hash':ref['content_hash']}])
+                result = materialize_plan(self.store, snapshot, plan(snapshot,[task]), {}, current=stamp)
+                pid = result['items'][0]['proposal_id']
+            original = self.store.get_proposal(pid)
+            self.assertEqual(original['title'],'Termin lub zastosowanie do potwierdzenia')
+            self.assertIsNone(original['start'])
+            with simulated_time(stamp + timedelta(minutes=5)):
+                self.store.resolve_proposal(pid, 'ignore', current=stamp)
+            if i:
+                with self.store.db:
+                    self.store.db.execute("UPDATE proposals SET payload=json_remove(payload,'$.agenda_source_versions') WHERE id=?",(pid,))
+        before = self.store.db.total_changes
+        good,bad = migration_report(self.store.db)
+        self.assertTrue(good['verified'])
+        self.assertEqual(good['decision'],'ignore')
+        self.assertIsNone(good['proposed']['start'])
+        self.assertFalse(bad['verified'])
+        self.assertEqual(bad['reason'],'missing_revision')
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_e07_decision_survives_activity_cleanup_and_does_not_train_active_planner(self):
         with simulated_time(NOW):
             self.store.resolve_proposal(self.proposal('prior'), 'ignore', current=NOW)
