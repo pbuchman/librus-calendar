@@ -68,6 +68,43 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             _planner(ordinary, self.store, self.binding)
 
+    def test_e10_deployment_alone_does_not_invalidate_ordinary_dev_baseline(self):
+        from app.instance import _planner_activation_key
+        planner, _ = _planner(self.instance, self.store, self.binding)
+        self.assertEqual(planner.activation_key, _planner_activation_key(self.profile, planner._approved))
+        self.assertIsNone(planner._rates)
+        self.assertIsNone(planner._reserve)
+
+    def test_e11_paid_incomplete_answer_still_counts_once_without_replaying(self):
+        from datetime import datetime, timezone
+        from app.evaluation_replay import JournalPlanner
+        from app.evaluation_series import _variant
+        from app.evaluation_state import Workspace, create_run
+        adapter, _ = _planner(self.instance, self.store, self.binding)
+        adapter.profile = resolve_profile('A')
+        workspace = Workspace(self.directory.parent.parent / 'evaluation', self.store.path)
+        run = create_run(workspace, dict(dataset_id='b'*64,start='2030-01-01',end='2030-02-01'), 'A')
+        guarded = JournalPlanner(run, adapter, 'A')
+        guarded.instant = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        reply = valid_reply('gpt-6.1-sol')
+        reply['usage']['input_tokens_details'] = {'cached_tokens': 10, 'cache_write_tokens': 0}
+        reply['status'] = 'incomplete'
+        with run.owner(), patch.object(adapter, '_post', return_value=(200,json.dumps(reply).encode())) as post:
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeFailure,'incomplete'):
+                    guarded.plan(self.req)
+            self.assertEqual(post.call_count,1)
+            totals = _variant(run,24)
+            self.assertEqual((totals['calls'],totals['unknown_calls'],totals['input_tokens'],
+                              totals['cached_tokens'],totals['output_tokens']), (1,0,100,10,25))
+            self.assertEqual(Decimal(totals['usd']),Decimal('0.000431'))
+            self.assertIsNone(totals['confirmed_charge'])
+            self.assertEqual(totals['returned_models'],[adapter.identity.model])
+            with run.transaction(readonly=True) as db:
+                r = db.execute("SELECT state,result FROM steps WHERE kind='model'").fetchone()
+                self.assertEqual(r['state'],'rejected')
+                self.assertNotIn('raw',json.loads(r['result']))
+
     def test_e10_dev_consent_and_project_stay_pinned_before_and_after_post(self):
         for changed in ({'model': 'gpt-6-luna'}, {'effort': 'low'}, {'project': 'proj_other'},
                         {'egress_class': ''}, {'owner_data_and_retention_approved': False},

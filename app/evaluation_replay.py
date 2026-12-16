@@ -25,6 +25,25 @@ def _save(db, key, stamp, kind, value, *, state='saved', fingerprint=None):
                (key, stamp, kind, state, fingerprint, json.dumps(value, ensure_ascii=False)))
 
 
+def _meter(raw, model, profile):
+    from .responses_planner import strict_json, reported_usage
+    from .evaluation_profiles import usage_cost, CANDIDATES
+    result = dict(requested_model=model, returned_model=None, usage=None,
+                  covered_by_credits=None, confirmed_charge=None, usd=None)
+    try:
+        envelope = strict_json(raw)
+        returned = envelope['model']
+        if returned in (model, *CANDIDATES, 'gpt-6.1-sol'):
+            result['returned_model'] = returned
+        result['usage'] = reported_usage(envelope)
+        if profile and returned == model:
+            cost = usage_cost(result['usage'], profile.rates)
+            result.update(usd=str(cost) if cost is not None else None, price_date=profile.price_date)
+    except (ValueError, KeyError, TypeError, UnicodeError, AttributeError, RecursionError):
+        pass
+    return result
+
+
 class JournalPlanner:
     def __init__(self, run, engine, profile):
         self.run, self.engine, self.profile = run, engine, profile
@@ -91,7 +110,9 @@ class JournalPlanner:
             elif not isinstance(raw, bytes) or len(raw) > MAX_REPLY:
                 state, record = 'rejected', dict(error='planner_response_invalid', usage=None, seconds=elapsed)
             else:
-                state, record = 'answered', dict(raw=b64encode(raw).decode('ascii'), seconds=elapsed, usage=None)
+                record = _meter(raw, self.identity.model, self.evaluation_profile)
+                record.update(raw=b64encode(raw).decode('ascii'), seconds=elapsed, same_state_bytes=self.sizes)
+                state = 'answered'
             with self.run.transaction() as db:
                 _save(db, key, stamp, 'model', record, state=state, fingerprint=fingerprint)
 
@@ -116,6 +137,15 @@ class JournalPlanner:
             with self.run.transaction() as db:
                 _save(db, key, stamp, 'model', record, state='received', fingerprint=fingerprint)
         except Exception as exc:
+            if isinstance(exc, RuntimeFailure) and exc.code in (
+                    'planner_incomplete', 'planner_response_invalid', 'planner_refused', 'planner_model_mismatch'):
+                with self.run.transaction() as db:
+                    row = db.execute("SELECT result FROM steps WHERE id=? AND state='answered'", (key,)).fetchone()
+                    if row:
+                        record = json.loads(row[0])
+                        record.pop('raw', None)
+                        record['error'] = exc.code
+                        _save(db, key, stamp, 'model', record, state='rejected', fingerprint=fingerprint)
             with self.run.transaction(readonly=True) as db:
                 uncertain = db.execute("SELECT 1 FROM steps WHERE id=? AND state='dispatching'", (key,)).fetchone()
             if uncertain:

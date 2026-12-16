@@ -42,6 +42,27 @@ def strict_json(wire):
     return json.loads(wire.decode('utf-8'), object_pairs_hook=pairs, parse_constant=invalid)
 
 
+def reported_usage(envelope):
+    """Whitelisted token receipt, independent of the validity of the returned plan."""
+    from .evaluation_profiles import usage_parts
+    usage = envelope['usage']
+    if not isinstance(usage, dict):
+        raise ValueError('invalid_usage')
+    result = {key: usage[key] for key in ('input_tokens', 'output_tokens')}
+    if any(type(n) is not int or n < 0 for n in result.values()):
+        raise ValueError('invalid_usage')
+    for field, names in [('input_tokens_details', ('cached_tokens', 'cache_write_tokens')),
+                         ('output_tokens_details', ('reasoning_tokens',))]:
+        details = usage.get(field)
+        if details is None:
+            details = {}
+        if not isinstance(details, dict):
+            raise ValueError('invalid_usage')
+        result[field] = {k: details[k] for k in names if k in details}
+    usage_parts(result)
+    return result
+
+
 def provider_schema(schema):
     """Portable strict subset; the full business schema is still enforced locally."""
     types = schema.get('type')
@@ -342,15 +363,7 @@ class ResponsesPlanner:
             if any(type(value) is not int or value <= 0 for value in totals):
                 raise ValueError('invalid_usage')
             if self.development:
-                self.last_usage = {k: v for k, v in zip(('input_tokens', 'output_tokens'), totals)}
-                for field, names in [('input_tokens_details', ('cached_tokens', 'cache_write_tokens')),
-                                     ('output_tokens_details', ('reasoning_tokens',))]:
-                    details = usage.get(field) or {}
-                    if not isinstance(details, dict):
-                        raise ValueError('invalid_usage')
-                    self.last_usage[field] = {k: details[k] for k in names if k in details}
-                from .evaluation_profiles import usage_parts
-                usage_parts(self.last_usage)
+                self.last_usage = reported_usage(envelope)
             return plan, *totals
         except RuntimeFailure:
             raise

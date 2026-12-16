@@ -169,7 +169,10 @@ def _variant(run, hours):
         identity=db.execute("SELECT result FROM steps WHERE id='planner'").fetchone()
         identity=json.loads(identity[0]) if identity else {}
         rows=db.execute("SELECT state,result FROM steps WHERE kind='model' ORDER BY instant").fetchall()
-        answered=[json.loads(r['result']) for r in rows if r['state']=='received']
+        receipts = [json.loads(r['result']) for r in rows]
+        answered = [r for r in receipts if r.get('usage') or r.get('answer')]
+        def tokens(r, name):
+            return (r.get('usage') or r['answer'])[name]
         if any(r['state']=='dispatching' for r in rows):
             state['unresolved_dispatch']=True
         costs=[Decimal(a['usd']) for a in answered if a.get('usd') is not None]
@@ -179,18 +182,18 @@ def _variant(run, hours):
         pairs=[a['same_state_bytes'] for a in answered if a.get('same_state_bytes') and
                a['same_state_bytes']['A'] is not None and a['same_state_bytes']['B'] is not None]
         state.update(hours=hours,model=identity.get('model'),effort=identity.get('effort'),
-                     returned_models=sorted({a['returned_model'] for a in answered if a.get('returned_model')}),
+                     returned_models=sorted({a['returned_model'] for a in receipts if a.get('returned_model')}),
                      price_dates=sorted({a['price_date'] for a in answered if a.get('price_date')}),
                      schema_digest=identity.get('schema_digest'),projection_digest=identity.get('projection_digest'),
                      provider=identity.get('provider'),redaction_version=identity.get('redaction_version'),
                      same_state_count=len(pairs),same_state_bytes_a=sum(x['A'] for x in pairs),
                      same_state_bytes_b=sum(x['B'] for x in pairs),
                      prompt_version=identity.get('prompt_version'),context=identity.get('input_version'),
-                     input_tokens=sum(a['answer']['input_tokens'] for a in answered),
-                     output_tokens=sum(a['answer']['output_tokens'] for a in answered),
+                     input_tokens=sum(tokens(a,'input_tokens') for a in answered),
+                     output_tokens=sum(tokens(a,'output_tokens') for a in answered),
                      cached_tokens=component('cached_tokens'),cache_write_tokens=component('cache_write_tokens'),
-                     unknown_calls=len(rows)-len(answered),calls=len(rows),reused=sum(a['reused'] for a in answered),
-                     seconds=round(sum(a['answer']['seconds'] for a in answered),3),
+                     unknown_calls=len(rows)-len(answered),calls=len(rows),reused=sum(bool(a.get('reused')) for a in receipts),
+                     seconds=round(sum(a.get('seconds',a.get('answer',{}).get('seconds',0)) for a in receipts),3),
                      known_usd=str(sum(costs)) if costs else None,usd=str(sum(costs)) if len(costs)==len(rows) else None,
                      covered_by_credits=None, confirmed_charge=None)
         return state

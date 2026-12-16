@@ -291,6 +291,10 @@ def _planner(instance, store, binding):
     options = {}
     activation = digest(['dev-projection-v1', pin, doc['calendar_binding_sha256'], doc['egress_class'],
                          doc['context_tokens'], doc['max_output_tokens']])
+    # Existing direct-DEV baselines already include these fields in the hash.
+    # Preserve the old identity on upgrade without applying any financial gate.
+    if dev and {'input_microusd_per_million', 'output_microusd_per_million'} <= set(doc):
+        activation = _planner_activation_key(doc, pin)
     if not dev:
         # Keep the existing production policy, ledger and activation hash unchanged.
         budget = SQLiteBudget(store.db, day_limit=day, month_limit=month, total_limit=ceiling,
