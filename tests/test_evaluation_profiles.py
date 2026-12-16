@@ -227,12 +227,13 @@ class ProfileTests(unittest.TestCase):
             planner()
         checks = ('project_access', 'provider_enforcement', 'funding', 'estimate_delivery', 'owner_approval')
         record = dict(dataset=d, binding=calendar_binding_digest(self.binding),
-                      profiles={'B': pin}, valid_until=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
+                      profiles={'B': pin}, estimate_id=digest('fictional-estimate'),
+                      valid_until=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
                       evidence={code:digest(['fictional',code]) for code in checks}, series_id='a'*32)
         private_json(proof, record)
         adapter = planner()
         adapter.check_admission()
-        for change in ({'dataset': digest('other')},{'profiles': {'A':pin}}, {'evidence':{}},
+        for change in ({'estimate_id':None}, {'dataset': digest('other')},{'profiles': {'A':pin}}, {'evidence':{}},
                        {'binding':digest('wrong-calendar')}, {'valid_until':'2020-03-01T00:00:00+00:00'}):
             private_json(proof, record | change)
             with self.assertRaises((RuntimeFailure, ConfigurationError)):

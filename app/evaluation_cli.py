@@ -12,7 +12,7 @@ import sys
 
 from .core import WARSAW
 from .evaluation_history import Archive, backfill, load_manifest
-from .evaluation_profiles import (choose_candidate, estimate, experiment_pin, experiment_planner,
+from .evaluation_profiles import (choose_candidate, estimate, estimate_identity, experiment_pin, experiment_planner,
                                   live_binding, resolve_profile)
 from .evaluation_series import launch, run_series, status
 from .evaluation_state import Workspace, identifier, period, school_year_start
@@ -186,6 +186,8 @@ def _approved(instance,binding,manifest,names,custom=None):
     chosen=_profiles(names,custom=custom,base=base,receipt=receipt)
     if set(names)!=set(receipt.get('profiles',{})):
         raise ValueError('evaluation_profile_unapproved')
+    if receipt.get('estimate_id')!=estimate_identity(manifest,chosen,base,binding):
+        raise ValueError('evaluation_estimate_changed')
     for profile in chosen:
         adapter=experiment_planner(instance,binding,profile,manifest['dataset_id'])
         if adapter.series_id!=receipt['series_id']:
@@ -221,7 +223,7 @@ def dispatch(instance,args,now):
         manifest=load_manifest(workspace,args.dataset)
         return dict(covered,dataset_id=args.dataset,start=manifest['start'],end=manifest['end'],
                     coverage=manifest['coverage'],gaps=len(manifest['gaps']),reference=bool(manifest['reference_id']),
-                    estimate=estimate(manifest,profiles))
+                    estimate=estimate(manifest,profiles),estimate_id=estimate_identity(manifest,profiles,base,binding))
     if cmd=='resume':
         progress=status(workspace,args.run)
         if progress['status']!='interrupted':

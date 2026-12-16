@@ -103,7 +103,9 @@ input-size and output checks remain mandatory. Ordinary sync is fixed at
 
 A protected `evaluation-approval.json` is separate from the planner settings.
 It binds one series ID and dataset to the current Calendar binding digest,
-the exact per-profile fingerprints, an absolute UTC-compatible expiry and
+the exact per-profile fingerprints, the `estimate_id` returned by the
+delivered quote (including model, pricing, assumptions, deployment binding
+and dataset), an absolute UTC-compatible expiry and
 references (SHA-256 digests) to verified evidence for project access, provider
 enforcement, funding, delivery of the estimate and specific owner approval.
 Only provision this record after actually verifying the evidence; hashes are

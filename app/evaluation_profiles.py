@@ -91,31 +91,65 @@ def choose_candidate(approved, samples):
 
 def estimate(manifest, profiles):
     """Offline scenarios per changed hour, never tokens measured by the provider."""
+    from .core import WARSAW
+    from dataclasses import asdict
     hours = {}
+    cutoff = (datetime.fromisoformat(manifest['end']).replace(tzinfo=WARSAW).astimezone(timezone.utc)
+              if manifest.get('end') else None)
     for version in [*manifest['versions'], *manifest.get('choices', [])]:
         when = datetime.fromisoformat(version.get('visible_at') or version['stamp']).astimezone(timezone.utc)
         tick = when.replace(minute=0, second=0, microsecond=0)
         if tick < when:
             tick += timedelta(hours=1)
-        hours[tick] = hours.get(tick, 0) + len(json.dumps(version, ensure_ascii=False).encode())
-    if not hours:
+        if cutoff and tick >= cutoff:
+            continue
+        row = hours.setdefault(tick, dict(changed=0, sources=set(), choices=0))
+        row['changed'] += len(json.dumps(version,ensure_ascii=False).encode())
+        if 'source' in version:
+            row['sources'].add(version['source'].get('id') or str(len(row['sources'])))
+        else:
+            row['choices'] += 1
+    if not hours or not any(row['sources'] for row in hours.values()):
         raise ValueError('evaluation_no_comparable_source')
+    # Offline calibration: the full contract, schema and framing contribute about 5k;
+    # A has ~84 tokens/catalog row, ~520/event, ~165/example in the mixed fixture.
+    # No assumed compaction savings. The upper scenario is not a spending cap.
+    low, high, known, examples = [], [], set(), 0
+    for _, row in sorted(hours.items()):
+        known.update(row['sources'])
+        examples = min(examples + row['choices'], 50)
+        n = len(known)
+        common = 5000 + 85*n + 175*examples
+        low.append((common + 520*((n+4)//5) + row['changed']//3, 800))
+        high.append((common + 550*n + row['changed'], 3000))
     results = {}
     for profile in profiles:
         if profile != resolve_profile(profile.name, approved_model=profile.model):
             raise ValueError('evaluation_profile_unapproved')
-        sample = manifest.get('estimate_samples', {}).get(profile.name)
-        if not sample:
-            # Transparent range; no assumed compact savings before measuring a real corpus.
-            sample = [(5000 + size // 2 + i * 350, 800) for i, (_, size) in enumerate(sorted(hours.items()))]
-        high = [(n * 2, out * 3) for n, out in sample]
-        results[profile.name] = dict(low=str(_sample_cost(profile.rates, sample)),
+        results[profile.name] = dict(low=str(_sample_cost(profile.rates, low)),
                                      high=str(_sample_cost(profile.rates, high, write=True)),
-                                     calls=len(sample), model=profile.model, effort=profile.effort)
+                                     input_low=sum(i for i,_ in low), input_high=sum(i for i,_ in high),
+                                     output_low=sum(o for _,o in low), output_high=sum(o for _,o in high),
+                                     calls=len(low), model=profile.model, effort=profile.effort,
+                                     rates_per_million=asdict(profile.rates))
     return dict(profiles=results, price_date=PRICE_DATE, covered_by_credits=None,
                 low=sum(Decimal(r['low']) for r in results.values()),
                 high=sum(Decimal(r['high']) for r in results.values()),
-                assumptions='changed hours; no cache hits; upper scenario 2x input, 3x output, all cache writes')
+                assumptions=('One task per changed hour; no cache hits or assumed compaction. '
+                             '5k framing + 85/catalog row + 175/example. Lower: 1 event/5 sources, '
+                             '3 bytes/token on changes, 800 output. Upper: 1 event/source, '
+                             '1 byte/token, 3000 output, all cache writes. Not bounds: '
+                             'calendar transitions and deferred input can add tasks.'))
+
+
+def estimate_identity(manifest, profiles, base, binding):
+    """The delivered quote must refer to this exact set of profiles, rates and source set."""
+    from .core import digest
+    from .instance import calendar_binding_digest
+    material = dict(dataset=manifest['dataset_id'],binding=calendar_binding_digest(binding),
+                    profiles={p.name: experiment_pin(base,p)[1] for p in profiles},
+                    estimate=estimate(manifest,profiles))
+    return digest(json.loads(json.dumps(material,default=str)))
 
 
 def live_binding(instance):
@@ -180,7 +214,8 @@ def experiment_planner(instance, binding, profile, dataset):
     path = instance.directory / 'evaluation-approval.json'
     scope = _private_doc(path)
     observed = digest(scope)
-    if (set(scope) != {'series_id', 'dataset', 'profiles', 'binding', 'valid_until', 'evidence'}
+    if (set(scope) != {'series_id', 'dataset', 'profiles', 'binding', 'valid_until', 'evidence', 'estimate_id'}
+            or not _sha(scope['estimate_id'])
             or scope['dataset'] != dataset or scope['binding'] != calendar_binding_digest(binding)
             or not isinstance(scope['profiles'], dict) or set(scope['profiles']) - {'A', 'B', 'C'}
             or scope['profiles'].get(profile.name) != pin or not isinstance(scope['evidence'], dict)

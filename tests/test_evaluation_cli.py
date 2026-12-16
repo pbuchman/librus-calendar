@@ -133,6 +133,31 @@ class CommandTests(unittest.TestCase):
                 self.assertGreater(cost['estimate']['high'],0)
                 with self.assertRaises((ValueError,RuntimeError)):
                     command('run','--dataset',dataset,'--profiles','A,B,C')
+                from app.evaluation_profiles import EVIDENCE
+                from app.core import digest
+                from datetime import timedelta, timezone
+                self.assertEqual(len(cost['estimate_id']),64)
+                self.assertEqual(cost['estimate_id'],
+                    command('estimate','--dataset',dataset,'--profiles','A,B,C')['estimate_id'])
+                different = command('estimate','--dataset',dataset,'--profile','gpt-6.1-sol,high,original,v1',
+                                    '--profile','gpt-6.1-sol,high,compact,v2',
+                                    '--profile','gpt-6.1-terra,high,compact,v2')
+                self.assertNotEqual(different['estimate_id'],cost['estimate_id'])
+                self.assertGreater(different['estimate']['high'],cost['estimate']['high'])
+                approval=directory/'evaluation-approval.json'
+                doc=dict(series_id='b'*32,dataset=dataset,binding=cost['binding'],
+                         profiles={k:p['fingerprint'] for k,p in cost['profiles'].items()},
+                         evidence={k:digest(['fictional',k]) for k in EVIDENCE},
+                         valid_until=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
+                         estimate_id=different['estimate_id'])
+                private_json(approval,doc)
+                with patch('app.evaluation_cli.launch', return_value={'status':'fixture'}) as begin:
+                    with self.assertRaisesRegex(ValueError,'evaluation_estimate_changed'):
+                        command('run','--dataset',dataset,'--profiles','A,B,C')
+                    begin.assert_not_called()
+                    private_json(approval,doc | {'estimate_id':cost['estimate_id']})
+                    self.assertEqual(command('run','--dataset',dataset,'--profiles','A,B,C')['status'],'fixture')
+                    begin.assert_called_once()
             ws=_workspace(instance)
             data=Archive(ws,learner=LEARNER).load(dataset)
             sid='a'*32
