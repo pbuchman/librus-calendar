@@ -154,7 +154,8 @@ def experiment_pin(base, profile):
     from .responses_planner import approved_fingerprint, strict_json
     if not base.development or profile != resolve_profile(profile.name, approved_model=profile.model):
         raise ValueError('evaluation_profile_unapproved')
-    identity = replace(base.identity, model=profile.model, effort=profile.effort, input_version=profile.wire)
+    identity = replace(base.identity, model=profile.model, effort=profile.effort, input_version=profile.wire,
+                       redaction_version=base.identity.redaction_version + '.evaluation1')
     instructions = (SCHEMAS / 'agenda_plan.md').read_text(encoding='utf-8')
     schema = strict_json((SCHEMAS / 'agenda_plan.json').read_bytes())
     return identity, approved_fingerprint(identity, instructions, schema)
@@ -206,5 +207,5 @@ def experiment_planner(instance, binding, profile, dataset):
 
     authorize()
     base.identity, base._approved, base._authorize = identity, pin, authorize
-    base.projection, base.profile, base.series_id, base.dataset = projection, profile, series_id, dataset
+    base.projection, base.profile, base.series_id, base.dataset = projection.for_evaluation(), profile, series_id, dataset
     return base

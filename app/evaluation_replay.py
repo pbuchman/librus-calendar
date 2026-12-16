@@ -29,6 +29,7 @@ class JournalPlanner:
     def __init__(self, run, engine, profile):
         self.run, self.engine, self.profile = run, engine, profile
         self.identity = engine.identity
+        self.evaluation_profile = getattr(engine, 'profile', None)
         self.activation_key = getattr(engine, 'activation_key', None)
         self.instant = None
 
