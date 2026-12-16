@@ -83,3 +83,39 @@ checkout or service account should be able to modify the running code.
 
 The existing production service keeps its installed wheel until a separately
 authorized deployment. A source merge does not switch any running instance.
+
+## DEV planner policy and migration
+
+Only the protected secondary installation under
+`~/.config/librus-calendar-dev` with mandatory account/calendar pin, an
+identified tailnet owner and no local-access mode selects DEV. A request or
+a pin on a different deployment does not change policy. The production rules
+above are unchanged. Recheck the confirmed grant, project, authorization and
+**provider-enforced** spending boundary before upgrading that secondary
+installation. A budget alert or the old local ledger is not proof of funding.
+
+On DEV only, existing `responses.json` still loads. The six fields in
+`app.instance.FINANCIAL` can be removed or left inert. No DEV request reserves,
+computes exposure against, or consults the old spending ledger. Do not clear
+it. The endpoint, project, data/retention approval, redaction policy, schema,
+input-size and output checks remain mandatory. Ordinary sync is fixed at
+`gpt-6.1-sol/high`. Experiments never inherit approval for another projection.
+
+A protected `evaluation-approval.json` is separate from the planner settings.
+It binds one series ID and dataset to the current Calendar binding digest,
+the exact per-profile fingerprints, an absolute UTC-compatible expiry and
+references (SHA-256 digests) to verified evidence for project access, provider
+enforcement, funding, delivery of the estimate and specific owner approval.
+Only provision this record after actually verifying the evidence; hashes are
+not proof by themselves. Do not put credentials, event text or raw provider
+responses in a receipt. A change to consent or the grant interrupts execution.
+A missing receipt fails closed. A lost response is not a retry instruction.
+
+Reporting rates checked 2026-12-16: [Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
+[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
+[Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra).
+Check the [current price table](https://developers.openai.com/api/docs/pricing/)
+and [cache write rules](https://developers.openai.com/api/docs/guides/prompt-caching/)
+again before real use. Standard processing only; cached reads and writes are
+subsets of input, reasoning is part of output. Missing cache details mean the
+list-price cost may be unknown. Never infer actual project credits from usage.

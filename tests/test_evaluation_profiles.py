@@ -1,0 +1,206 @@
+"""Financial accounting, admission and exact requests without network access."""
+from dataclasses import replace
+from decimal import Decimal
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app.config import ConfigurationError
+from app.core import AppStore
+from app.google_oauth import GoogleBinding
+from app.instance import load_instance, _planner, FINANCIAL, build_runtime
+from app.evaluation_profiles import resolve_profile, estimate, usage_cost, Rates, choose_candidate
+from app.planner import PlannerInput
+from app.runtime_contract import RuntimeFailure, SCHEMAS
+from test_instance import approved_profile, private_json
+from test_responses_planner import valid_reply
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        at_home = patch('pathlib.Path.home', return_value=home)
+        at_home.start()
+        self.addCleanup(at_home.stop)
+        self.directory = home / '.config/librus-calendar-dev'
+        self.directory.mkdir(mode=0o700, parents=True)
+        self.binding = GoogleBinding('synthetic', 'local@example.invalid', 'test@example.invalid',
+                                     'b'*32, 'owner', 'local@example.invalid')
+        self.path = self.directory / 'responses.json'
+        self.profile = approved_profile(self.binding)
+        private_json(self.path, self.profile)
+        private_json(self.directory / 'google-account.json',
+                     dict(expected_account_email=self.binding.owner_email, allowed_calendar_id=self.binding.calendar_id))
+        private_json(self.directory / 'config.json',
+                     dict(state_path=str(home / 'live/state.sqlite3'), allowed_hosts=['demo.invalid:8446'],
+                          tailscale_owner='test@example.invalid'))
+        self.instance = load_instance(self.directory / 'config.json', environ={'LIBRUS_REQUIRE_CALENDAR_PIN':'1'})
+        self.store = AppStore(config=self.instance.config)
+        self.addCleanup(self.store.close)
+        self.req = PlannerInput('Fikcyjne wejście', (SCHEMAS / 'agenda_plan.md').read_text(),
+                                json.loads((SCHEMAS / 'agenda_plan.json').read_text()))
+
+    def test_e10_dev_no_reservations_empty_old_or_missing_fields_but_prod_denies(self):
+        self.assertTrue(self.instance.is_dev)
+        actual = []
+        def post(_url, body, _headers, _timeout):
+            actual.append(body)
+            return 200, json.dumps(valid_reply('gpt-6.1-sol')).encode()
+        with patch('app.instance.SQLiteBudget', side_effect=AssertionError('no DEV reservations')):
+            for profile in (self.profile, {**self.profile, 'day_limit_microusd': None,
+                                          'credit_ceiling_microusd': 0, 'credits_only': False},
+                            {k: v for k,v in self.profile.items() if k not in FINANCIAL}):
+                private_json(self.path, profile)
+                planner, _ = _planner(self.instance, self.store, self.binding)
+                planner._post = post
+                self.assertIsNone(planner._reserve)
+                answer = planner.plan(self.req)
+                self.assertEqual(answer.request_hash, planner.wire_hash(self.req))
+                self.assertEqual(planner.last_usage['output_tokens'], 25)
+        self.assertEqual(len(set(actual)), 1)
+        self.assertEqual(len(actual), 3)
+        ordinary = replace(self.instance, require_calendar_pin=False)
+        self.assertFalse(ordinary.is_dev)
+        with self.assertRaises(ConfigurationError):
+            _planner(ordinary, self.store, self.binding)
+
+    def test_e10_dev_consent_and_project_stay_pinned_before_and_after_post(self):
+        for changed in ({'model': 'gpt-6-luna'}, {'effort': 'low'}, {'project': 'proj_other'},
+                        {'egress_class': ''}, {'owner_data_and_retention_approved': False},
+                        {'approved_fingerprint': 'd' * 64}, {'calendar_binding_sha256': 'c' * 64}):
+            private_json(self.path, self.profile | changed)
+            with self.assertRaises(ConfigurationError):
+                _planner(self.instance, self.store, self.binding)
+        private_json(self.path, self.profile)
+        adapter, _ = _planner(self.instance, self.store, self.binding)
+        def revoke(*args):
+            private_json(self.path, self.profile | {'owner_data_and_retention_approved': False})
+            return 200, json.dumps(valid_reply('gpt-6.1-sol')).encode()
+        adapter._post = revoke
+        with self.assertRaisesRegex(RuntimeFailure, 'egress_unapproved'):
+            adapter.plan(self.req)
+        with patch.object(adapter, '_post', side_effect=AssertionError('revoked')):
+            with self.assertRaisesRegex(RuntimeFailure, 'egress_unapproved'):
+                adapter.plan(self.req)
+        with self.assertRaisesRegex(ConfigurationError, 'simulation'):
+            build_runtime(self.instance, type('Simulation', (), {'simulation': 'fixture'})())
+
+    def test_e10_candidates_are_explicit_and_cheapest_supported_approved_wins(self):
+        a,b = resolve_profile('A'), resolve_profile('B')
+        self.assertEqual((a.model,b.model,a.effort,b.effort), ('gpt-6.1-sol','gpt-6.1-sol','high','high'))
+        self.assertNotEqual(a.wire, b.wire)
+        with self.assertRaises(ValueError):
+            resolve_profile('C')
+        for bad in ('A1','openrouter','gpt-5-nano'):
+            with self.assertRaises(ValueError):
+                resolve_profile(bad)
+        c = choose_candidate(['gpt-6.1-terra', 'gpt-6-luna'], [(1600, 100), (1300, 200)])
+        self.assertEqual((c.model, c.effort), ('gpt-6-luna','high'))
+        with self.assertRaises(ValueError):
+            choose_candidate([], [(1, 1)])
+        with self.assertRaises(ValueError):
+            choose_candidate(['unsupported'], [(1, 1)])
+        trial = estimate(dict(versions=[dict(visible_at='2030-01-01T10:00:00+00:00',
+                                            source={'text': 'próba'})]), [a,b,c])
+        self.assertGreater(trial['high'],trial['low'])
+        self.assertEqual(set(trial['profiles']), {'A','B','C'})
+        self.assertIsNone(trial['covered_by_credits'])
+
+    def test_e11_cache_is_included_reasoning_not_added_and_unknown_not_zero(self):
+        rates = Rates('2', '1', '10')
+        usage = dict(input_tokens=1000, output_tokens=100, input_tokens_details=dict(cached_tokens=200),
+                     output_tokens_details=dict(reasoning_tokens=30))
+        self.assertEqual(usage_cost(usage,rates),Decimal('0.0028'))
+        self.assertIsNone(usage_cost(None, rates))
+        self.assertIsNone(usage_cost({'input_tokens':100}, rates))
+        with self.assertRaises(ValueError):
+            usage_cost(dict(usage,input_tokens=100), rates)
+        with self.assertRaises(ValueError):
+            usage_cost(dict(usage,output_tokens=29), rates)
+        rates = resolve_profile('A').rates
+        self.assertIsNone(usage_cost(usage, rates))
+        usage['input_tokens_details']['cache_write_tokens'] = 300
+        self.assertEqual(usage_cost(usage, rates), Decimal('0.00277'))
+        usage['input_tokens'] = 300000
+        self.assertEqual(usage_cost(usage, rates), Decimal('1.20104'))
+
+    def test_e11_experiment_does_not_retry_and_classifies_provider_denials(self):
+        adapter, _ = _planner(self.instance, self.store, self.binding)
+        for response, code in ((TimeoutError(), 'timeout'), ((429, b''), 'http_429'),
+                               ((429,b'{"error":{"code":"insufficient_quota"}}'), 'insufficient_quota'),
+                               ((429,b'{"error":{"code":"rate_limit_exceeded"}}'), 'rate_limit_exceeded')):
+            with patch.object(adapter, '_post') as mock:
+                if isinstance(response, Exception):
+                    mock.side_effect=response
+                else:
+                    mock.return_value=response
+                with self.assertRaisesRegex(RuntimeFailure, code):
+                    adapter.plan_recorded(self.req, lambda *_:None)
+                self.assertEqual(mock.call_count, 1)
+
+    def test_e11_interruption_after_http_before_decode_reuses_the_saved_response(self):
+        from datetime import datetime, timezone
+        from app.evaluation_replay import JournalPlanner
+        from app.evaluation_state import Workspace, create_run
+        adapter, projection = _planner(self.instance, self.store, self.binding)
+        adapter.projection = projection
+        workspace = Workspace(self.directory.parent.parent / 'evaluation', self.store.path)
+        run = create_run(workspace, dict(dataset_id='b'*64,start='2030-01-01',end='2030-02-01'), 'A')
+        guarded = JournalPlanner(run, adapter, 'A')
+        guarded.instant = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        reply = valid_reply('gpt-6.1-sol')
+        reply['usage']['input_tokens_details'] = {'cached_tokens': 10, 'cache_write_tokens': 0}
+        with run.owner(), patch.object(adapter, '_post', return_value=(200,json.dumps(reply).encode())) as post:
+            with patch.object(adapter, '_decode', side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    guarded.plan(self.req)
+            self.assertEqual(guarded.plan(self.req).input_tokens,100)
+            self.assertEqual(post.call_count,1)
+            with run.transaction(readonly=True) as db:
+                row = db.execute("SELECT * FROM steps WHERE kind='model'").fetchone()
+                self.assertEqual(row['state'], 'received')
+                receipt = json.loads(row['result'])
+                self.assertEqual(receipt['usage']['input_tokens_details']['cached_tokens'], 10)
+                self.assertTrue(receipt['reused'])
+                self.assertNotIn('synthetic-only', row['result'])
+
+    def test_e10_bound_experiment_rechecks_dataset_profile_and_delivery_evidence(self):
+        from app.evaluation_profiles import experiment_pin, experiment_planner
+        from app.core import digest
+        from datetime import datetime, timedelta, timezone
+        from app.instance import calendar_binding_digest
+        base, _ = _planner(self.instance, self.store, self.binding)
+        from dataclasses import asdict
+        from app.google_binding import SETTING
+        self.store.set_setting(SETTING, json.dumps(asdict(self.binding)))
+        self.store.set_setting('calendar_binding', self.binding.calendar_id)
+        self.store.set_setting('calendar_owner_binding', self.binding.owner_email)
+        d = digest('fixture')
+        proof = self.directory / 'evaluation-approval.json'
+        profile = resolve_profile('B')
+        identity, pin = experiment_pin(base, profile)
+        self.assertNotEqual(base.identity.input_version, identity.input_version)
+        def planner():
+            return experiment_planner(self.instance, self.binding, profile, d)
+        with self.assertRaises((ConfigurationError, RuntimeFailure)):
+            planner()
+        checks = ('project_access', 'provider_enforcement', 'funding', 'estimate_delivery', 'owner_approval')
+        record = dict(dataset=d, binding=calendar_binding_digest(self.binding),
+                      profiles={'B': pin}, valid_until=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat(),
+                      evidence={code:digest(['fictional',code]) for code in checks}, series_id='a'*32)
+        private_json(proof, record)
+        adapter = planner()
+        adapter.check_admission()
+        for change in ({'dataset': digest('other')},{'profiles': {'A':pin}}, {'evidence':{}},
+                       {'binding':digest('wrong-calendar')}, {'valid_until':'2020-03-01T00:00:00+00:00'}):
+            private_json(proof, record | change)
+            with self.assertRaises((RuntimeFailure, ConfigurationError)):
+                planner()
+            with self.assertRaisesRegex(RuntimeFailure,'unapproved'):
+                adapter.check_admission()
+        with self.assertRaises(ValueError):
+            experiment_pin(base, replace(profile, model='unknown'))

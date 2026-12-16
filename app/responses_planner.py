@@ -79,7 +79,19 @@ def approved_fingerprint(identity, instructions, schema):
     })).hexdigest()
 
 
-def post_responses(url, body, headers, timeout):
+def provider_error_code(status, raw):
+    if status in {402, 429} and isinstance(raw, bytes) and len(raw) <= 8192:
+        try:
+            code = strict_json(raw)['error']['code']
+            if code in ('insufficient_quota', 'rate_limit_exceeded', 'billing_hard_limit_reached'):
+                return 'planner_' + code
+        except (TypeError, KeyError, ValueError, UnicodeError, RecursionError):
+            pass
+    return ('planner_http_' + str(status) if status in {400, 401, 402, 403, 429, *_TRANSIENT}
+            else 'planner_response_invalid')
+
+
+def post_responses(url, body, headers, timeout, *, classify=False):
     """A bounded single HTTP attempt. No proxy env, redirects or implicit retry."""
     if url != RESPONSES_ENDPOINT:
         raise RuntimeFailure('planner_endpoint_refused')
@@ -88,9 +100,18 @@ def post_responses(url, body, headers, timeout):
         session.trust_env = False
         with session.post(url, data=body, headers=headers, allow_redirects=False, stream=True,
                           timeout=(min(10, timeout), timeout)) as response:
-            # Error bodies are provider data; do not read them or surface them.
+            # Only DEV reads bounded quota metadata. Never return freeform provider errors.
             if response.status_code != 200:
-                return response.status_code, b''
+                raw = b''
+                if classify and response.status_code in {402, 429}:
+                    data = bytearray()
+                    for block in response.iter_content(chunk_size=4096):
+                        if len(data) + len(block) > 8192 or time.monotonic() > deadline:
+                            break
+                        data.extend(block)
+                    code = provider_error_code(response.status_code, bytes(data))
+                    raw = canonical({'error': {'code': code.removeprefix('planner_')}})
+                return response.status_code, raw
             chunks = bytearray()
             for chunk in response.iter_content(chunk_size=16384):
                 if time.monotonic() > deadline:
@@ -153,8 +174,14 @@ class ResponsesPlanner:
     def __init__(self, identity, *, api_key, approved, reserve, post=post_responses,
                  context_tokens=400_000, max_output_tokens=4096, timeout=300,
                  input_microusd_per_million=10_000_000, output_microusd_per_million=100_000_000,
-                 deadline=None, authorize=None, activation_key=None):
-        scalar = (context_tokens, max_output_tokens, timeout, input_microusd_per_million, output_microusd_per_million)
+                 deadline=None, authorize=None, activation_key=None, development=False):
+        scalar = (context_tokens, max_output_tokens, timeout)
+        if not development:
+            scalar += (input_microusd_per_million, output_microusd_per_million)
+        if type(development) is not bool or (development and (reserve is not None or not callable(authorize))):
+            raise RuntimeFailure('planner_configuration_required')
+        self.development = development
+        self.last_usage = None
         if (identity.provider != 'openai-responses' or identity.effort not in _SAFE_EFFORTS
                 or not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}', x)
                            for x in asdict(identity).values())
@@ -167,11 +194,12 @@ class ResponsesPlanner:
         self._api_key = api_key
         self._approved = approved
         self._reserve = reserve
-        self._post = post
+        from functools import partial
+        self._post = partial(post, classify=True) if development and post is post_responses else post
         self._context = context_tokens
         self._output = max_output_tokens
         self._timeout = timeout
-        self._rates = input_microusd_per_million, output_microusd_per_million
+        self._rates = None if development else (input_microusd_per_million, output_microusd_per_million)
         self._deadline = deadline
         self._authorize = authorize
         self.activation_key = activation_key
@@ -180,7 +208,7 @@ class ResponsesPlanner:
         if self._authorize is not None:
             self._authorize()
 
-    def plan(self, request: PlannerInput) -> PlannerOutput:
+    def request_body(self, request: PlannerInput) -> bytes:
         actual = approved_fingerprint(self.identity, request.instructions, request.schema)
         if not hmac.compare_digest(self._approved, actual):
             raise RuntimeFailure('planner_egress_unapproved')
@@ -197,17 +225,36 @@ class ResponsesPlanner:
         token_ceiling = len(body) + 2048
         if token_ceiling + self._output > self._context:
             raise RuntimeFailure('planner_input_budget_exceeded')
-        exposure = (token_ceiling * self._rates[0] + self._output * self._rates[1] + 999_999) // 1_000_000
+        return body
+
+    def wire_hash(self, request):
+        return hashlib.sha256(self.request_body(request)).hexdigest()
+
+    def plan(self, request: PlannerInput) -> PlannerOutput:
+        return self._plan(request, None)
+
+    def plan_recorded(self, request, receive):
+        if not self.development or not callable(receive):
+            raise RuntimeFailure('planner_egress_unapproved')
+        return self._plan(request, receive)
+
+    def _plan(self, request, receive):
+        body = self.request_body(request)
+        self.last_usage = None
+        if not self.development:
+            exposure = ((len(body) + 2048) * self._rates[0] + self._output * self._rates[1] + 999_999) // 1_000_000
         started = time.monotonic()
         deadline = min(self._deadline or float('inf'), started + self._timeout)
         headers = {'Authorization': 'Bearer ' + self._api_key, 'OpenAI-Project': self.identity.project,
                    'Content-Type': 'application/json', 'Accept': 'application/json'}
-        for attempt in (1, 2):
+        retry = receive is None
+        for attempt in ((1, 2) if retry else (1,)):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeFailure('planner_timeout')
             self.check_admission()
-            self._reserve(exposure)
+            if not self.development:
+                self._reserve(exposure)
             # A local reservation may have waited for the SQLite writer. A
             # granted cost reservation is not continued recipient permission.
             self.check_admission()
@@ -217,29 +264,44 @@ class ResponsesPlanner:
             try:
                 status, raw = self._post(RESPONSES_ENDPOINT, body, headers, remaining)
             except (TimeoutError, requests.Timeout):
-                if attempt == 1:
+                if retry and attempt == 1:
                     continue
                 raise RuntimeFailure('planner_timeout') from None
             except (OSError, requests.ConnectionError):
-                if attempt == 1:
+                if retry and attempt == 1:
                     continue
                 raise RuntimeFailure('planner_unavailable') from None
             except requests.RequestException:
                 raise RuntimeFailure('planner_unavailable') from None
+            elapsed = time.monotonic() - started
+            if receive is not None:
+                receive(status, raw, elapsed)
             if time.monotonic() > deadline:
                 raise RuntimeFailure('planner_timeout')
-            if status in _TRANSIENT and attempt == 1:
+            if retry and status in _TRANSIENT and attempt == 1:
                 continue
             if status != 200:
+                if self.development:
+                    raise RuntimeFailure(provider_error_code(status, raw))
                 raise RuntimeFailure('planner_http_' + str(status) if status in {400, 401, 403, 429, *_TRANSIENT}
                                      else 'planner_response_invalid')
-            self.check_admission()
-            plan, input_tokens, output_tokens = self._decode(raw, request)
-            if input_tokens > token_ceiling or output_tokens > self._output:
-                raise RuntimeFailure('planner_usage_outside_reservation')
-            return PlannerOutput(plan, hashlib.sha256(body).hexdigest(), len(body), attempt,
-                                 input_tokens, output_tokens, time.monotonic() - started)
+            return self._answer(raw, request, body, attempt, elapsed)
         raise RuntimeFailure('planner_unavailable')
+
+    def recover_response(self, request, raw, elapsed):
+        if not self.development:
+            raise RuntimeFailure('planner_egress_unapproved')
+        return self._answer(raw, request, self.request_body(request), 1, elapsed)
+
+    def _answer(self, raw, request, body, attempt, elapsed):
+        self.check_admission()
+        plan, input_tokens, output_tokens = self._decode(raw, request)
+        if not self.development and (input_tokens > len(body) + 2048 or output_tokens > self._output):
+            raise RuntimeFailure('planner_usage_outside_reservation')
+        if self.development and (input_tokens + output_tokens > self._context or output_tokens > self._output):
+            raise RuntimeFailure('planner_response_invalid')
+        return PlannerOutput(plan, hashlib.sha256(body).hexdigest(), len(body), attempt,
+                             input_tokens, output_tokens, elapsed)
 
     def _decode(self, raw, request):
         try:
@@ -279,6 +341,16 @@ class ResponsesPlanner:
             totals = tuple(usage[k] for k in ('input_tokens', 'output_tokens'))
             if any(type(value) is not int or value <= 0 for value in totals):
                 raise ValueError('invalid_usage')
+            if self.development:
+                self.last_usage = {k: v for k, v in zip(('input_tokens', 'output_tokens'), totals)}
+                for field, names in [('input_tokens_details', ('cached_tokens', 'cache_write_tokens')),
+                                     ('output_tokens_details', ('reasoning_tokens',))]:
+                    details = usage.get(field) or {}
+                    if not isinstance(details, dict):
+                        raise ValueError('invalid_usage')
+                    self.last_usage[field] = {k: details[k] for k in names if k in details}
+                from .evaluation_profiles import usage_parts
+                usage_parts(self.last_usage)
             return plan, *totals
         except RuntimeFailure:
             raise

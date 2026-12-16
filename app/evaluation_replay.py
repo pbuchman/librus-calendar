@@ -37,33 +37,71 @@ class JournalPlanner:
             self.engine.check_admission()
 
     def plan(self, request):
+        from .responses_planner import provider_error_code, MAX_REPLY
+        from .runtime_contract import RuntimeFailure
+        from base64 import b64encode, b64decode
         stamp = _stamp(self.instant)
         fingerprint = self.engine.wire_hash(request)
         key = digest([self.profile, asdict(self.identity), stamp, fingerprint, 'model'])
+        cached = None
         with self.run.transaction() as db:
             previous = db.execute("SELECT * FROM steps WHERE kind='model' AND instant=?", (stamp,)).fetchone()
             if previous:
                 if previous['state'] == 'dispatching':
                     raise UncertainDispatch('evaluation_dispatch_unresolved')
-                if previous['id'] != key or previous['state'] != 'received':
+                if previous['id'] != key:
                     raise ValueError('evaluation_input_changed')
                 record = json.loads(previous['result'])
-                record['reused'] = True
-                _save(db, key, stamp, 'model', record, state='received', fingerprint=fingerprint)
-                return PlannerOutput(**record['answer'])
-            self.check_admission()
-            _save(db, key, stamp, 'model', {'usage': None}, state='dispatching', fingerprint=fingerprint)
+                if previous['state'] == 'received':
+                    record['reused'] = True
+                    _save(db, key, stamp, 'model', record, state='received', fingerprint=fingerprint)
+                    return PlannerOutput(**record['answer'])
+                if previous['state'] == 'rejected':
+                    raise RuntimeFailure(record['error'])
+                if previous['state'] != 'answered':
+                    raise ValueError('evaluation_response_state_invalid')
+                cached = record
+            else:
+                self.check_admission()
+                _save(db, key, stamp, 'model', {'usage': None}, state='dispatching', fingerprint=fingerprint)
+
+        def receive(status, raw, elapsed):
+            # Private, temporary response only. Never persist headers, request or error body.
+            if status != 200:
+                state, record = 'rejected', dict(error=provider_error_code(status, raw), usage=None, seconds=elapsed)
+            elif not isinstance(raw, bytes) or len(raw) > MAX_REPLY:
+                state, record = 'rejected', dict(error='planner_response_invalid', usage=None, seconds=elapsed)
+            else:
+                state, record = 'answered', dict(raw=b64encode(raw).decode('ascii'), seconds=elapsed, usage=None)
+            with self.run.transaction() as db:
+                _save(db, key, stamp, 'model', record, state=state, fingerprint=fingerprint)
+
         try:
-            answer = self.engine.plan(request)
+            if cached:
+                answer = self.engine.recover_response(request, b64decode(cached['raw'], validate=True), cached['seconds'])
+            elif hasattr(self.engine, 'plan_recorded'):
+                answer = self.engine.plan_recorded(request, receive)
+            else:
+                answer = self.engine.plan(request)
             if answer.request_hash != fingerprint:
                 raise ValueError('evaluation_request_mismatch')
-            record = dict(answer=asdict(answer), reused=False, usage=getattr(self.engine, 'last_usage', None))
+            record = dict(answer=asdict(answer), reused=cached is not None, usage=getattr(self.engine, 'last_usage', None),
+                          requested_model=self.identity.model, returned_model=self.identity.model)
+            if hasattr(self.engine, 'profile'):
+                from .evaluation_profiles import usage_cost
+                profile = self.engine.profile
+                cost = usage_cost(record['usage'], profile.rates)
+                record.update(usd=str(cost) if cost is not None else None, price_date=profile.price_date,
+                              covered_by_credits=None, confirmed_charge=None)
             with self.run.transaction() as db:
                 _save(db, key, stamp, 'model', record, state='received', fingerprint=fingerprint)
         except Exception as exc:
-            raise UncertainDispatch('evaluation_dispatch_unresolved') from exc
+            with self.run.transaction(readonly=True) as db:
+                uncertain = db.execute("SELECT 1 FROM steps WHERE id=? AND state='dispatching'", (key,)).fetchone()
+            if uncertain:
+                raise UncertainDispatch('evaluation_dispatch_unresolved') from exc
+            raise
         return answer
-
 
 def _ingest(store, learner, rows, instant):
     newest = {v['source']['id']: v['source'] for v in rows}
@@ -239,6 +277,10 @@ def replay(run, manifest, planner, calendar=VirtualCalendar, clock=simulated_tim
         if (digest({k: v for k, v in manifest.items() if k != 'dataset_id'}) != state['dataset']
                 or manifest['dataset_id'] != state['dataset']):
             raise ValueError('evaluation_dataset_changed')
+        if getattr(planner, 'development', False) and (
+                getattr(planner, 'dataset', None) != state['dataset']
+                or getattr(getattr(planner, 'profile', None), 'name', None) != state['profile']):
+            raise ValueError('evaluation_profile_changed')
         if state['status'] == 'complete':
             return state
         if state['status'] == 'uncertain':
