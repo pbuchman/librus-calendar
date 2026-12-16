@@ -1048,6 +1048,7 @@ class AgendaPlanner:
                 from .evaluation_context import encode, restore as restore_compact
                 view, restore_private = self.projection(snapshot)
                 prompt, references = encode(view, experiment)
+                self.provider.measure_inputs(view, model_instructions, model_schema)
             else:
                 prompt = agenda_prompt(snapshot, report_budget=True)
             import hashlib

@@ -55,6 +55,8 @@ def main(argv=None, *, config=None):
     parser.add_argument('--state', type=Path)
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('status')
+    from . import evaluation_cli
+    evaluation_cli.commands(sub.add_parser('evaluation',help='Owner-only isolated DEV history evaluation.'))
     diagnostic = sub.add_parser('sync-diagnostics', help='Read a sanitized incident report from local sync history.')
     selection = diagnostic.add_mutually_exclusive_group()
     selection.add_argument('--run', help='Exact sync run ID.')
@@ -100,6 +102,8 @@ def main(argv=None, *, config=None):
     pause.add_argument('--resume', action='store_true')
     args = parser.parse_args(argv)
     os.umask(0o077)
+    if args.command=='evaluation':
+        return evaluation_cli.main(args,config=config)
     store = None
     startup_stage = 'configuration'
     sentrybox = controller = None

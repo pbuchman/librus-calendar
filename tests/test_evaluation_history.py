@@ -148,3 +148,27 @@ class HistoryTests(unittest.TestCase):
             self.archive.capture_store(store.db, seen + timedelta(minutes=5))
         version, = self.archive.freeze(START, END)['versions']
         self.assertEqual(datetime.fromisoformat(version['visible_at']), seen)
+
+    def test_e04_expiry_also_erases_private_rating_and_frozen_reference(self):
+        from app.evaluation_compare import Labels
+        from app.evaluation_reference import freeze_reference
+        from app.core import digest
+        from test_evaluation_compare import event
+        expected=event('NEVER_KEEP_AFTER_YEAR')
+        with simulated_time(END):
+            key=digest('fiction')
+            labels=Labels(self.workspace)
+            labels.save_label(key,0,dict(kind='event',event=expected))
+            rid=freeze_reference(self.workspace,dict(events=[expected],end_at=END.isoformat()))
+            self.archive.freeze(START,END,reference_id=rid)
+        self.archive.expire_before(date(2027,9,1))
+        self.assertEqual(labels.history(key),[])
+        for path in self.workspace.root.rglob('*.sqlite3'):
+            self.assertNotIn(b'NEVER_KEEP_AFTER_YEAR',path.read_bytes())
+
+    def test_e03_old_context_is_named_but_never_inserted_into_replay(self):
+        self.archive.capture_version(source(published_at='2026-09-11',original_proven=True),END)
+        m=self.archive.freeze(START,END)
+        self.assertFalse(m['versions'])
+        self.assertEqual(len(m['prior_sources']),1)
+        self.assertNotIn('wskazówka',str(m))

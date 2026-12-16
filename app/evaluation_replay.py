@@ -32,6 +32,24 @@ class JournalPlanner:
         self.evaluation_profile = getattr(engine, 'profile', None)
         self.activation_key = getattr(engine, 'activation_key', None)
         self.instant = None
+        self.sizes = None
+
+    def measure_inputs(self, view, instructions, schema):
+        from .evaluation_context import encode
+        from .evaluation_profiles import resolve_profile
+        from .planner import PlannerInput
+        from .runtime_contract import RuntimeFailure
+        if not hasattr(self.engine, 'request_body'):
+            return
+        self.sizes = {'state': digest(view)}
+        for name in ('A','B'):
+            try:
+                prompt,_ = encode(view,resolve_profile(name))
+                self.sizes[name] = len(self.engine.request_body(PlannerInput(prompt,instructions,schema)))
+            except RuntimeFailure as error:
+                if error.code not in ('agenda_context_overflow','planner_input_budget_exceeded'):
+                    raise
+                self.sizes[name] = None
 
     def check_admission(self):
         if hasattr(self.engine, 'check_admission'):
@@ -87,7 +105,8 @@ class JournalPlanner:
             if answer.request_hash != fingerprint:
                 raise ValueError('evaluation_request_mismatch')
             record = dict(answer=asdict(answer), reused=cached is not None, usage=getattr(self.engine, 'last_usage', None),
-                          requested_model=self.identity.model, returned_model=self.identity.model)
+                          requested_model=self.identity.model, returned_model=self.identity.model,
+                          same_state_bytes=self.sizes)
             if hasattr(self.engine, 'profile'):
                 from .evaluation_profiles import usage_cost
                 profile = self.engine.profile
@@ -117,9 +136,8 @@ def _ingest(store, learner, rows, instant):
                                     text=src['text'], sent_at=src['published_at'],
                                     partial_fields=meta.get('partial_fields', []),
                                     attachment_count=meta.get('attachment_count', 0)))
-            if src['deleted']:
-                with store.db:
-                    store.db.execute("UPDATE sources SET deleted=1 WHERE id=?", (src['id'],))
+            with store.db:
+                store.db.execute("UPDATE sources SET deleted=? WHERE id=?", (int(src['deleted']),src['id']))
 
 
 def _operations(store, calendar, instant, before):
@@ -172,6 +190,9 @@ def _apply(store, forecast, choice, instant):
         return 'not_applied'
     candidate = forecast['candidate']
     target = candidate.get('group') or candidate['id']
+    if (candidate['status']=='applied' and choice['decision']=='approve' and not choice['edits']
+            or candidate['status']=='ignored' and choice['decision']=='ignore'):
+        return 'already_applied'
     if store.db.execute("""SELECT 1 FROM activity_facts WHERE kind='human_decision'
                            AND subject=? AND related=? AND stamp=?""",
                         (target, choice['decision'], instant.astimezone(timezone.utc).isoformat())).fetchone():
@@ -244,7 +265,7 @@ def _simulate(run, manifest, provider, calendar, clock, store):
                     facts.append(fact)
                 store.set_setting('simulation_examples', json.dumps(examples_until(facts, instant)))
             else:
-                provider.instant = instant
+                provider.instant, provider.sizes = instant, None
                 if not store._setting('simulation_examples'):
                     store.set_setting('simulation_examples', json.dumps(examples_until(facts, instant)))
                 _ingest(store, manifest['learner'], versions, instant)
@@ -260,7 +281,11 @@ def _simulate(run, manifest, provider, calendar, clock, store):
                 else:
                     output = agenda.run(instant)
                 _operations(store, calendar, instant, agenda.calendar)
-                result = dict(versions=len(versions), status=output.get('status'), plan_id=output.get('plan_id'))
+                last = {v['source']['id']: v for v in versions}
+                observations = [dict(id=sid,version=v['version'],content_hash=store.get_source(sid)['content_hash'])
+                                for sid,v in last.items()]
+                result = dict(versions=len(versions), status=output.get('status'), plan_id=output.get('plan_id'),
+                              observations=observations, same_state_bytes=provider.sizes)
             with run.transaction() as db:
                 if not fact:
                     result['model_calls'] = db.execute(

@@ -179,7 +179,7 @@ class Archive:
         if _stamp(start) >= _stamp(end):
             raise ValueError('evaluation_range_invalid')
         with self.session() as db:
-            versions = []
+            versions, prior = [], set()
             coverage = {str(start.date() + timedelta(days=i)): {kind: 0 for kind in sorted(KINDS)}
                         for i in range((end.date() - start.date()).days)}
             gaps = [json.loads(row[0]) for row in db.execute('SELECT payload FROM gaps ORDER BY id')]
@@ -195,7 +195,10 @@ class Archive:
                     if left < right:
                         gaps.append(dict(kind=source['kind'], source_id=source['id'],
                                          reason='first_observed_later', start=left, end=right))
-                if not _stamp(start) <= row['visible'] < _stamp(end):
+                if row['visible'] < _stamp(start):
+                    prior.add(source['id'])
+                    continue
+                if row['visible'] >= _stamp(end):
                     continue
                 day = str(datetime.fromisoformat(row['visible']).astimezone(WARSAW).date())
                 coverage[day][source['kind']] += 1
@@ -204,7 +207,7 @@ class Archive:
             decisions = [fact for fact in choices if _stamp(start) <= _stamp(datetime.fromisoformat(fact['stamp'])) < _stamp(end)]
             data = dict(start=str(start.date()), end=str(end.date()), timezone='Europe/Warsaw', learner=self.learner,
                         versions=versions, gaps=gaps, coverage=coverage, choices=decisions, choice_id=digest(decisions),
-                        reference_id=reference_id, prior_context=False, format=1)
+                        reference_id=reference_id, prior_sources=sorted(prior), prior_context=False, format=1)
             key = digest(data)
             db.execute('INSERT OR IGNORE INTO manifests VALUES(?,?,?)',
                        (key, data['start'], json.dumps(data, ensure_ascii=False)))
@@ -225,6 +228,12 @@ class Archive:
             checkpoint = self._get(db, 'checkpoint')
             if checkpoint and checkpoint['start'] < str(cutoff):
                 db.execute("DELETE FROM properties WHERE name='checkpoint'")
+        from .evaluation_compare import Labels
+        Labels(self.workspace).expire(expires)
+        reference = self.workspace.root / 'reference' / 'reference.sqlite3'
+        if reference.exists():
+            with database(self.workspace.directory('reference') / reference.name, 'reference-v1') as db:
+                db.execute('DELETE FROM snapshots WHERE julianday(stop)<=julianday(?)',(expires,))
         runs = self.workspace.root / 'runs'
         if runs.is_dir():
             for path in self.workspace.directory('runs').iterdir():

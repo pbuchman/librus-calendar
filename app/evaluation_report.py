@@ -1,0 +1,125 @@
+"""Read-only UI composition. Only aggregate summary() may leave the private UI."""
+from collections import Counter
+from datetime import datetime
+from .core import WARSAW
+import json
+
+from .evaluation_compare import Labels, compare, _case, _identity, _versions, _title, _differences
+from .evaluation_history import load_manifest
+from .evaluation_reference import load_reference, managed_reference
+from .evaluation_series import status
+from .evaluation_state import database, resume_run
+
+
+def _variant(workspace, state, manifest):
+    run=resume_run(workspace,state['id'])
+    facts={c['key']:c for c in manifest['choices']}
+    events,decisions,hours,interventions,offers=[],[],[],set(),set()
+    if run.state_path.exists():
+        with database(run.state_path,'simulation:'+run.run_id,readonly=True) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='events'").fetchone():
+                events=managed_reference(db,'simulation',datetime.fromisoformat(manifest['end']).replace(tzinfo=WARSAW).isoformat())['events']
+                for plan in db.execute("SELECT payload FROM agenda_plans WHERE status='applied' ORDER BY created_at"):
+                    for item in json.loads(plan[0])['items']:
+                        if item.get('operation')=='review':
+                            offer=item.get('offer_group_id') or item.get('new_offer_key')
+                            key=offer or item.get('action_id') or item['proposal_id']
+                            interventions.add(key)
+                            if offer:
+                                offers.add(key)
+    with run.transaction(readonly=True) as db:
+        predictions={}
+        for row in db.execute("""SELECT id,kind,instant,result FROM steps
+                              WHERE kind IN ('hour','prediction','choice') ORDER BY instant,rowid"""):
+            body=json.loads(row['result'])
+            if row['kind']=='hour':
+                hours.append(dict(body,instant=row['instant']))
+            elif row['kind']=='prediction':
+                predictions[row['id'].split(':',1)[1]]=body
+            else:
+                key=body['evidence']
+                fact=facts[key]
+                pred=predictions[key]
+                decisions.append(dict(fact, **{k:pred[k] for k in ('status','recommendation')},
+                                      effect=body['effect'], candidate=pred.get('candidate')))
+    return dict(state,events=events,decisions=decisions,history=hours,
+                interventions=len(interventions),offers=len(offers),binding_violations=sum(
+                    d['verified'] and d['status']=='matched' and d['effect'] not in ('applied','already_applied') for d in decisions))
+
+
+def _expected(fact):
+    if not fact.get('verified') or fact.get('actor')!='human':
+        return None
+    action=fact['action']
+    if fact['decision'] in ('ignore','reject'):
+        return {'kind':'none'} if action.get('kind')=='create' else None
+    if not action.get('start') or not action.get('end'):
+        return None
+    return dict(kind='event',event=dict(title=action['title'],start=action['start'],end=action['end'],
+                sources=fact['sources'],state='cancelled' if fact['decision']=='confirm_cancel' else 'active'))
+
+
+def attach_decisions(cases, results):
+    """Match by source revisions and identity. An unresolved order never becomes a label."""
+    facts={}
+    for variant, data in results.items():
+        for d in data['decisions']:
+            facts.setdefault(d['key'],{})[variant]=d
+    for key,by_variant in facts.items():
+        fact=next(iter(by_variant.values()))
+        if not fact.get('sources') or not fact.get('action'):
+            continue
+        action=fact['action']
+        if not action.get('start') or not action.get('end'):
+            continue
+        anchor=dict(id=key,title=action.get('title',''),start=action['start'],end=action['end'],
+                    sources=fact['sources'],state='active')
+        matches=[c for c in cases if any(_versions(e)==_versions(anchor) and _title(e)==_title(anchor)
+                 for e in [c['anchor'],*c['profiles'].values()])]
+        if len(matches)>1:
+            matches=[c for c in matches if _identity(c['anchor'])==_identity(anchor)]
+        if len(matches)==1:
+            case=matches[0]
+        else:
+            case=_case(anchor)
+            cases.append(case)
+        case.setdefault('choices',[]).append(dict(key=key,variants=by_variant))
+        if (len(case['choices'])==1 and not case['ambiguous'] and
+                all(x['status'] in ('matched','missing') for x in by_variant.values())):
+            expected=_expected(fact)
+            if expected:
+                case['choice_expected']=expected
+        else:
+            case.pop('choice_expected',None)
+
+
+def private_report(workspace,sid):
+    progress=status(workspace,sid)
+    manifest=load_manifest(workspace,progress['dataset'])
+    results={name:_variant(workspace,state,manifest) for name,state in progress['profiles'].items()}
+    reference=load_reference(workspace,manifest)
+    labels=Labels(workspace)
+    report=compare(results,reference,labels.latest(),owner_facts=attach_decisions)
+    source_versions={}
+    for data in results.values():
+        for hour in data['history']:
+            for entry in hour.get('observations',[]):
+                source_versions[entry['id'],entry['content_hash']]=entry['version']
+    for case in report['cases']:
+        refs={tuple(ref) for item in [case['anchor'],*case['profiles'].values()] for ref in item.get('sources',[])}
+        versions={(sid,source_versions.get((sid,h))) for sid,h in refs}
+        case['sources']=[v for v in manifest['versions'] if (v['source']['id'],v['version']) in versions]
+        case['unresolved_sources']=sum(v is None for _,v in versions)
+    return dict(report,progress=progress,manifest=manifest,results=results,reference=reference)
+
+
+def summary(report):
+    """No titles, messages, source identifiers, account/profile names or raw receipts."""
+    manifest=report['manifest']
+    data=report['progress']
+    return dict(data,scores=report['profiles'],target=report['target'],labels_version=report['labels_version'],
+                cases=len(report['cases']),source_versions=len(manifest['versions']),
+                source_gaps=dict(Counter(g['reason'] for g in manifest['gaps'])),
+                reference_events=len(report['reference']['events']),reference_gaps=len(report['reference']['gaps']),
+                unresolved_decisions=sum(not c.get('verified') for c in manifest['choices']),
+                verified_decisions=sum(bool(c.get('verified')) for c in manifest['choices']))

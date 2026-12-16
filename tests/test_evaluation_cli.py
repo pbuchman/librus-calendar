@@ -1,0 +1,150 @@
+"""Command boundary tests with no real school, Google, API, or subprocess."""
+from contextlib import redirect_stdout, redirect_stderr
+from datetime import datetime
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app import cli
+from app.core import WARSAW
+from app.evaluation_cli import parse_request, launch, status, run_series
+from app.evaluation_history import Archive
+from app.evaluation_state import Workspace
+from test_evaluation_history import LEARNER, source, START, END
+from test_evaluation_replay import Fiction
+from test_agenda import item
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home=Path(tmp.name).resolve()
+        self.workspace=Workspace(home/'history',home/'live'/'state')
+        self.home=home
+
+    def call(self, words):
+        stream=io.StringIO()
+        with redirect_stdout(stream),redirect_stderr(stream):
+            try:return cli.main(['evaluation',*words]), stream.getvalue()
+            except SystemExit as exc:return exc.code,stream.getvalue()
+
+    def test_e14_skill_phrases_and_invalid_requests_before_effects(self):
+        skill=Path('.agents/skills/librus-evaluation/SKILL.md').read_text()
+        for phrase in ('Postaw DEV od nowa z ostatnich 60 dni','Odtwórz historię od 1 grudnia 2026'):
+            self.assertIn(phrase,skill)
+        days=parse_request(['preflight','--last-days','60','--profiles','A,B,C'], END)
+        calendar=parse_request(['preflight','--from','2026-10-17','--until','2026-12-16',
+                                '--profiles','A,B,C'], END)
+        self.assertEqual(days.period,calendar.period)
+        self.assertEqual(days.period.start,START)
+        self.assertEqual(days.period.end,END)
+        for args in (['preflight','--last-days','60','--from','2026-12-01','--profiles','A'],
+                     ['preflight','--last-days','60','--profiles','ALL'],
+                     ['preflight','--from','2026-12-01','--profile','intruder,high,original,v1'],
+                     ['preflight','--last-days','2','--profiles','A','--profile','gpt-6.1-sol,high,original,v1'],
+                     ['import','--from','2000-01-01','--until','2000-01-02'],
+                     ['status','--run','../other'],['resume','--run','bad']):
+            with self.assertRaises((SystemExit,ValueError)),redirect_stderr(io.StringIO()):
+                parse_request(args,END)
+        with patch('app.cli.AppStore',side_effect=AssertionError('live store')), patch('pathlib.Path.home',return_value=self.home):
+            code,_=self.call(['preflight','--last-days','60','--profiles','A,B,C'])
+            self.assertNotEqual(code,0)
+        self.assertFalse(self.workspace.root.exists())
+
+    def test_e14_sequential_launch_status_read_only_resume_exact_id_and_no_double_execution(self):
+        archive=Archive(self.workspace, learner=LEARNER)
+        archive.capture_version(source(),END)
+        manifest=archive.freeze(START,END)
+        engines={letter:Fiction(lambda s:[item(s,'ignore',action=None)],model=letter) for letter in 'ABC'}
+        started=[]
+        sid='f'*32
+        def spawn(*args):
+            started.append(args[0])
+        job=launch(self.workspace,manifest,['A','B','C'],sid,spawn=spawn)
+        self.assertEqual(len(started),1)
+        self.assertIn('/evaluation/'+sid,job['panel'])
+        self.assertNotIn('Fikcyjna wskazówka',json.dumps(status(self.workspace,sid),ensure_ascii=False))
+        self.assertEqual(len(started),1)
+        with self.assertRaises(ValueError):
+            launch(self.workspace,manifest,['A','B','C'],sid,spawn=spawn)
+        started_order=[]
+        def engine(letter):
+            started_order.append(letter)
+            if letter=='B' and len(started_order)==2:
+                raise KeyboardInterrupt
+            return engines[letter]
+        with self.assertRaises(KeyboardInterrupt):
+            run_series(self.workspace,sid,engine)
+        self.assertEqual(status(self.workspace,sid)['status'],'interrupted')
+        launch(self.workspace,manifest,['A','B','C'],sid,spawn=spawn,resume=True)
+        run_series(self.workspace,sid,engine)
+        final=status(self.workspace,sid)
+        self.assertEqual(final['status'],'complete')
+        self.assertEqual(started_order,['A','B','B','C'])
+        self.assertEqual([len(x.calls) for x in engines.values()],[1,1,1])
+        self.assertEqual([v['ticks'] for v in final['profiles'].values()],[1441,1441,1441])
+        with self.assertRaises(ValueError):
+            launch(self.workspace,manifest,['A','B','C'],sid,spawn=spawn,resume=True)
+
+    def test_e14_full_preflight_import_estimate_and_read_only_report(self):
+        from app.instance import load_instance
+        from app.evaluation_cli import dispatch, _workspace
+        from app.evaluation_report import private_report
+        from app.google_oauth import GoogleBinding
+        from app.google_binding import SETTING
+        from app.core import AppStore
+        from test_instance import approved_profile, private_json
+        from test_evaluation_history import Reader
+        from dataclasses import asdict
+        with patch('pathlib.Path.home', return_value=self.home):
+            directory=self.home/'.config/librus-calendar-dev'
+            directory.mkdir(mode=0o700,parents=True)
+            binding=GoogleBinding('demo','local@example.invalid','test@example.invalid','a'*32,'owner','local@example.invalid')
+            private_json(directory/'google-account.json',dict(expected_account_email=binding.owner_email,
+                                                                allowed_calendar_id=binding.calendar_id))
+            private_json(directory/'config.json',dict(state_path=str(self.home/'live/state.sqlite3'),
+                       allowed_hosts=['fixture.invalid:8446'],tailscale_owner='fiction@example.invalid'))
+            private_json(directory/'responses.json',approved_profile(binding))
+            instance=load_instance(directory/'config.json',environ={'LIBRUS_REQUIRE_CALENDAR_PIN':'1'})
+            live=AppStore(config=instance.config)
+            self.addCleanup(live.close)
+            live.set_setting(SETTING,json.dumps(asdict(binding)))
+            live.set_setting('calendar_binding',binding.calendar_id)
+            live.set_setting('calendar_owner_binding',binding.owner_email)
+            live.set_setting('librus_account_hash','synthetic')
+            live.ingest_sources(dict(learner=LEARNER,sources=[],complete_kinds=[]),START)
+            before=live.db.total_changes
+            reader=Reader()
+            reader.failure=False
+            def command(*words):
+                return dispatch(instance,parse_request(list(words),END),END)
+            with patch('app.evaluation_cli._reader',return_value=reader),patch('app.responses_planner.ResponsesPlanner.plan',
+                    side_effect=AssertionError('no provider during preflight')):
+                pre=command('preflight','--last-days','1','--profiles','A,B,C')
+                self.assertEqual(pre['ticks'],24)
+                receipt=command('import','--last-days','1')
+                dataset=receipt['dataset_id']
+                self.assertEqual(dataset,command('import','--last-days','1')['dataset_id'])
+                cost=command('estimate','--dataset',dataset,'--profiles','A,B,C')
+                self.assertGreater(cost['estimate']['high'],0)
+                with self.assertRaises((ValueError,RuntimeError)):
+                    command('run','--dataset',dataset,'--profiles','A,B,C')
+            ws=_workspace(instance)
+            data=Archive(ws,learner=LEARNER).load(dataset)
+            sid='a'*32
+            launch(ws,data,['A'],sid,spawn=lambda *_:None)
+            run_series(ws,sid,lambda _:Fiction())
+            states=command('status','--run',sid)
+            report=command('report','--run',sid)
+            self.assertEqual(states['status'],'complete')
+            self.assertNotIn('Treść',json.dumps(report,ensure_ascii=False,default=str))
+            self.assertFalse(report['target']['passed'])
+            private=private_report(ws,sid)
+            self.assertEqual(private['progress']['profiles']['A']['ticks'],24)
+            self.assertGreater(len(private['cases']),0)
+            self.assertGreater(len(private['cases'][0]['sources']),0)
+            self.assertEqual(live.db.total_changes,before)

@@ -119,3 +119,37 @@ and [cache write rules](https://developers.openai.com/api/docs/guides/prompt-cac
 again before real use. Standard processing only; cached reads and writes are
 subsets of input, reasoning is part of output. Missing cache details mean the
 list-price cost may be unknown. Never infer actual project credits from usage.
+
+### Running a historical DEV experiment
+
+Use the installed release's interpreter on the registered secondary instance,
+as the service owner, with its config path and calendar pin. Confirm a named
+owner, a private work directory and a separate active data directory. Existing
+account credentials are needed only by the importer. Never copy or replace
+credentials, reset state, stop the regular timer, or use rebuild for a replay.
+The narrow reference reader accepts only a query-only view of managed events
+and confirmed writes. Keep its private, time-stamped projection on the DEV
+side; no PROD database, human decisions or preferences enter a model request.
+
+Fictional invocation, with an exclusive end at local midnight:
+
+```sh
+"$PY" -I -m app.cli evaluation preflight --last-days 60 --profiles A,B,C
+"$PY" -I -m app.cli evaluation import --from 2026-10-17 --until 2026-12-16
+"$PY" -I -m app.cli evaluation estimate --dataset "$DATASET" --profiles A,B,C
+# Stop here until the actual scope, coverage, funding and delivery receipt have been verified.
+"$PY" -I -m app.cli evaluation run --dataset "$DATASET" --profiles A,B,C
+"$PY" -I -m app.cli evaluation status --run "$RUN"
+"$PY" -I -m app.cli evaluation report --run "$RUN"
+# Only after a confirmed interruption:
+"$PY" -I -m app.cli evaluation resume --run "$RUN"
+```
+
+Alternatively use `--profile gpt-6.1-sol,high,original,v1` and
+`--profile gpt-6.1-sol,high,compact,v2` in order, never together with
+`--profiles`. For C choose only a provider-verified, agreed cheaper model.
+The cheapest documented candidate is provisional until project approval.
+One protected series ID, one local worker and a held file lease prevent
+concurrent re-execution. A fresh request for the same dates gets new empty
+virtual states and needs separate authorization. Review results at
+`/evaluation/RUN`; an owner rating is not a live preference, action or write.

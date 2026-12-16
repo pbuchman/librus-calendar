@@ -1,0 +1,137 @@
+"""Independent event alignment, adjudication and outcome / path accounting."""
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+
+from app.core import digest
+from app.evaluation_compare import compare, Labels, LabelConflict
+from app.evaluation_state import Workspace
+
+
+def event(name, *, source=None, day='2026-12-19', hour='09', revision='v1', **extra):
+    sid = 'message:' + (source or name)
+    start = f'{day}T{hour}:00:00+01:00'
+    return dict(dict(id=name, title=name, sources=[[sid, digest([sid, revision])]],
+                     start=start, end=f'{day}T{int(hour)+1:02}:00:00+01:00',
+                     state='active', changed_at='2026-12-14T09:00:00+01:00',
+                     changes=[dict(action='create', at='2026-12-14T09:00:00+01:00', start=start)]), **extra)
+
+
+def result(events, tokens=100000):
+    return dict(events=events, dataset=digest('dataset'), ticks=1441, hours=1441, status='complete',
+                input_tokens=tokens, output_tokens=100, unknown_calls=0, calls=1, decisions=[], interventions=0)
+
+
+class CompareTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        self.ws = Workspace(home/'history', home/'live'/'state')
+        self.labels = Labels(self.ws)
+
+    def test_e12_end_state_path_ambiguity_and_bad_source_do_not_split_cases(self):
+        expected = [event(name) for name in ['late','missing','duplicate','hour','day','source','cancelled']]
+        expected[-1]['state']='cancelled'
+        expected.append(event('outside', unavailable='outside_window'))
+        produced = [event('late'),event('duplicate'),event('duplicate',id='dup2'),
+                    event('hour',hour='11'),event('day',day='2026-12-20'),
+                    event('source',source='different'),event('cancelled'),event('extra')]
+        produced[0]['changes'][0]['at']='2026-12-14T11:00:00+01:00'
+        report=compare({'A':result(produced)},dict(events=expected),{})
+        stats=report['profiles']['A']
+        for field in ('missing','extra','duplicate','wrong_time','wrong_date','wrong_source','cancellation','late'):
+            self.assertEqual(stats['reference'][field]['count'],1,field)
+        self.assertEqual(stats['reference']['missing']['denominator'],7)
+        self.assertEqual(stats['reference']['missing']['excluded']['outside_window'],1)
+        self.assertEqual(stats['reference']['late']['denominator'],2)
+        self.assertIsNone(stats['verified']['correct']['rate'])
+        self.assertIsNone(stats['preferences']['accuracy']['rate'])
+        self.assertEqual(len([c for c in report['cases'] if c['anchor']['title']=='source']),1)
+        self.assertFalse(report['target']['passed'])
+
+    def test_e12_unresolved_same_title_and_origin_never_force_a_pair(self):
+        report=compare({'A':result([event('One',hour='10'), event('One',hour='11')])},
+                       dict(events=[event('One',hour='09')]),{})
+        self.assertEqual(report['profiles']['A']['reference']['missing']['count'],0)
+        self.assertGreater(report['profiles']['A']['reference']['missing']['excluded']['ambiguous'],0)
+        self.assertEqual(report['profiles']['A']['reference']['missing']['denominator'],0)
+
+    def test_e13_rating_versions_refresh_every_profile_and_do_not_leak_to_changed_sources(self):
+        expected=event('choose')
+        reference=dict(events=[expected])
+        profiles={'A':result([expected]),'B':result([event('choose',hour='10')],40000),'C':result([],20000)}
+        key=compare(profiles,reference,{})['cases'][0]['id']
+        self.assertEqual(self.labels.save_label(key,0,dict(kind='event',event=expected)),1)
+        current=compare(profiles,reference,self.labels.latest())
+        self.assertEqual(current['profiles']['A']['verified']['correct']['rate'],1)
+        self.assertEqual(current['profiles']['B']['verified']['correct']['rate'],0)
+        self.assertEqual(current['target']['reduction'],60)
+        self.assertFalse(current['target']['passed'])
+        with self.assertRaises(LabelConflict):
+            self.labels.save_label(key,0,dict(kind='none'))
+        self.assertEqual(self.labels.save_label(key,1,dict(kind='none')),2)
+        changed=compare(profiles,reference,self.labels.latest())
+        self.assertEqual(changed['profiles']['C']['verified']['correct']['rate'],1)
+        self.assertEqual(changed['profiles']['A']['verified']['correct']['rate'],0)
+        self.assertEqual(len(self.labels.history(key)),2)
+        newer=event('choose',revision='v2')
+        refreshed=compare({'A':result([newer])},dict(events=[newer]),self.labels.latest())
+        self.assertNotEqual(refreshed['cases'][0]['id'],key)
+        self.assertIsNone(refreshed['profiles']['A']['verified']['correct']['rate'])
+
+    def test_e23_measured_reduction_is_not_quality_without_coverage_or_with_regressions(self):
+        e=event('one')
+        reference=dict(events=[e])
+        variants={'A':result([e]),'B':result([e],40000),'C':result([],20000)}
+        key=compare(variants,reference,{})['cases'][0]['id']
+        self.assertFalse(compare(variants,reference,{})['target']['passed'])
+        self.labels.save_label(key,0,dict(kind='event',event=e))
+        labels=self.labels.latest()
+        self.assertTrue(compare(variants,reference,labels)['target']['passed'])
+        for bad in (dict(ticks=1440),dict(dataset='other'),dict(unknown_calls=1),dict(status='failed'),
+                    dict(events=[]),dict(input_tokens=40001),dict(calls=0),dict(interventions=1)):
+            changed=deepcopy(variants)
+            changed['B'].update(bad)
+            self.assertFalse(compare(changed,reference,labels)['target']['passed'],bad)
+        variants['A']['input_tokens']=0
+        self.assertIsNone(compare(variants,reference,labels)['target']['reduction'])
+
+    def test_e12_reference_is_read_only_scoped_and_excludes_later_updates_and_private_notes(self):
+        import sqlite3
+        from app.evaluation_reference import managed_reference
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript('''CREATE TABLE events(id,calendar_id,proposal_id,snapshot,updated_at,state);
+            CREATE TABLE proposals(id,payload,message_id,source_hash);
+            CREATE TABLE operations(id,proposal_id,payload,result,updated_at,status);''')
+        import json
+        for n in range(2):
+            p=dict(agenda_sources=[dict(source_id='message:m',source_hash='v')],user_approved=True,
+                   description='NEVER-EXPOSE')
+            db.execute("INSERT INTO proposals VALUES(?,?,?,?)",(n,json.dumps(p),'m','v'))
+            body=dict(id='x',summary='Old' if n==0 else 'Late',start={'date':'2026-12-19'},
+                      end={'date':'2026-12-20'},description='NEVER-EXPOSE')
+            stamp='2026-12-14T11:00:00+00:00' if n==0 else '2026-12-17T11:00:00+00:00'
+            db.execute("INSERT INTO operations VALUES(?,?,?,?,?,'applied')",(n,n,json.dumps(dict(action='update')),
+                       json.dumps(dict(event_id='x',snapshot=body)),stamp))
+        db.execute("INSERT INTO events VALUES(?,?,?,?,?,'active')",('x','owned',1,json.dumps(body),stamp))
+        db.commit()
+        db.execute('PRAGMA query_only=ON')
+        data=managed_reference(db,'owned','2026-12-16T00:00:00+01:00')
+        self.assertEqual(len(data['events']),1)
+        self.assertEqual(data['events'][0]['title'],'Old')
+        self.assertEqual(data['events'][0]['later_changes'],1)
+        self.assertNotIn('NEVER-EXPOSE',str(data))
+        self.assertNotIn('user_approved',str(data))
+        self.assertFalse(managed_reference(db,'other','2026-12-16T00:00:00+01:00')['events'])
+
+    def test_e13_new_variant_revision_never_inherits_label_via_unchanged_reference(self):
+        ref=dict(events=[event('one')])
+        old=compare({'A':result([event('one')])},ref,{})['cases'][0]
+        self.labels.save_label(old['id'],0,{'kind':'none'})
+        changed=compare({'A':result([event('one',revision='new')])},ref,self.labels.latest())
+        self.assertNotEqual(changed['cases'][0]['id'],old['id'])
+        self.assertIsNone(changed['profiles']['A']['verified']['correct']['rate'])
