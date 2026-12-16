@@ -68,9 +68,15 @@ def _spawn(sid, fd):
     # The child inherits the open lease before the launching terminal can disappear.
     if not _head() or not sys.flags.isolated:
         raise ValueError('evaluation_installed_release_required')
+    from .instance import DEV_DIRECTORY
+    # Use only the same canonical protected configuration. Do not copy arbitrary
+    # shell settings, credentials or state overrides into the detached process.
+    env = dict(HOME=str(Path.home()), PATH=os.defpath, LANG='C.UTF-8',
+               LIBRUS_CONFIG_FILE=str(Path.home()/DEV_DIRECTORY/'config.json'),
+               LIBRUS_REQUIRE_CALENDAR_PIN='1')
     subprocess.Popen([sys.executable,'-I','-B','-m','app.evaluation_cli',sid,str(fd)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     cwd='/', pass_fds=(fd,), start_new_session=True, close_fds=True)
+                     cwd='/', env=env, pass_fds=(fd,), start_new_session=True, close_fds=True)
 
 
 def launch(workspace, manifest, profiles, sid, *, spawn=_spawn, resume=False):

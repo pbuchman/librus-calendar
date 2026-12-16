@@ -43,6 +43,14 @@ def _time(value):
         return None
 
 
+def _in_period(gap, start, end):
+    def instant(text):
+        value = datetime.fromisoformat(text)
+        return value.replace(tzinfo=WARSAW) if not value.tzinfo else value
+    return ((not gap['start'] or instant(gap['start']).timestamp() < end.timestamp())
+            and (not gap['end'] or instant(gap['end']).timestamp() > start.timestamp()))
+
+
 def _visibility(source, observed_at, first):
     # A provider edit cannot prove what the original body said.
     raw = source.get('updated_at') or (source.get('published_at') if first else None)
@@ -142,6 +150,10 @@ class Archive:
         """Read only source projections; never copy live state or an entire database."""
         first = school_year_start(current.astimezone(WARSAW).date())
         with self.session() as db:
+            pending = connection.execute("SELECT value FROM settings WHERE key='evaluation_archive_error_since'").fetchone()
+            if pending and _time(pending[0]) and _time(pending[0]).timestamp() < current.timestamp():
+                gap = dict(kind='all',source_id='',reason='archive_gap',start=pending[0],end=_stamp(current))
+                db.execute('INSERT OR IGNORE INTO gaps VALUES(?,?)', (digest(gap), json.dumps(gap)))
             for row in connection.execute('''SELECT id,payload,status,learner_id,content_since,fetched_at,content_hash
                                              FROM sources ORDER BY id'''):
                 source = json.loads(row['payload'])
@@ -151,6 +163,12 @@ class Archive:
                         published and published.astimezone(WARSAW).date() < first):
                     continue
                 if row['status'] == 'retained':
+                    continue
+                if row['learner_id'] != self.learner['id']:
+                    day = observed.astimezone(WARSAW).date()
+                    gap = dict(kind=source['kind'],source_id='',reason='learner_unverified',
+                               start=str(day),end=str(day+timedelta(days=1)))
+                    db.execute('INSERT OR IGNORE INTO gaps VALUES(?,?)', (digest(gap), json.dumps(gap)))
                     continue
                 source['learner_id'] = row['learner_id']
                 if source['kind'] != 'message':
@@ -163,7 +181,8 @@ class Archive:
                     if evidence and evidence['version'] == digest(proof) and _time(evidence['stamp']) >= observed:
                         observed = _time(evidence['stamp'])
                     else:
-                        observed = current
+                        # Without an acceptance timestamp, never use the time the request started.
+                        observed = max((current,datetime.fromisoformat(utcnow())),key=lambda t:t.timestamp())
                 last = db.execute('SELECT MAX(observed) FROM versions WHERE source_id=?', (row['id'],)).fetchone()[0]
                 if not last or last <= _stamp(observed):
                     self._capture(db, source, observed)
@@ -183,8 +202,7 @@ class Archive:
             coverage = {str(start.date() + timedelta(days=i)): {kind: 0 for kind in sorted(KINDS)}
                         for i in range((end.date() - start.date()).days)}
             gaps = [json.loads(row[0]) for row in db.execute('SELECT payload FROM gaps ORDER BY id')]
-            gaps = [g for g in gaps if (not g['start'] or g['start'] < str(end.date()))
-                    and (not g['end'] or g['end'] > str(start.date()))]
+            gaps = [g for g in gaps if _in_period(g,start,end)]
             records = db.execute('SELECT * FROM versions ORDER BY visible,source_id,version')
             for row in records:
                 source = json.loads(row['payload'])
@@ -280,6 +298,9 @@ def backfill(reader, start, end, checkpoint):
         cp = {'page': 1, 'start': str(start.date()), 'seen': []}
     if cp.get('done'):
         return cp
+    observed = reader.history_learner()
+    if any((observed or {}).get(k) != archive.learner[k] for k in ('id', 'class_id')):
+        raise ValueError('evaluation_learner_mismatch')
     if cp['page'] > 1:
         head, total = reader.messages(limit=PAGE, page=1)
         if digest([head, total]) != cp['head']:
@@ -301,15 +322,20 @@ def backfill(reader, start, end, checkpoint):
             mid = str(identity)
             cp['seen'].append(mid)
             sent = _time(snippet.get('sendDate'))
-            if sent and not start.timestamp() <= sent.timestamp() < end.timestamp():
+            if not sent:
+                archive.gap('message', 'unknown_message_date', sid=source_identity('message',mid),
+                            start=str(start.date()), end=str(end.date()))
+                continue
+            if not start.timestamp() <= sent.timestamp() < end.timestamp():
                 continue
             sid = source_identity('message', mid)
             with archive.session(readonly=True) as db:
                 if db.execute('SELECT 1 FROM versions WHERE source_id=?', (sid,)).fetchone():
                     continue
-            window = dict(start=str(sent.date() if sent else start.date()),
-                          end=str(sent.date() + timedelta(days=1) if sent else end.date()))
-            if not _time(snippet.get('readDate')):
+            day = sent.astimezone(WARSAW).date()
+            window = dict(start=str(day), end=str(day + timedelta(days=1)))
+            read = _time(snippet.get('readDate'))
+            if not read or not sent.timestamp() <= read.timestamp() <= end.timestamp():
                 archive.gap('message', 'unread_risk', sid=sid, **window)
                 continue
             try:
@@ -328,6 +354,10 @@ def backfill(reader, start, end, checkpoint):
             break
         with archive.session() as db:
             archive._put(db, 'checkpoint', cp)
+    # A stable count does not prove that page boundaries stayed put.
+    head, total = reader.messages(limit=PAGE, page=1)
+    if digest([head, total]) != cp['head']:
+        raise ValueError('evaluation_page_changed')
     batch = reader.history_sources(start, end)
     if any((batch.get('learner') or {}).get(k) != archive.learner[k] for k in ('id', 'class_id')):
         raise ValueError('evaluation_learner_mismatch')
@@ -358,10 +388,17 @@ def capture_before_retention(store, current):
         archive.expire_before(school_year_start(current.astimezone(WARSAW).date()))
         with store.lock:
             archive.capture_store(store.db, current)
+            if store._setting('evaluation_archive_error_since'):
+                with store.db:
+                    store.db.execute("DELETE FROM settings WHERE key IN ('evaluation_archive_error_since',"
+                                     "'evaluation_archive_error')")
         return 'ok'
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, RuntimeError):
         try:
-            store.set_setting('evaluation_archive_error', 'archive_gap')
+            with store.lock, store.db:
+                store.db.execute("INSERT OR REPLACE INTO settings VALUES ('evaluation_archive_error','archive_gap')")
+                store.db.execute("INSERT OR IGNORE INTO settings VALUES ('evaluation_archive_error_since',?)",
+                                 (_stamp(current),))
         except sqlite3.Error:
             pass
         return 'archive_gap'

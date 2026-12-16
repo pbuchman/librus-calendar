@@ -148,3 +148,27 @@ class CommandTests(unittest.TestCase):
             self.assertGreater(len(private['cases']),0)
             self.assertGreater(len(private['cases'][0]['sources']),0)
             self.assertEqual(live.db.total_changes,before)
+
+    def test_e14_worker_uses_the_canonical_dev_profile_even_if_the_parent_selected_it_by_cli(self):
+        from app.evaluation_series import _spawn
+        from app.instance import DEV_DIRECTORY
+        from types import SimpleNamespace
+        with patch('app.evaluation_series.subprocess.Popen') as popen, patch('app.evaluation_series._head',return_value='a'*40), \
+             patch('app.evaluation_series.sys.flags',SimpleNamespace(isolated=1)), patch('pathlib.Path.home',return_value=self.home), \
+             patch.dict('os.environ',{'LIBRUS_CONFIG_FILE':str(self.home/'unrelated.json')},clear=True):
+            _spawn('a'*32,48)
+            settings = popen.call_args.kwargs
+            self.assertEqual(settings['env']['LIBRUS_CONFIG_FILE'],str(self.home/DEV_DIRECTORY/'config.json'))
+            self.assertEqual(settings['env']['LIBRUS_REQUIRE_CALENDAR_PIN'],'1')
+            self.assertEqual(settings['pass_fds'],(48,))
+            self.assertNotIn('PYTHONPATH',settings['env'])
+
+    def test_e14_sensitive_librus_exceptions_are_never_rendered_by_cli(self):
+        from app.librus_client import PocError
+        from types import SimpleNamespace
+        with patch('app.instance.load_instance',return_value=SimpleNamespace(is_dev=True)), \
+             patch('app.evaluation_cli.dispatch',side_effect=PocError('Fikcyjna nazwa wiadomości')):
+            code, output = self.call(['import','--last-days','3'])
+            self.assertEqual(code,2)
+            self.assertNotIn('Fikcyjna',output)
+            self.assertEqual(json.loads(output)['error'],'evaluation_librus_unavailable')

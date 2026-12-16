@@ -7,6 +7,9 @@ Polecenia „Postaw DEV od nowa z ostatnich 60 dni” i „Odtwórz historię od
 Nie używaj rebuild ani narzędzi resetowania, nie wskazuj czynnej bazy i nie zmieniaj Google.
 
 Użyj dokładnego interpretera PY zweryfikowanego wydania DEV i istniejącego właściciela instancji.
+W prywatnym środowisku użytkownika DEV ustaw wyłącznie w bieżącym procesie
+`LIBRUS_CONFIG_FILE="$HOME/.config/librus-calendar-dev/config.json"` oraz `LIBRUS_REQUIRE_CALENDAR_PIN=1`.
+Nie ustawiaj zmiennych nadpisujących stan ani konto. Zamiast PY użyj "$PY", a daty, DATASET i RUN podstaw z wyników poprzednich kroków.
 Przed każdą pracą sprawdź wersję i zakres zgody, związanie kalendarza i dostęp do profilu.
 Najpierw pokaż jawne granice Europe/Warsaw oraz zakres utracony, jeśli żądanie wykracza poza ten rok szkolny.
 

@@ -78,6 +78,7 @@ def parse_request(args, now):
 
 def main(args, *, config=None):
     from .instance import load_instance
+    from .librus_client import PocError
     now=datetime.now(WARSAW)
     try:
         args=parse_request(args,now)
@@ -85,6 +86,9 @@ def main(args, *, config=None):
         if not instance.is_dev:
             raise ValueError('evaluation_dev_required')
         result=dispatch(instance,args,now)
+    except PocError:
+        print(json.dumps({'status':'blocked','error':'evaluation_librus_unavailable'}))
+        return 2
     except (ValueError,RuntimeError,sqlite3.Error,OSError) as exc:
         error=getattr(exc,'code',None)
         if not error:
@@ -143,8 +147,8 @@ def _import(instance, workspace, interval, now):
         data=archive.freeze(interval.start,interval.end,choices=choices,
                             reference_id=reference_for(workspace,interval.end))
     return dict(interval.summary(),dataset_id=data['dataset_id'],versions=len(data['versions']),
-                gaps=len(data['gaps']),coverage=data['coverage'],decisions=len(choices),
-                verified_decisions=sum(f['verified'] for f in choices),reference=bool(data['reference_id']))
+                gaps=len(data['gaps']),coverage=data['coverage'],decisions=len(data['choices']),
+                verified_decisions=sum(f['verified'] for f in data['choices']),reference=bool(data['reference_id']))
 
 
 def _base(instance,binding):

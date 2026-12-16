@@ -45,6 +45,9 @@ class Reader:
                     sent_at=self.items[int(mid)]['sendDate'], original_proven=True,
                     attachments=['must_not_persist'], html='<b>must_not_persist</b>')
 
+    def history_learner(self):
+        return LEARNER
+
     def history_sources(self, start, end):
         return {'learner': LEARNER, 'sources': [source(k) for k in ('school_event', 'substitution', 'announcement')],
                 'gaps': []}
@@ -172,3 +175,53 @@ class HistoryTests(unittest.TestCase):
         self.assertFalse(m['versions'])
         self.assertEqual(len(m['prior_sources']),1)
         self.assertNotIn('wskazówka',str(m))
+
+    def test_e03_verify_learner_before_bodies_and_do_not_fetch_uncertain_read_dates(self):
+        reader = Reader()
+        reader.failure = False
+        reader.history_learner=lambda: dict(LEARNER, id='other')
+        with self.assertRaisesRegex(ValueError,'learner_mismatch'):
+            backfill(reader, START, END, self.archive)
+        self.assertEqual(reader.read,[])
+        reader.history_learner=lambda: LEARNER
+        reader.items=[dict(reader.items[0],messageId=str(n),**changes) for n,changes in enumerate((
+            {'readDate':None}, {'readDate':'2020-01-01'}, {'readDate':'2099-01-01'}, {'sendDate':None},
+            {'readDate':'2026-12-15T10:00:00+01:00'}))]
+        with simulated_time(END):
+            backfill(reader, START, END, self.archive)
+        self.assertEqual(reader.read,['4'])
+        reasons={gap['reason'] for gap in self.archive.freeze(START,END)['gaps']}
+        self.assertTrue({'unread_risk','unknown_message_date'} <= reasons)
+
+    def test_e03_moving_page_head_is_not_a_completed_scan(self):
+        reader = Reader()
+        reader.failure = False
+        pages = reader.messages
+        def messages(limit,page):
+            rows,total = pages(limit,page)
+            if page==1 and len(reader.pages)>1:
+                rows[0] = dict(rows[0],messageId='changed')
+            return rows,total
+        reader.messages=messages
+        with simulated_time(END), self.assertRaisesRegex(ValueError,'page_changed'):
+            backfill(reader,START,END,self.archive)
+        self.assertFalse(self.archive.checkpoint().get('done'))
+        reader.messages=pages
+        with simulated_time(END):
+            backfill(reader,START,END,self.archive)
+        self.assertEqual(len(reader.read),101)
+
+    def test_e03_archive_error_evidence_is_timed_and_recovered_without_losing_the_gap(self):
+        store=AppStore(self.active,config=TEST_CONFIG)
+        self.addCleanup(store.close)
+        store.ingest_sources(dict(learner=LEARNER,sources=[],complete_kinds=[]),START)
+        attach_capture(store,self.workspace)
+        instant=START+timedelta(days=4,hours=9)
+        with patch.object(Archive,'capture_store',side_effect=OSError('private details')):
+            self.assertEqual(capture_before_retention(store,instant),'archive_gap')
+        self.assertEqual(capture_before_retention(store,instant+timedelta(hours=1)),'ok')
+        gaps=self.archive.freeze(START,END)['gaps']
+        gap, = [g for g in gaps if g['reason']=='archive_gap']
+        self.assertEqual(datetime.fromisoformat(gap['start']),instant)
+        self.assertEqual(datetime.fromisoformat(gap['end']),instant+timedelta(hours=1))
+        self.assertNotIn('private details',str(gap))

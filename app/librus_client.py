@@ -276,6 +276,12 @@ class LibrusClient:
                 result['partial_fields'] = sorted(partial)
             return result
 
+    def history_learner(self):
+        # Account credentials alone don't prove which pupil is currently selected.
+        from .source_collectors import _read, parse_learner_context
+        _read(self, '/rodzic/index')
+        return parse_learner_context(_read(self, '/informacja'))
+
     def history_sources(self, start, end):
         from .source_collectors import collect_history
         return collect_history(self, start.date(), end.date())

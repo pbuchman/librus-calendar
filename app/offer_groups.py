@@ -323,7 +323,8 @@ class ProposalGroupsMixin:
             self.db.execute('UPDATE proposal_groups SET status=?,selected_proposal_id=?,revision=revision+1,updated_at=? WHERE id=?',
                 (wanted,proposal_id,stamp,row['id']))
             from .preferences import remember_group_choice
-            remember_group_choice(self, row, members, decision, proposal_id)
+            if self.evaluation_choices is None or reason not in ('exception','duplicate'):
+                remember_group_choice(self, row, members, decision, proposal_id)
             from . import activity
             if self.evaluation_choices is not None:
                 chosen = self.get_proposal(proposal_id or members[0]['id'])

@@ -112,16 +112,21 @@ class PanelTests(unittest.TestCase):
         _, other = self.panel('audit')
         self.assertNotIn('name="decline_reason"', other.get('/review').text)
         store, client = self.panel()
+        from app.preferences import preference_status
+        before=preference_status(store.db)
+        self.assertTrue(before['enabled'])
         for index, reason in enumerate(('exception','')):
             form = client.get('/review').text
             choices = re.findall(r'<form [^>]+action="(/(?:api/proposal-groups|proposals)/[^"]+)"[^>]*>(.*?)</form>', form, re.S)
-            action, block = next(row for row in choices if row[0].startswith('/api/') == (index==0))
+            action, block = next(row for row in choices if row[0].startswith('/api/') == (index==0)
+                                 and (index == 0 or store.get_proposal(row[0].split('/')[-1])['kind']=='create'))
             self.assertIn('name="decline_reason"', block)
             fields = dict(re.findall(r'name="(csrf|expected_revision)" value="([^"]+)"', block))
             fields['decision' if index==0 else 'action']='reject'
             fields['decline_reason']=reason
             result = client.post(action, data=fields, headers={'origin':'http://testserver'})
             self.assertEqual(303, result.status_code)
+            self.assertEqual(preference_status(store.db)['examples'], before['examples']+index)
         facts = ChoiceStream(store.db).choices_until(datetime.fromisoformat('2031-01-01T10:00:00+01:00'))
         self.assertEqual(sorted(x['reason'] or '' for x in facts), ['', 'exception'])
         self.assertEqual([], Labels(store.evaluation_workspace).history())

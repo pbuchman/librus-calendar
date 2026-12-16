@@ -1150,7 +1150,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             remember_decision(self, row, item, original=original)
             self.remember_canonical_decision(row['id'])
             from .preferences import remember_proposal_choice
-            remember_proposal_choice(self, row, item, decision)
+            if self.evaluation_choices is None or reason not in ('exception','duplicate'):
+                remember_proposal_choice(self, row, item, decision)
             if self.evaluation_choices is not None:
                 self.evaluation_choices.record(row, item, decision, stamp, reason)
             activity.decision(self.db, row, decision, stamp)
