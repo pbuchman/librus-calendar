@@ -276,6 +276,10 @@ class LibrusClient:
                 result['partial_fields'] = sorted(partial)
             return result
 
+    def history_sources(self, start, end):
+        from .source_collectors import collect_history
+        return collect_history(self, start.date(), end.date())
+
     def collect_sources(self, *, current=None, past_days=30, future_days=60):
         """Read the selected learner's text sources using this authenticated session."""
         from .source_collectors import collect_sources

@@ -435,6 +435,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         self.db.row_factory = sqlite3.Row
         tables = {row[0] for row in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.simulation = _simulation
+        self.evaluation_choices = self.evaluation_workspace = None
         if 'simulation_scope' in tables or _simulation is not None:
             if (not _simulation or not _simulation.startswith('simulation:')
                     or 'simulation_scope' not in tables or self.calendar_id != 'simulation'
@@ -1071,7 +1072,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             row = self.db.execute('SELECT * FROM proposals WHERE id=?', (str(proposal_id),)).fetchone()
             return review_record(self, row) if row else None
 
-    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None, expected_revision=None):
+    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None, expected_revision=None, reason=None):
         if decision not in ('approve','ignore','confirm_cancel'):
             raise ValueError('Decision must be approve, ignore, or confirm_cancel.')
         with self.lock, self.db:
@@ -1150,6 +1151,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             self.remember_canonical_decision(row['id'])
             from .preferences import remember_proposal_choice
             remember_proposal_choice(self, row, item, decision)
+            if self.evaluation_choices is not None:
+                self.evaluation_choices.record(row, item, decision, stamp, reason)
             activity.decision(self.db, row, decision, stamp)
             self.db.execute('UPDATE canonical_actions SET payload=?,status=?,updated_at=? WHERE proposal_id=?', (json.dumps(item,ensure_ascii=False),item['status'],stamp,row['id']))
             return item

@@ -268,7 +268,7 @@ class ProposalGroupsMixin:
                                      WHERE m.proposal_id=?''', (str(proposal_id),)).fetchone()
             return self._group_view(row, current)
 
-    def resolve_proposal_group(self, group_id, decision, proposal_id=None, expected_revision=None, current=None):
+    def resolve_proposal_group(self, group_id, decision, proposal_id=None, expected_revision=None, current=None, *, reason=None):
         from .core import normalize_proposal, utcnow
         from .data_admin import remember_decision
         if decision not in ('select', 'reject') or (decision == 'reject' and proposal_id is not None):
@@ -325,6 +325,9 @@ class ProposalGroupsMixin:
             from .preferences import remember_group_choice
             remember_group_choice(self, row, members, decision, proposal_id)
             from . import activity
+            if self.evaluation_choices is not None:
+                chosen = self.get_proposal(proposal_id or members[0]['id'])
+                self.evaluation_choices.record(row, chosen, decision, stamp, reason, members=members)
             activity.decision(self.db, row, decision, stamp, group=True)
             return self.get_proposal_group(row['id'], current)
 
