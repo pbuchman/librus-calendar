@@ -19,6 +19,13 @@ RESPONSES_ENDPOINT = 'https://api.openai.com/v1/responses'
 MAX_REPLY = 2_000_000
 WIRE_VERSION = 'responses-structured-v1'
 _TRANSIENT = {500, 502, 503, 504}
+# Only these closed codes from a bounded DEV error are safe to store and show.
+PROVIDER_DENIALS = frozenset({
+    'planner_insufficient_quota', 'planner_billing_hard_limit_reached', 'planner_rate_limit_exceeded',
+    'planner_credit_balance_exhausted', 'planner_organization_usage_limit_exceeded',
+    'planner_organization_spend_limit_exceeded', 'planner_project_spend_limit_exceeded',
+    'planner_api_key_spend_limit_exceeded',
+})
 _SAFE_EFFORTS = {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'}
 _LIMITS = {'minItems', 'maxItems', 'maxLength', 'minLength', 'pattern'}
 
@@ -104,7 +111,7 @@ def provider_error_code(status, raw):
     if status in {402, 429} and isinstance(raw, bytes) and len(raw) <= 8192:
         try:
             code = strict_json(raw)['error']['code']
-            if code in ('insufficient_quota', 'rate_limit_exceeded', 'billing_hard_limit_reached'):
+            if isinstance(code, str) and 'planner_' + code in PROVIDER_DENIALS:
                 return 'planner_' + code
         except (TypeError, KeyError, ValueError, UnicodeError, RecursionError):
             pass
@@ -128,7 +135,8 @@ def post_responses(url, body, headers, timeout, *, classify=False):
                     data = bytearray()
                     for block in response.iter_content(chunk_size=4096):
                         if len(data) + len(block) > 8192 or time.monotonic() > deadline:
-                            break
+                            # Never classify a parseable prefix of an incomplete response.
+                            return response.status_code, b''
                         data.extend(block)
                     code = provider_error_code(response.status_code, bytes(data))
                     raw = canonical({'error': {'code': code.removeprefix('planner_')}})

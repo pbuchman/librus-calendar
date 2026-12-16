@@ -43,6 +43,10 @@
   <p class="range">Symulacja DEV · Zmiany w tym widoku nie trafiają do Google ani do aktywnego kalendarza.</p>
 {% if not report %}
   <section class="eval-sheet">
+    {% if dev_denial %}
+      <p class="error">Ostatnia próba planowania w zwykłym DEV ({{ dev_denial.stamp|human_date }}):
+        {{ reason(dev_denial.code) }}.</p>
+    {% endif %}
     <h2>Przebiegi</h2>
     <p class="hint">Uruchamianie i wznawianie jest dostępne w Codexie. Tutaj sprawdzisz postęp i ocenisz różnice.</p>
     <ol class="eval-list">

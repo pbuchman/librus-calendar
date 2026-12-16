@@ -1120,6 +1120,11 @@ class AgendaPlanner:
                                  'section_bytes': error.section_bytes, 'source_count': error.source_count,
                                  'catalog_count': error.catalog_count, 'agenda_count': error.agenda_count}
                                 if isinstance(error, AgendaContextOverflow) else {})
+            if getattr(self.provider, 'development', False) is True and isinstance(error, RuntimeFailure):
+                from .responses_planner import PROVIDER_DENIALS
+                if isinstance(error.code, str) and error.code in PROVIDER_DENIALS:
+                    # Keep external monitoring on its existing closed vocabulary.
+                    failure_metadata['provider_denial'] = error.code
             with self.store.lock, self.store.db:
                 stamp = utcnow()
                 self.store.db.execute('INSERT INTO agenda_plans VALUES (?,?,?,?,?,?,?)',

@@ -337,3 +337,76 @@ class ProfileTests(unittest.TestCase):
                 adapter.check_admission()
         with self.assertRaises(ValueError):
             experiment_pin(base, replace(profile, model='unknown'))
+
+    def test_e10_known_denials_are_distinct_safe_and_never_resent(self):
+        from datetime import datetime, timedelta, timezone
+        from app.evaluation_replay import JournalPlanner
+        from app.evaluation_state import Workspace, create_run
+        from app.panel import EVAL_WORDS
+        from app.responses_planner import provider_error_code
+        adapter, _ = _planner(self.instance, self.store, self.binding)
+        workspace = Workspace(self.directory.parent.parent / 'evaluation', self.store.path)
+        run = create_run(workspace, dict(dataset_id='a'*64, start='2030-01-01', end='2030-01-02'), 'A')
+        guarded = JournalPlanner(run, adapter, 'A')
+        cases = ('credit_balance_exhausted', 'organization_usage_limit_exceeded',
+                 'organization_spend_limit_exceeded', 'project_spend_limit_exceeded',
+                 'api_key_spend_limit_exceeded')
+        labels = set()
+        with run.owner():
+            for i, code in enumerate(cases):
+                guarded.instant = datetime(2030, 1, 1, tzinfo=timezone.utc) + timedelta(hours=i)
+                raw = json.dumps(dict(error=dict(type='insufficient_quota', code=code,
+                                                 message='MUST_NOT_COPY'))).encode()
+                with self.subTest(code=code), patch.object(adapter, '_post', return_value=(429, raw)) as post:
+                    for _ in range(2):
+                        with self.assertRaises(RuntimeFailure) as failure:
+                            guarded.plan(self.req)
+                        self.assertEqual(failure.exception.code, 'planner_' + code)
+                    self.assertEqual(post.call_count, 1)
+                    labels.add(EVAL_WORDS[failure.exception.code])
+            with run.transaction(readonly=True) as db:
+                rows = db.execute("SELECT state,result FROM steps WHERE kind='model'").fetchall()
+                self.assertEqual(len(rows), len(cases))
+                for row in rows:
+                    self.assertEqual(row['state'], 'rejected')
+                    self.assertIsNone(json.loads(row['result'])['usage'])
+                    self.assertNotIn('MUST_NOT_COPY', row['result'])
+        self.assertEqual(len(labels), len(cases))
+        for raw in (b'{"error":{"code":"unknown_sensitive"}}',
+                    b'{"error":{"code":"credit_balance_exhausted","code":"credit_balance_exhausted"}}',
+                    b'{"error":{"code":"credit_balance_exhausted"}}' + b' '*8192,
+                    b'{"error":{"code":["credit_balance_exhausted"]}}'):
+            self.assertEqual(provider_error_code(429, raw), 'planner_http_429')
+
+    def test_e10_ordinary_dev_keeps_only_the_closed_denial_code_in_failure_metadata(self):
+        from app.agenda import AgendaPlanner
+        from test_evaluation_history import LEARNER, source, END
+        adapter, projection = _planner(self.instance, self.store, self.binding)
+        self.store.ingest_sources(dict(learner=LEARNER, sources=[source()], complete_kinds=[]), END)
+        engine = AgendaPlanner(self.store, object(), provider=adapter, projection=projection)
+        raw = b'{"error":{"code":"project_spend_limit_exceeded","message":"MUST_NOT_COPY"}}'
+        with patch('app.agenda.read_calendar', return_value={}), patch.object(adapter, '_post',
+                   return_value=(429,raw)) as post, self.assertRaises(RuntimeFailure) as failure:
+            engine.run(END)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(failure.exception.code, 'planner_project_spend_limit_exceeded')
+        row = self.store.latest_agenda_plan()
+        self.assertEqual(row['metadata'], {'provider_denial':failure.exception.code})
+        self.assertNotIn('MUST_NOT_COPY',str(row))
+
+    def test_e10_do_not_classify_truncated_body_or_read_denial_content_on_production(self):
+        from app.responses_planner import post_responses, RESPONSES_ENDPOINT
+        code = b'{"error":{"code":"credit_balance_exhausted"}}'
+        details = b'{"error":{"code":"credit_balance_exhausted","message":"MUST_NOT_COPY"}}'
+        prefix = code.ljust(4096, b' ')
+        for dev, blocks, expected in ((True, [details], code),
+                                      (True, [prefix, b' '*4096, b'junk'], b''),
+                                      (False, [details], b'')):
+            with self.subTest(dev=dev, blocks=len(blocks)), patch('app.responses_planner.requests.Session') as factory:
+                session = factory.return_value.__enter__.return_value
+                response = session.post.return_value.__enter__.return_value
+                response.status_code = 429
+                response.iter_content.return_value = iter(blocks)
+                self.assertEqual(post_responses(RESPONSES_ENDPOINT, b'{}', {}, 10, classify=dev), (429, expected))
+                self.assertEqual(session.post.call_count, 1)
+                self.assertEqual(response.iter_content.call_count, int(dev))

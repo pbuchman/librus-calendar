@@ -113,6 +113,13 @@ not proof by themselves. Do not put credentials, event text or raw provider
 responses in a receipt. A change to consent or the grant interrupts execution.
 A missing receipt fails closed. A lost response is not a retry instruction.
 
+On DEV, [documented provider denials](https://help.openai.com/en/articles/6614457-troubleshooting-api-usage-and-spend-limits)
+distinguish depleted prepaid balance, assigned usage, spending restrictions
+(organization, project or key) and request rate. The evaluation index shows
+a denial from the last ordinary plan separately from the simulations. Only
+recognized codes are kept, never provider error messages. An unspecified
+quota response does not prove which restriction applied.
+
 Reporting rates checked 2026-12-16: [Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
 [Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra).

@@ -550,7 +550,9 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
 
         @application.get('/evaluation', response_class=HTMLResponse)
         def experiments(request: Request):
-            return page(request, 'evaluation', extra=evaluation_data(request))
+            view = evaluation_data(request)
+            view['dev_denial'] = panel.latest_dev_denial(store)
+            return page(request, 'evaluation', extra=view)
 
         @application.get('/evaluation/{run_id}', response_class=HTMLResponse)
         def experiment(request: Request, run_id: str):

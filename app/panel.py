@@ -367,7 +367,12 @@ EVAL_WORDS = {
     'evaluation_launch_interrupted':'Przerwa podczas uruchamiania',
     'no_comparable_path':'Brak porównywalnej historii zmian', 'missing_origin':'Brak potwierdzonego pochodzenia',
     'conflict':'Konflikt z wyborem', 'edit_unavailable':'Nie można potwierdzić pełnej korekty',
-    'planner_insufficient_quota':'Brak dostępnej kwoty u dostawcy',
+    'planner_insufficient_quota':'Dostawca wskazał brak środków lub przekroczenie limitu',
+    'planner_credit_balance_exhausted':'Wyczerpały się przedpłacone środki organizacji',
+    'planner_organization_usage_limit_exceeded':'Osiągnięto limit użycia przydzielony organizacji przez OpenAI',
+    'planner_organization_spend_limit_exceeded':'Osiągnięto limit wydatków organizacji',
+    'planner_project_spend_limit_exceeded':'Osiągnięto limit wydatków projektu',
+    'planner_api_key_spend_limit_exceeded':'Osiągnięto limit wydatków klucza API',
     'planner_billing_hard_limit_reached':'Osiągnięto limit wydatków u dostawcy',
     'planner_rate_limit_exceeded':'Dostawca ograniczył częstotliwość żądań',
     'planner_http_429':'Dostawca odrzucił żądanie (429), bez dokładnej przyczyny',
@@ -383,6 +388,19 @@ EVAL_WORDS = {
     'missing_variant':'Brak A lub B', 'lost_coverage':'Spadek pokrycia', 'different_dataset':'Różne dane',
     'more_interventions':'Więcej próśb o decyzję', 'omission':'Pominięta decyzja',
 }
+
+
+def latest_dev_denial(store):
+    # This is the ordinary DEV planner, not a series, preview or provider response.
+    from .responses_planner import PROVIDER_DENIALS
+    with store.lock:
+        row = store.db.execute('''SELECT status,created_at,
+              CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.provider_denial') END
+            FROM agenda_plans WHERE status IN ('failed','applied')
+            ORDER BY created_at DESC,rowid DESC LIMIT 1''').fetchone()
+    if row and row[0] == 'failed' and row[2] in PROVIDER_DENIALS:
+        return dict(stamp=row[1], code=row[2])
+    return None
 
 
 class EvaluationPanel:

@@ -250,3 +250,23 @@ class PanelTests(unittest.TestCase):
         from app.panel import _gap_time
         self.assertEqual('25.10.2026, 02:27:04.25 CEST', _gap_time('2026-10-25T00:27:04.250000Z'))
         self.assertEqual('25.10.2026, 02:27:04 CET', _gap_time('2026-10-25T01:27:04Z'))
+
+    def test_e16_ordinary_dev_denial_shown_only_for_latest_real_attempt_and_known_code(self):
+        import json
+        store, client = self.panel()
+        def add(i, state, code):
+            with store.db:
+                store.db.execute("INSERT INTO agenda_plans VALUES (?,?,?,?,?,?,?)",
+                    ('demo-'+str(i), 'mock', '{}', json.dumps({'provider_denial':code}), state,
+                     f'2030-12-29T1{i}:00:00+00:00', 'analysis_failed'))
+        add(1,'failed','planner_project_spend_limit_exceeded')
+        add(2,'preview_failed','MUST_NOT_COPY')
+        result = client.get(ROOT).text
+        self.assertIn('Ostatnia próba planowania w zwykłym DEV', result)
+        self.assertIn('limit wydatków projektu', result)
+        self.assertNotIn('MUST_NOT_COPY', result)
+        self.assertNotIn('Ostatnia próba planowania w zwykłym DEV', client.get(RESULT).text)
+        add(3,'failed','MUST_NOT_COPY')
+        self.assertNotIn('MUST_NOT_COPY',client.get(ROOT).text)
+        add(4,'applied','planner_project_spend_limit_exceeded')
+        self.assertNotIn('Ostatnia próba planowania w zwykłym DEV',client.get(ROOT).text)
