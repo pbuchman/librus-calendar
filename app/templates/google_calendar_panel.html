@@ -1,4 +1,4 @@
-<section id="google-calendar" class="full-panel" aria-labelledby="google-calendar-title">
+<section id="google-calendar" class="full-panel" tabindex="-1" aria-labelledby="google-calendar-title">
 <div class="section-title"><h2 id="google-calendar-title">Kalendarz Google</h2>
 <span>{{ {'unconnected':'Niepołączony','choose':'Wybierz kalendarz','preview':('Gotowy do potwierdzenia' if google_calendar.can_confirm else 'Nie można połączyć'),'connected':'Połączony','reconnect':'Wymaga ponownego połączenia','unavailable':'Niedostępny'}.get(google_calendar.status) }}</span></div>
 {% if notice == 'google_busy' %}<p role="status">Trwa synchronizacja. Spróbuj potwierdzić kalendarz po zakończeniu bieżącego sprawdzania.</p>{% endif %}
@@ -13,7 +13,8 @@
 {% elif google_calendar.status == 'choose' %}
 {% if google_calendar.calendars %}
 <form action="/integrations/google/preview" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Wybierz kalendarz
-<select name="calendar" required><option value="" selected disabled>Wybierz z listy</option>{% for item in google_calendar.calendars %}<option value="{{ item.choice }}">{{ item.name }} · {{ item.calendar_id }}{% if item.timezone %} · {{ item.timezone }}{% endif %}{% if item.role == 'writer' %} · tylko podgląd{% endif %}</option>{% endfor %}</select></label>
+<select name="calendar" required aria-describedby="calendar-hint"><option value="" selected disabled>Wybierz z listy</option>{% for item in google_calendar.calendars %}<option value="{{ item.choice }}">{{ item.name }} · {{ item.calendar_id }}{% if item.timezone %} · {{ item.timezone }}{% endif %}{% if item.role == 'writer' %} · tylko podgląd{% endif %}</option>{% endfor %}</select></label>
+<p id="calendar-hint" class="hint">W podglądzie sprawdzisz pełną nazwę i adres przed połączeniem.</p>
 <button class="primary">Podgląd</button></form>
 {% else %}<p>Nie znaleziono zatwierdzonego kalendarza z dostępem do zapisu.</p>{% endif %}
 {% elif google_calendar.status == 'preview' %}

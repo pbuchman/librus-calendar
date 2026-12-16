@@ -560,6 +560,18 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                     return self._result("review", event_id=observed, error="event_not_owned")
                 if self._fingerprint(current) != operation["expected_fingerprint"]:
                     return self._edit_conflict(operation, current)
+                # Older frozen intents may contain creation defaults even
+                # when the approved fingerprint matches a custom reminder.
+                if (action == "update" and normalize_event(current, self.owner_email)["reminders"]
+                        != normalize_event(desired, self.owner_email)["reminders"]):
+                    return self._edit_conflict(operation, current)
+                if (action == "update" and operation.get("reviewed_create")
+                        and current["description"] != desired["description"]):
+                    from .core import calendar_description
+                    prepared = operation["reviewed_create"]["event"]["description"]
+                    content = calendar_description(current, operation["marker"], prepared)
+                    if not content.allows_replacement(desired, operation["marker"]):
+                        return self._edit_conflict(operation, current)
                 if action == "update" and self._fingerprint(current) == self._fingerprint(desired):
                     return self._reconciled(current)
                 if action == "cancel" and not self._cancel_tombstone(operation, None):

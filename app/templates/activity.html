@@ -1,0 +1,99 @@
+{% from 'activity_macros.html' import stat, timeline, fact_line with context %}
+{% set a = activity %}
+{% set slots = timeline_slots(a) %}
+<header class="page-heading">
+  <h1>Aktywność</h1>
+  <a id="refresh-activity" class="switch" href="{{ link('/activity', period=a.period, metric=a.metric) }}">Odśwież wyniki</a>
+</header>
+<nav class="filters" aria-label="Zakres historii">
+  {% for key, name in periods.items() %}
+    <a id="period-{{ key }}" href="{{ link('/activity', period=key, at=a.at if fixed_time else none, metric=a.metric) }}"
+       {% if key == a.period %}aria-current="true"{% endif %}>{{ name }}</a>
+  {% endfor %}
+</nav>
+<p class="range">Od {{ a.start|human_date }} do <time datetime="{{ a.at }}">{{ a.at|human_date }}</time>.
+  {% if fixed_time %}Wyniki dla wybranej chwili.{% endif %} Bieżąca kolejka obejmuje <a id="activity-decisions" href="/review">{{ review_count }} decyzji</a> niezależnie od okresu.</p>
+<div class="activity-layout">
+  <section class="history-panel">
+    <h2>Synchronizacje</h2>
+    <p>Każde pole obejmuje {{ {'24h':1, '7d':7, '30d':30, 'all':90}[a.period] }} {{ 'godzinę' if a.period == '24h' else 'godzin' }}. Otwórz najnowszą próbę w przedziale.</p>
+    {{ timeline(a, slots) }}
+    <div class="stats">{% for key in ('attempts', 'ok', 'partial', 'failed', 'interrupted', 'running', 'paused') %}{{ stat(a, key, category='Synchronizacje') }}{% endfor %}</div>
+    <h2>Wiadomości i pozostałe źródła</h2>
+    <p>Wynik liczy każdy materiał raz w danej kategorii. Poprawkę nowej wiadomości zobaczysz w jej historii.</p>
+    {% for kind, label in source_kinds.items() %}
+      <h3>{{ label }}</h3>
+      <div class="stats">
+        {% for suffix, text in [('new','Nowe'),('changed','Zmienione'),('processed','Przetworzone')] %}
+          {{ stat(a, kind ~ '_' ~ suffix, text, label) }}
+        {% endfor %}
+      </div>
+      {% if kind == 'message' %}
+        {% if a.counts.message_new %}
+          <div class="stats">{{ stat(a, 'message_handled_new', category=label) }}{{ stat(a, 'message_waiting', category=label) }}</div>
+        {% elif a.coverage_by_metric.message_new == 'full' %}<p>Brak nowych wiadomości.</p>{% endif %}
+      {% endif %}
+    {% endfor %}
+    <h2>Potwierdzone wpisy</h2>
+    <p>Ten sam wpis może zostać utworzony i później zmieniony.</p>
+    <div class="stats">{% for key in ('create','update','cancel','external','human_decision') %}{{ stat(a, key, category='Wpisy w kalendarzu' if key != 'human_decision' else '') }}{% endfor %}</div>
+  </section>
+  <section class="results" id="results" tabindex="-1" aria-labelledby="results-heading">
+    {% set key = a.metric or 'attempts' %}
+    <h2 id="results-heading">{{ metrics[key] }}
+      {% if a.coverage_by_metric[key] != 'unknown' or a.rows %} ({{ a.rows|length }}){% endif %}
+    </h2>
+    {% if a.coverage_by_metric[key] == 'full' %}<p>Pełny wybrany zakres.</p>
+    {% elif a.coverage_by_metric[key] == 'partial' %}<p>Częściowa historia od {{ a.since[key]|human_date }}. Brak wcześniejszych danych.</p>
+    {% else %}<p>Brak historii dla tego wyniku w wybranym okresie.</p>{% endif %}
+    {% if selected_run_id %}
+      <section id="run" class="run" tabindex="-1">
+        {% set run = a.selected_run %}
+        {% if run and not run.expired %}
+          <h3>{{ result_labels[run.result] }} od {{ run.started_at|human_date }}</h3>
+          <p>{{ triggers[run.trigger] }}{% if run.duration_seconds is number %}, {{ run.duration_seconds|round(1) }} s{% endif %}.</p>
+          {% set slot = slots|selectattr('selected')|first %}
+          {% if slot and slot.problem %}
+            <aside class="slot-context">
+              <p>Wykrzyknik oznacza, że w przedziale {{ slot.begin|human_date }} – {{ slot.end|human_date }}
+                 co najmniej jedna próba zakończyła się problemem. Liczba prób w tym przedziale wynosi {{ slot.count }}.</p>
+              {% if slot.problem.id != run.id %}
+                <a id="problem-{{ slot.problem.id|row_id }}" data-slot-problem href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.problem.id, anchor='run') }}">Zobacz ostatnią próbę z problemem · {{ slot.problem.started_at|human_date }} · {{ result_labels[slot.problem.result] }}</a>
+              {% endif %}
+              {% if slot.latest.id != run.id and slot.latest.id != slot.problem.id %}
+                <a id="latest-{{ slot.latest.id|row_id }}" data-slot-latest href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.latest.id, anchor='run') }}">Zobacz ostatnią próbę w przedziale · {{ slot.latest.started_at|human_date }} · {{ result_labels[slot.latest.result] }}</a>
+              {% endif %}
+            </aside>
+          {% endif %}
+          {% if run.outside %}<p>Próba rozpoczęła się przed początkiem wybranego okresu.</p>{% endif %}
+          {% if run.error_code %}<details><summary>Szczegóły błędu</summary><code>{{ run.error_code }}</code></details>{% endif %}
+        {% else %}<p>Brak zachowanych szczegółów tej próby w wybranym zakresie.</p>{% endif %}
+        {% if run and run.facts %}<ul class="facts">{% for fact in run.facts %}{{ fact_line(a, fact) }}{% endfor %}</ul>
+        {% elif run and run.result == 'ok' %}<p>Brak zarejestrowanych zmian.</p>{% endif %}
+        <a id="back-to-results" href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, anchor='results') }}">Wróć do wyników</a>
+      </section>
+    {% endif %}
+    <ol class="result-list">
+      {% for row in a.rows %}
+        {% if row.started_at %}
+          <li data-run-row="{{ row.id }}">
+            <a id="attempt-{{ row.id|row_id }}" href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=row.id, anchor='run') }}">
+              <time datetime="{{ row.started_at }}">{{ row.started_at|human_date }}</time>
+              <strong>{{ result_labels[row.result] }}</strong>
+            </a>
+            <p>{{ triggers[row.trigger] }}{% if row.duration_seconds is number %}, {{ row.duration_seconds|round(1) }} s{% endif %}</p>
+            {% if not row.facts and row.result == 'ok' %}<p>Brak zarejestrowanych zmian</p>{% endif %}
+          </li>
+        {% else %}
+          <li data-member="{{ loop.index }}">
+            <h3>{{ loop.index }}. {{ metrics[key] }}</h3>
+            {% set position = loop.index %}
+            <ul class="facts">{% for fact in row.facts %}{{ fact_line(a, fact, position ~ ', zdarzenie ' ~ loop.index) }}{% endfor %}</ul>
+          </li>
+        {% endif %}
+      {% else %}
+        {% if a.coverage_by_metric[key] != 'unknown' %}<li>Brak wyników w dostępnym zakresie.</li>{% endif %}
+      {% endfor %}
+    </ol>
+  </section>
+</div>

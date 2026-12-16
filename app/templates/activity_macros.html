@@ -1,0 +1,67 @@
+{% macro stat(data, key, title='', category='') %}
+  {% set amount = data.counts[key] %}
+  {% set coverage = data.coverage_by_metric[key] %}
+  {% set name = title or metrics[key] %}
+  {% set value = '—' if coverage == 'unknown' and not amount else amount %}
+  {% set boundary = 'Dane od ' ~ (data.since[key]|human_date) if coverage == 'partial' else 'Brak historii' %}
+  <a class="stat" id="metric-{{ key }}" data-metric="{{ key }}" data-coverage="{{ coverage }}"
+     aria-label="{{ name }}{% if category %}, {{ category }}{% endif %}, {{ value }}, {{ periods[data.period] }}, od {{ data.start|human_date }} do {{ data.at|human_date }}{% if coverage != 'full' %}. {{ boundary }}{% endif %}"
+     href="{{ link('/activity', period=data.period, at=data.at, metric=key, anchor='results') }}"
+     {% if data.metric == key %}aria-current="true"{% endif %}>
+    <span>{{ name }}{% if coverage != 'full' %}<small>{{ boundary }}</small>{% endif %}</span>
+    <strong>{{ value }}</strong>
+  </a>
+{% endmacro %}
+
+{% macro timeline(data, slots=none) %}
+  {% if data.runs %}
+  <div class="timeline-wrap">
+    <div class="timeline" role="group" aria-label="Oś prób od {{ data.start|human_date }} do {{ data.at|human_date }}">
+      {% for slot in slots or timeline_slots(data) %}
+        {% set run = slot.latest %}
+        {% if run %}
+          {% set label %}{{ slot.begin|human_date }} – {{ slot.end|human_date }}. Liczba prób {{ slot.count }}. {% if slot.problem %}Wystąpił problem. {% endif %}Ostatnia próba {{ run.started_at|human_date }}. {{ result_labels[run.result] }}. {{ triggers[run.trigger] }}{% endset %}
+          <a id="tick-{{ run.id|row_id }}" data-attempts="{{ slot.count }}" href="{{ link('/activity', period=data.period, at=data.at, metric='attempts', run_id=run.id, anchor='run') }}"
+             class="tick {{ 'failed' if slot.problem else run.result }}" title="{{ label }}" aria-label="{{ label }}">
+            <span aria-hidden="true">{{ '!' if slot.problem else {'running':'…', 'paused':'Ⅱ'}.get(run.result, '✓') }}</span>
+          </a>
+        {% else %}
+          <span data-attempts="0" class="tick gap" title="{{ slot.begin|human_date }} – {{ slot.end|human_date }}. Brak zarejestrowanej próby" aria-hidden="true">–</span>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+  <div class="timeline-key">
+    <time datetime="{{ data.start }}">{{ data.start|human_date }}</time>
+    <time datetime="{{ data.at }}">{{ data.at|human_date }}</time>
+  </div>
+  <p class="timeline-note">✓ Sukces · ! Przynajmniej jedna próba z problemem · – Brak próby w historii</p>
+  {% else %}<p>Brak zarejestrowanych prób w tym okresie.</p>{% endif %}
+{% endmacro %}
+
+{% macro fact_line(data, fact, position=none) %}
+  {% set target = fact_link(view, fact) %}
+  {# One fact can appear both in the selected run and in the metric results. #}
+  {% set fact_id = ('member-' if position else 'run-') ~ (fact.key|row_id) %}
+  <li class="fact" data-fact="{{ fact.kind }}">
+    <div>
+      <time datetime="{{ fact.stamp }}">{{ fact.stamp|human_date }}</time>
+      <span>{{ fact_labels.get(fact.kind, 'Wynik') }}</span>
+      {% if fact.kind == 'human_decision' %}<span>{{ decisions.get(fact.related,'zapisano decyzję') }}</span>{% endif %}
+    </div>
+    {% if target %}<a id="target-{{ fact_id }}" href="{{ target[0] }}">{{ target[1] }}</a>{% else %}<span>Brak dostępu do szczegółu</span>{% endif %}
+    {% if fact.source_kind in kinds %}
+      {% set material = view.source_by_id.get(fact.subject) %}
+      {% if material and (material.retained or material.deleted or material.version != fact.version) %}
+        <small>Treść tej wersji jest już niedostępna.</small>
+      {% endif %}
+      {% if fact.kind == 'supports' and fact.related in view.by_action %}
+        <a id="related-{{ fact_id }}" href="{{ link('/actions', fact.related, anchor='detail') }}">{{ view.by_action[fact.related].title|title_text }}</a>
+      {% endif %}
+    {% endif %}
+    {% if position and fact.run_id %}
+      <a id="attempt-{{ fact_id }}" href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}"
+         aria-label="Zobacz próbę, {{ fact_labels.get(fact.kind, 'Wynik') }} {{ fact.stamp|human_date }}, pozycja {{ position }}">Zobacz próbę</a>
+    {% endif %}
+  </li>
+{% endmacro %}

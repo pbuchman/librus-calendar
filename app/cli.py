@@ -5,9 +5,48 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from .core import AppStore
 from .config import ConfigurationError, load_config
+
+
+def sync_trigger(scheduled, unit):
+    """Attribute only a proven trigger, never an approximate wall-clock slot."""
+    if not scheduled:
+        return 'unknown'
+    if unit == 'librus-sync.timer':
+        return 'timer'
+    base = 'librus-calendar-dev-sync'
+    origins = {base + '.timer': 'timer', base + '.path': 'manual'}
+    if unit not in origins:
+        return 'unknown'
+
+    # systemd can retain a previous activation's TRIGGER_UNIT on the shared
+    # oneshot. While its start job runs, check which trigger is actually running.
+    # Missing or simultaneous signals cannot establish the origin of this run.
+    try:
+        output = subprocess.check_output(
+            ['/usr/bin/systemctl', '--system', '--no-pager', '--no-ask-password', 'show',
+             '--property=Id,Unit,LoadState,ActiveState,SubState', *origins],
+            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=2,
+            env={'LANG': 'C', 'PATH': '/usr/bin:/bin'})
+        running = []
+        for block in output.strip().split('\n\n'):
+            lines = block.splitlines()
+            row = dict(line.split('=', 1) for line in lines)
+            if (len(row) != len(lines) or row['LoadState'] != 'loaded'
+                    or row['Unit'] != base + '.service'):
+                return 'unknown'
+            origin = origins.pop(row['Id'])
+            state = (row['ActiveState'], row['SubState'])
+            if state == ('active', 'running'):
+                running.append(origin)
+            elif state not in {('active', 'waiting'), ('inactive', 'dead')}:
+                return 'unknown'
+        return running[0] if not origins and len(running) == 1 else 'unknown'
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        return 'unknown'
 
 
 def main(argv=None, *, config=None):
@@ -190,13 +229,12 @@ def main(argv=None, *, config=None):
                 result = RebuildController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                            days=args.days).run()
             else:
-                scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') in {
-                    'librus-sync.timer', 'librus-calendar-dev-sync.timer',
-                }
+                trigger = sync_trigger(getattr(args, 'scheduled', False), os.environ.get('TRIGGER_UNIT'))
                 controller = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                             max_messages=getattr(args, 'limit', 100),
                                             failure_observer=sentrybox.observe_sync_failure if sentrybox is not None else None)
-                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)
+                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run,
+                                        scheduled=trigger == 'timer', trigger=trigger)
                 sync_completed = True
                 if sentrybox is not None:
                     sentrybox.capture_sync(result, stage=getattr(controller, 'stage', None),

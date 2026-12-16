@@ -8,8 +8,10 @@ from pathlib import Path
 import sqlite3
 import stat
 import threading
+from typing import NamedTuple
 import uuid
 from zoneinfo import ZoneInfo
+from . import activity
 from .health_state import ERROR_CODES, RESULTS, STAGES, PROBE_FIELDS, probe_metadata, read_connection_state
 
 WARSAW = ZoneInfo('Europe/Warsaw')
@@ -83,9 +85,9 @@ def requires_registration(message):
     return bool(re.search(r'\b(?:zapis(?:y|ów|ach|anie|ania|ać|ac|ać)|zarejestr\w*|sign[ -]?up|registration required|requires registration|potwierdzeni\w*\s+udział\w*|potwierdzeni\w*\s+udzial\w*|zgłoszeni\w*\s+(?:na|do)\s+zaję\w*|zgloszeni\w*\s+(?:na|do)\s+zaje\w*)\b', text, re.IGNORECASE))
 
 
-def librus_title(value):
+def librus_title(value, *, limit=241):
     title = re.sub(r'^(?:\[(?:Szkoła|Librus)\]\s*)+', '', str(value or '').strip(), flags=re.IGNORECASE)
-    return '[Librus] ' + title[:241]
+    return '[Librus] ' + title[:limit]
 
 
 def synchronization_label(stamp):
@@ -95,13 +97,90 @@ def synchronization_label(stamp):
     return 'Synchronizacja rozpoczęta: ' + parsed.astimezone(WARSAW).strftime('%d.%m.%Y %H:%M:%S') + ' (Europe/Warsaw)'
 
 
-def synchronization_description(description, stamp, marker):
-    text = re.sub(r'Synchronizacja rozpoczęta:\s*\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}:\d{2}\s*\(Europe/Warsaw\)', '', str(description or ''))
-    # Connector renderers may wrap the existing ownership marker. Retain its exact
-    # identity once, last, so normal fingerprint canonicalization still applies.
+SYNC_LABEL = re.compile(r'Synchronizacja rozpoczęta:\s*\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}:\d{2}\s*\(Europe/Warsaw\)')
+SOURCE_HEADER = re.compile(r'(?im)^[^\S\n]*Źródło\s*:\s*Librus\s*,')
+
+
+# A reviewed create can carry a hand-edited readback into its corrective
+# update. Only the original attempted description is evidence of its footer.
+PREPARED_DESCRIPTION = """CASE WHEN json_extract(payload,'$.preserve_description') IS NOT 1
+    THEN COALESCE(json_extract(payload,'$.reviewed_create.event.description'),
+                  json_extract(payload,'$.event.description')) END"""
+
+
+def sync_description_parts(description, marker):
+    text = SYNC_LABEL.sub('', str(description or ''))
+    # Separate any manual addition after the marker, including a marker
+    # wrapped across lines by the Calendar renderer.
     pattern = r'\s*'.join(re.escape(char) for char in marker)
-    text = re.sub(pattern, '', text).rstrip()
+    return re.split(pattern, text) if marker else [text]
+
+
+def synchronization_description(description, stamp, marker):
+    text = ''.join(sync_description_parts(description, marker)).rstrip()
     return text + '\n' + synchronization_label(stamp) + '\n' + marker
+
+
+def calendar_content_expired(event, owner, lookup):
+    origins = {ref['source_id'] for ref in owner.get('agenda_sources') or ()}
+    for mid in {event['message_id'], owner.get('message_id')}:
+        if mid:
+            # Non-message sources have their own ID as the technical message ID.
+            origins.update((mid, source_identity('message', mid)))
+    for sid in origins:
+        source = lookup(sid)
+        if source and (source.get('deleted') or source.get('status') == 'retained'
+                       or (source.get('metadata') or {}).get('retained')):
+            return True
+    return False
+
+
+class CalendarDescription(NamedTuple):
+    text: str | None
+    note: str = ''
+
+    @property
+    def policy(self):
+        # A verified empty description is editable. Missing evidence is not.
+        return 'preserve' if self.text is None else 'replace'
+
+    def allows_replacement(self, desired, marker):
+        # A matching phrase inside the new source metadata is not a note.
+        after = calendar_description(desired, marker, desired.get('description'))
+        return self.policy == after.policy == 'replace' and self.note == after.note
+
+
+def calendar_description(snapshot, marker, prepared, *, expired=False):
+    """Compare against the exact generated footer, never the current source text.
+
+    The journal already contains the submitted description. A note can occur
+    before the sync label or on either side of the ownership marker. Do not
+    guess which lines of an edited or expired footer are safe to display.
+    """
+    if expired or snapshot.get('_content_pruned') or not isinstance(snapshot.get('description'), str):
+        return CalendarDescription(None)
+    text = snapshot['description'].replace('\r\n', '\n')
+    before, *after = sync_description_parts(text, marker)
+    reference = SYNC_LABEL.split((prepared or '').replace('\r\n', '\n'), maxsplit=1)[0].rstrip()
+    footer = SOURCE_HEADER.search(reference)
+    match = SOURCE_HEADER.search(before)
+    if match or footer:
+        if not (match and footer):
+            return CalendarDescription(None)
+        generated = reference[footer.start():]
+        observed = before[match.start():]
+        if observed != generated and not observed.startswith(generated + '\n'):
+            return CalendarDescription(None)
+        before = before[:match.start()]
+        after.insert(0, observed[len(generated):])
+    note = '\n'.join(part.strip() for part in after if part.strip())
+    visible = '\n'.join(part for part in (before.strip(), note) if part)
+    return CalendarDescription(visible, note)
+
+
+def with_calendar_note(description, marker, note):
+    # Keep the generated footer bounded by the sync label and marker last.
+    return description.removesuffix(marker) + note + '\n' + marker if note else description
 
 
 def deadline_datetime(value):
@@ -217,7 +296,10 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
     if activity_scope not in ('school', 'extracurricular', 'unknown'):
         raise ValueError('Unsupported activity scope.')
     proposal = {key: data.get(key) for key in ('kind', 'title', 'description', 'start', 'end', 'all_day', 'confidence', 'needs_review', 'review_reason', 'source_quote', 'event_id')}
-    proposal.update(kind=kind, title=str(data.get('title') or '').strip()[:250], description=str(data.get('description') or '')[:10000],
+    # Preserve the planner's title budget. Human edits allow 300 characters
+    # before the application prefix and the generated deadline label.
+    title_limit = 300 if data.get('user_approved') is True else 241
+    proposal.update(kind=kind, title=str(data.get('title') or '').strip()[:title_limit + 9], description=str(data.get('description') or '')[:10000],
                     all_day=data.get('all_day') is True, confidence=data.get('confidence', 'low'),
                     needs_review=data.get('needs_review') is True, review_reason=str(data.get('review_reason') or '')[:1000],
                     source_quote=str(data.get('source_quote') or '')[:4000], default_duration=False,
@@ -227,6 +309,8 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
     for key in ('agenda_plan_id','agenda_sources','agenda_source_versions','agenda_learner','canonical_action_id','source_id','source_hash','source_kind','provenance','recipient','recipient_basis','optional','date_certainty','action_identity','match_evidence','source_version_at','offer_identity','informational','alternative_group','alternative_group_id','alternative_group_evidence','user_rejected','deferred_unknown_operation','blocked_by_offer_group','blocked_by_group_decision','preference_decision'):
         if key in data:
             proposal[key] = data[key]
+    if kind == 'update' and proposal['user_approved'] and 'description_policy' in data:
+        proposal['description_policy'] = data['description_policy']
     if proposal.get('optional') is True:
         proposal['description'] = ('Opcjonalne. ' + proposal['description']) if not proposal['description'].startswith('Opcjonalne.') else proposal['description']
     if proposal['confidence'] not in ('high', 'medium', 'low'):
@@ -236,7 +320,7 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
         return proposal
     if not proposal['title']:
         raise ValueError('An event title is required.')
-    proposal['title'] = librus_title(proposal['title'])
+    proposal['title'] = librus_title(proposal['title'], limit=title_limit)
     due = None
     if temporal_kind == 'deadline':
         if not proposal['all_day'] or not isinstance(proposal['start'], str) or len(proposal['start']) != 10:
@@ -246,10 +330,11 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
             if due.date().isoformat() != proposal['start']:
                 raise ValueError('Deadline timestamp and calendar day do not match.')
             proposal['due_at'] = due.isoformat()
-            title = librus_title(without_deadline_title_label(str(data['title']).strip()))
+            title = librus_title(without_deadline_title_label(str(data['title']).strip()), limit=title_limit)
             label = deadline_label(due)
             suffix = ' — ' + label
-            proposal['title'] = title if label in title else title[:250 - len(suffix)].rstrip() + suffix
+            base = title if proposal['user_approved'] else title[:250 - len(suffix)]
+            proposal['title'] = title if label in title else base.rstrip() + suffix
             detail = deadline_detail(due)
             if detail not in proposal['description']:
                 proposal['description'] = (proposal['description'].rstrip() + '\n' + detail).lstrip()
@@ -261,6 +346,7 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
         start = date.fromisoformat(str(proposal['start']))
         end = start + timedelta(days=1) if temporal_kind in ('deadline', 'reminder') or not proposal['end'] else date.fromisoformat(str(proposal['end']))
         proposal['start'], proposal['end'] = start.isoformat(), end.isoformat()
+        valid_interval = end > start
         if due is not None:
             past = due.astimezone(timezone.utc) <= current.astimezone(timezone.utc)
         else:
@@ -269,11 +355,16 @@ def normalize_proposal(data, current=None, *, participation_preference=False):
         if len(str(proposal['start'])) <= 10:
             raise ValueError('A timed event requires an explicit time; choose all_day for date-only events.')
         start = as_datetime(proposal['start'])
-        end = as_datetime(proposal['end']) if proposal['end'] else start + timedelta(hours=1)
+        # Warsaw repeats an hour in autumn and skips one in spring. The
+        # default duration is elapsed time, even if the wall clocks match.
+        start_utc = start.astimezone(timezone.utc)
+        end = (as_datetime(proposal['end']) if proposal['end'] else
+               (start_utc + timedelta(hours=1)).astimezone(WARSAW))
+        valid_interval = end.astimezone(timezone.utc) > start_utc
         proposal['default_duration'] = not bool(proposal['end']) or data.get('default_duration') is True
         proposal['start'], proposal['end'] = start.isoformat(), end.isoformat()
-        past = start <= current.astimezone(WARSAW)
-    if end <= start:
+        past = start_utc <= current.astimezone(timezone.utc)
+    if not valid_interval:
         raise ValueError('Event end must be after its start.')
     if past:
         proposal.update(status='ignored', review_reason='Past date: no calendar write.')
@@ -305,13 +396,13 @@ def event_body(proposal, message, marker, synchronization_started_at=None):
     start, end = {field: proposal['start']}, {field: proposal['end']}
     if not proposal['all_day']:
         start['timeZone'] = end['timeZone'] = 'Europe/Warsaw'
-    return {'summary': librus_title(proposal['title']), 'description': synchronization_description(description + source, synchronization_started_at or utcnow(), marker), 'start': start, 'end': end,
+    return {'summary': librus_title(proposal['title'], limit=None if proposal.get('user_approved') else 241), 'description': synchronization_description(description + source, synchronization_started_at or utcnow(), marker), 'start': start, 'end': end,
             'reminders': {'useDefault': False, 'overrides': [{'method': 'popup', 'minutes': value} for value in ([360] if proposal['all_day'] else [1440, 60])]},
             }
 
 
 from .offer_groups import GROUP_SCHEMA, ProposalGroupsMixin
-from .source_store import SourceStoreMixin
+from .source_store import SourceStoreMixin, source_identity
 
 
 class AppStore(SourceStoreMixin, ProposalGroupsMixin):
@@ -417,6 +508,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     self.db.execute('UPDATE operations SET payload=? WHERE id=?', (json.dumps(payload, ensure_ascii=False), row['id']))
 
             self._initialize_sources()
+            activity.install(self.db, utcnow())
             from .collection_gaps import ensure_schema
             ensure_schema(self.db)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('agenda_engine','simple-agenda')")
@@ -454,7 +546,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 if own_snapshot:
                     self.db.rollback()
 
-    def start_sync_run(self):
+    def start_sync_run(self, *, trigger='unknown', preview=False):
         """Only called under sync.lock, so older running rows are abandoned workers."""
         stamp = utcnow()
         with self.lock, self.db:
@@ -474,6 +566,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             self.db.execute('DELETE FROM sync_runs WHERE started_at<? AND finished_at IS NOT NULL', (cutoff,))
             run_id = uuid.uuid4().hex
             self.db.execute("INSERT INTO sync_runs(id,started_at,stage,result) VALUES (?,?,'starting','running')", (run_id, stamp))
+            activity.start(self.db, run_id, trigger, preview, cutoff)
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('last_sync',?)", (stamp,))
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('sync_requested_at','')")
             return run_id
@@ -654,7 +747,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     if not self._can_relink_pending_approval(self._proposal(proposal)):
                         self.db.execute("UPDATE proposals SET status='ignored',updated_at=?,pending_since=NULL WHERE id=?", (utcnow(), proposal['id']))
                 self.db.execute("UPDATE operations SET status='review',last_error=?,updated_at=? WHERE proposal_id IN (SELECT id FROM proposals WHERE message_id=?) AND status='pending'", (MESSAGE_RELINK_REQUIRED, utcnow(), message_id))
-            self._mirror_message_source(self.db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone())
+            self._mirror_message_source(self.db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone(),
+                                        observed=True)
         return changed
 
     def fail_message(self, message_id, stage, error):
@@ -812,8 +906,10 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             rows = self.db.execute(sql, (limit,)).fetchall()
             return [{**dict(row), 'snapshot': json.loads(row['snapshot'])} for row in rows]
 
-    def _rebase_reviewed_conflict(self, item):
-        review = self.db.execute("SELECT payload,result FROM operations WHERE proposal_id=? AND status='review'", (item['id'],)).fetchone()
+    def _reviewed_conflict(self, item):
+        """Read and verify the exact observation used for both comparison and approval."""
+        review = self.db.execute("SELECT payload,result,updated_at FROM operations WHERE proposal_id=? AND status='review'",
+                                 (item['id'],)).fetchone()
         if not review or not review['result']:
             return
         result = json.loads(review['result'])
@@ -833,6 +929,55 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         fingerprint = event_fingerprint(snapshot, owner_email=self.config.calendar_owner)
         if result.get('fingerprint') != fingerprint:
             raise ValueError('The reviewed calendar fingerprint is invalid; approval rejected.')
+        return snapshot, fingerprint, review['updated_at']
+
+    def _calendar_source(self, sid):
+        source = self.get_source(sid)
+        if source and source['kind'] == 'message' and self.db.execute(
+                "SELECT 1 FROM messages WHERE id=? AND status='retained'", (source['upstream_id'],)).fetchone():
+            return {'status': 'retained'}
+        return source
+
+    def _calendar_description(self, event, observed=None):
+        baseline = event['snapshot']
+        if isinstance(baseline, str):
+            baseline = json.loads(baseline)
+        owner = self.get_proposal(event['proposal_id']) or {}
+        expired = baseline.get('_content_pruned') or calendar_content_expired(event, owner, self._calendar_source)
+        row = self.db.execute(f"SELECT {PREPARED_DESCRIPTION} FROM operations WHERE proposal_id=?",
+                              (event['proposal_id'],)).fetchone()
+        return calendar_description(observed or baseline, event['marker'], row[0] if row else None, expired=expired)
+
+    def _safe_queued_description(self, operation):
+        # The preimage fingerprint proves what was read, not which parts of
+        # that description an older writer intended to send back. Use the
+        # original owner's journal while the claim still holds its lock.
+        prior = operation.get('prior_snapshot') or {}
+        desired = operation.get('event') or {}
+        if desired.get('description') == prior.get('description'):
+            return True
+        if operation.get('preserve_description'):
+            return False
+        event = self.db.execute("SELECT * FROM events WHERE id=? AND calendar_id=? AND state='active'",
+                                (operation['event_id'], self.calendar_id)).fetchone()
+        if not event or event['marker'] != operation['marker']:
+            return False
+        content = self._calendar_description(event, prior)
+        return content.allows_replacement(desired, event['marker'])
+
+    def _rebase_reviewed_conflict(self, item):
+        observed = self._reviewed_conflict(item)
+        if not observed:
+            return
+        snapshot, fingerprint, _ = observed
+        target_id = item['event_id']
+        if item['kind'] == 'update':
+            # A recorded write gives us a boundary we can verify. If the
+            # footer changed or expired, do not rebase on hidden content.
+            event = self.db.execute("SELECT e.* FROM events e JOIN operations o ON o.proposal_id=e.proposal_id "
+                                    "WHERE e.id=? AND e.calendar_id=?", (target_id, self.calendar_id)).fetchone()
+            if event and self._calendar_description(event, snapshot).policy == 'preserve':
+                raise ValueError('Cannot safely distinguish the Calendar note from source metadata.')
         # Explicit user approval accepts this verified snapshot as the new baseline.
         # Runtime must fetch again and compare before writing; later edits still conflict.
         self.db.execute('UPDATE events SET snapshot=?,fingerprint=?,updated_at=? WHERE id=? AND calendar_id=?',
@@ -882,13 +1027,22 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         # transition is not a user edit to the Calendar description.
         before = event_body({**original, 'user_approved': item['user_approved']}, source, marker, stamp)
         after = event_body(item, source, marker, stamp)
-        fields = {field for field in ('summary', 'description', 'start', 'end') if before[field] != after[field]}
+        fields = {field for field in ('summary', 'start', 'end') if before[field] != after[field]}
+        if original.get('description') != item.get('description'):
+            fields.add('description')
         # Keep corrections already approved if a later remote edit interrupts the update.
         fields.update(operation.get('approved_fields', ()))
+        if 'description' in fields:
+            prepared = (history or operation)['event']['description']
+            content = calendar_description(snapshot, marker, prepared)
+            if content.policy == 'preserve':
+                raise ValueError('Cannot safely distinguish the Calendar note from source metadata.')
+            after['description'] = with_calendar_note(after['description'], marker, content.note)
         body.update({field: after[field] for field in fields})
         start, end = body['start'], body['end']
         date_field = 'date' if 'date' in start else 'dateTime'
-        if date_field not in start or date_field not in end or as_datetime(end[date_field]) <= as_datetime(start[date_field]):
+        if (date_field not in start or date_field not in end
+                or as_datetime(end[date_field]).astimezone(timezone.utc) <= as_datetime(start[date_field]).astimezone(timezone.utc)):
             raise ValueError('The reviewed Calendar interval requires an explicit start and end correction.')
         history = history or {'event': operation['event'], 'result': result}
         operation.update(action='update', event_id=event_id, expected_fingerprint=result['fingerprint'],
@@ -900,7 +1054,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         item.update(kind='update', event_id=event_id)
         return True
 
-    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None):
+    def review_snapshot(self, proposal_id):
+        from .review_form import review_record
+        with self.lock, self._group_snapshot():
+            row = self.db.execute('SELECT * FROM proposals WHERE id=?', (str(proposal_id),)).fetchone()
+            return review_record(self, row) if row else None
+
+    def resolve_proposal(self, proposal_id, decision, patch=None, *, current=None, expected_revision=None):
         if decision not in ('approve','ignore','confirm_cancel'):
             raise ValueError('Decision must be approve, ignore, or confirm_cancel.')
         with self.lock, self.db:
@@ -908,6 +1068,9 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             # waiting writer could restore a stale pre-supersession payload.
             self.db.execute('BEGIN IMMEDIATE')
             row = self.db.execute('SELECT * FROM proposals WHERE id=?', (str(proposal_id),)).fetchone()
+            if expected_revision is not None:
+                from .review_form import check_revision, review_record
+                check_revision(review_record(self, row) if row else None, expected_revision)
             if not row:
                 raise ValueError('Unknown proposal.')
             if json.loads(row['payload']).get('blocked_by_offer_group') and decision != 'ignore':
@@ -951,13 +1114,20 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     item['deletion_approved'] = True
                 item.update(confidence='high', needs_review=False, review_reason='', user_approved=True)
                 item = {**normalize_proposal(item, current), 'id': row['id'], 'message_id': row['message_id']}
+                if expected_revision is not None and item['status'] == 'ignored':
+                    from .review_form import PastReview
+                    raise PastReview()
                 edited_fields = patch.keys() | {'default_duration'} if 'end' in patch else patch.keys()
                 item['user_edited'] = item['user_edited'] or any(
                     item.get(field) != original.get(field) for field in edited_fields)
                 if not self._approve_reviewed_create(original, item):
-                    if item['kind'] == 'update' and not self.db.execute('SELECT 1 FROM events WHERE id=? AND calendar_id=?', (item.get('event_id'), self.calendar_id)).fetchone():
-                        raise ValueError('Target event is not app-owned.')
                     self._rebase_reviewed_conflict(item)
+                    if item['kind'] == 'update':
+                        event = self.db.execute('SELECT * FROM events WHERE id=? AND calendar_id=?',
+                                                (item.get('event_id'), self.calendar_id)).fetchone()
+                        if not event:
+                            raise ValueError('Target event is not app-owned.')
+                        item['description_policy'] = self._calendar_description(event).policy
                     # Definitely unwritten work can be rebuilt from the new proposal.
                     self.db.execute("DELETE FROM operations WHERE proposal_id=? AND status IN ('pending','review')", (row['id'],))
             stamp = utcnow()
@@ -969,6 +1139,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
             self.remember_canonical_decision(row['id'])
             from .preferences import remember_proposal_choice
             remember_proposal_choice(self, row, item, decision)
+            activity.decision(self.db, row, decision, stamp)
             self.db.execute('UPDATE canonical_actions SET payload=?,status=?,updated_at=? WHERE proposal_id=?', (json.dumps(item,ensure_ascii=False),item['status'],stamp,row['id']))
             return item
 
@@ -1091,15 +1262,44 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     # merely because a different operation changes the event.
                     marker = event['marker']
                 body = event_body(item, message, marker, synchronization_started_at)
-                if (direct_calendar and item['kind'] == 'update' and event
-                        and isinstance(event['snapshot'].get('location'), str) and event['snapshot']['location']):
-                    body['location'] = event['snapshot']['location']  # no planner-authorized location changes
+                preserve_description = False
+                if item['kind'] == 'update':
+                    content = self._calendar_description(event)
+                    if item.get('description_policy', content.policy) != content.policy:
+                        # A source can expire or reappear after the form was
+                        # accepted. Never silently change the approved scope.
+                        self._review_unwritten_locked(item, 'description_policy_changed')
+                        continue
+                    if content.policy == 'preserve':
+                        # Imported and compacted events can still change time.
+                        # Keep the entire description when its boundaries are unknown.
+                        preserve_description = True
+                        previous = event['snapshot'].get('description') or ''
+                        if direct_calendar:
+                            body['description'] = previous or marker
+                        else:
+                            # The legacy connector requires the new operation's marker.
+                            text = ''.join(sync_description_parts(previous, event['marker']))
+                            body['description'] = synchronization_description(text, synchronization_started_at, marker)
+                    elif content.note:
+                        body['description'] = with_calendar_note(body['description'], marker, content.note)
+                    # The decision form cannot authorize a reminder change.
+                    # Defaults in event_body apply only to a new entry.
+                    settings = event['snapshot'].get('reminders')
+                    if isinstance(settings, dict):
+                        body['reminders'] = dict(settings)
+                        if 'use_default' in settings:
+                            body['reminders']['useDefault'] = body['reminders'].pop('use_default')
+                    if direct_calendar and isinstance(event['snapshot'].get('location'), str) and event['snapshot']['location']:
+                        body['location'] = event['snapshot']['location']  # no planner-authorized location changes
                 operation = {'operation_id': operation_id, 'proposal_id': item['id'], 'message_id': item['message_id'],
                              'action': item['kind'], 'calendar_id': self.calendar_id, 'marker': marker, 'event_id': item.get('event_id'),
                              'expected_fingerprint': event.get('fingerprint') if event else None, 'event': body, 'source_message_ids': [item['message_id']],
                              **({'source_ids': [r[0] for r in self.db.execute("SELECT source_id FROM action_sources WHERE action_id=? AND relation NOT IN ('corroborates_unverified_recipient','expired_unverified_fact','retains_closed_offer_decision')",(item['canonical_action_id'],))]} if item.get('canonical_action_id') else {}),
                              'deletion_approved': item.get('deletion_approved') is True,
                              'synchronization_started_at': synchronization_started_at}
+                if preserve_description:
+                    operation['preserve_description'] = True
                 if direct_calendar:
                     operation['transport_contract'] = 'google-rest-v1'
                 if direct_calendar and item['kind'] == 'create':
@@ -1243,6 +1443,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 self._review_unwritten_locked(item, reason)
                 selected('human_authority_review', 'review')
                 return False
+            # A corrective update of a reviewed create carries its own
+            # original receipt. The writer checks it against the live event.
+            if (operation['action'] == 'update' and operation.get('transport_contract') == 'google-rest-v1'
+                    and not operation.get('reviewed_create') and not self._safe_queued_description(operation)):
+                self._review_unwritten_locked(item, 'queued_description_conflict')
+                selected('human_authority_review', 'review')
+                return False
             if self._setting('writes_paused', 'true') == 'true':
                 selected('writes_paused')
                 return False
@@ -1287,6 +1494,11 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                     or has_external_attendees(snapshot, self.config.calendar_owner)
                     or event_fingerprint(snapshot, self.config.calendar_owner) != operation.get('expected_fingerprint')):
                 raise ValueError('Hydration lacks the exact unchanged owned baseline.')
+            if action == 'update':
+                if operation.get('preserve_description'):
+                    operation['event']['description'] = snapshot['description']
+                if 'reminders' in snapshot:
+                    operation['event']['reminders'] = snapshot['reminders']
             operation.update(prior_snapshot=snapshot, prior_fingerprint=operation['expected_fingerprint'])
             self.db.execute('UPDATE operations SET payload=?,updated_at=? WHERE id=?',
                             (json.dumps(operation, ensure_ascii=False), utcnow(), operation_id))
@@ -1379,6 +1591,8 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
                 snapshot = result['snapshot']
                 self.db.execute('INSERT INTO events(id,calendar_id,message_id,proposal_id,snapshot,fingerprint,marker,updated_at,state) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET proposal_id=excluded.proposal_id,snapshot=excluded.snapshot,fingerprint=excluded.fingerprint,marker=excluded.marker,updated_at=excluded.updated_at,state=excluded.state',
                                 (str(result['event_id']), self.calendar_id, operation['message_id'], operation['proposal_id'], json.dumps(snapshot, ensure_ascii=False), result.get('fingerprint') or digest(snapshot), owned_marker, utcnow(), 'cancelled' if operation['action'] == 'cancel' else 'active'))
+                if row['status'] != 'applied':
+                    activity.confirmed(self.db, operation, str(result['event_id']), utcnow())
                 self.db.execute("UPDATE proposals SET status='applied',updated_at=?,pending_since=NULL WHERE id=?", (utcnow(), operation['proposal_id']))
                 decision_row = self.db.execute('SELECT * FROM proposals WHERE id=?', (operation['proposal_id'],)).fetchone()
                 if decision_row:

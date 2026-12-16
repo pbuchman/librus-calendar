@@ -1,5 +1,5 @@
 """Offline smoke of the ordinary direct worker, from source to a durable Calendar effect."""
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from datetime import datetime, timedelta
 from functools import partial
 from hashlib import sha256
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,6 +26,7 @@ from app.sync import SyncController
 from test_agenda import action, item, plan
 from test_google_calendar import CALENDAR, OWNER, TOKEN, Wire, resource
 from test_instance import approved_profile, private_json
+from test_support import secondary_triggers
 
 
 class FictionalLibrus:
@@ -212,18 +214,31 @@ class DirectWorkerTests(unittest.TestCase):
             self.assertEqual((resume_code, resume['writes_paused']), (0, False), resume)
             self.assertTrue(self.calendar.calls)
             self.assertTrue(all(call[0] == 'GET' for call in self.calendar.calls))
-            code, first = invoke('sync', '--scheduled')
+            with patch('subprocess.check_output', return_value=secondary_triggers('running', 'dead')):
+                code, first = invoke('sync', '--scheduled')
             self.assertEqual((code, first.get('status'), first.get('analyzed'), first.get('calendar_writes')),
                              (0, 'ok', 1, 1), first)
             boundary = len(self.calendar.calls)
-            code, repeat = invoke('sync', '--scheduled')
+            # The manager retained the first timer's TRIGGER_UNIT on the path launch.
+            with closing(AppStore(config=instance.config)) as panel:
+                panel.request_sync()
+            with patch('subprocess.check_output', return_value=secondary_triggers('waiting', 'running')):
+                code, repeat = invoke('sync', '--scheduled')
             self.assertEqual((code, repeat.get('status'), repeat.get('analyzed'), repeat.get('calendar_writes')),
                              (0, 'ok', 0, 0), repeat)
+            with patch('subprocess.check_output', side_effect=subprocess.TimeoutExpired('systemctl', 2)):
+                code, missed = invoke('sync', '--scheduled')
+            self.assertEqual((code, missed['status'], missed['calendar_writes']), (0, 'ok', 0))
+            with (patch.dict(os.environ, {'TRIGGER_UNIT': 'librus-sync.timer'}),
+                  patch('subprocess.check_output', side_effect=AssertionError('unexpected system manager read'))):
+                code, primary = invoke('sync', '--scheduled')
+            self.assertEqual((code, primary['status'], primary['calendar_writes']), (0, 'ok', 0))
             pause_code, paused = invoke('pause-writes')
             self.assertEqual((pause_code, paused['writes_paused']), (0, True), paused)
-            code, paused_run = invoke('sync', '--scheduled')
+            with patch('subprocess.check_output', return_value=secondary_triggers('running', 'running')):
+                code, paused_run = invoke('sync', '--scheduled')
             self.assertEqual((code, paused_run.get('status'), paused_run.get('calendar_writes')), (0, 'paused', 0), paused_run)
-        self.assertEqual(self.source.collections, 3)
+        self.assertEqual(self.source.collections, 5)
         self.assertEqual((len(self.openai), len(self.calendar.writes)), (1, 1))
         self.assertTrue(self.calendar.calls[boundary:])
         self.assertTrue(all(call[0] == 'GET' for call in self.calendar.calls[boundary:]))
@@ -231,7 +246,11 @@ class DirectWorkerTests(unittest.TestCase):
         self.store = AppStore(config=instance.config)
         self.assert_owned_effect()
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM agenda_processed_sources').fetchone()[0], 1)
-        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM collection_gap_runs WHERE finished = 1').fetchone()[0], 3)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM collection_gap_runs WHERE finished = 1').fetchone()[0], 5)
+        self.assertFalse(self.store.status()['sync_requested_at'])
+        self.assertEqual(dict(self.store.db.execute('SELECT run_id,trigger FROM activity_runs')),
+                         {first['run_id']: 'timer', repeat['run_id']: 'manual',
+                          missed['run_id']: 'unknown', primary['run_id']: 'timer', paused_run['run_id']: 'unknown'})
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM settings WHERE key LIKE 'responses_budget_total_v1:%'").fetchone()[0], 1)
 
     def test_accepted_timeout_reconciles_using_get_after_restart(self):
@@ -251,10 +270,16 @@ class DirectWorkerTests(unittest.TestCase):
         self.assert_owned_effect()
 
     def test_reviewed_create_correction_keeps_exact_owner_and_no_second_create(self):
+        from app.agenda_view import read_agenda
+
+        note = 'Wejście od strony parku.'
+
         def insert_with_owner_edit(method, _path, _query, data):
             self.assertEqual(method, 'POST')
             eid = data['id']
-            self.calendar.events[eid] = resource(eid, data, summary='Manual title', location='Room 12')
+            description = data['description'].replace('\nSynchronizacja rozpoczęta:', '\n' + note + '\nSynchronizacja rozpoczęta:')
+            self.calendar.events[eid] = resource(eid, data, summary='Manual title', location='Room 12',
+                                                  description=description)
             return 200, {'id': eid}
         self.calendar.on_write = insert_with_owner_edit
         first = self.run_worker()
@@ -283,6 +308,10 @@ class DirectWorkerTests(unittest.TestCase):
         event, = self.store.list_events()
         self.assertEqual((event['snapshot']['summary'], event['snapshot']['location']), ('Manual title', 'Room 12'))
         self.assertEqual(event['snapshot']['start'], {'date': moved.isoformat()})
+        self.assertEqual(event['snapshot']['description'].count(note), 1)
+        view = read_agenda(self.store, at=self.now)
+        case = view['by_action'][view['by_event'][eid]]
+        self.assertIn(note, case['current']['description'])
         self.assertEqual([call[0] for call in self.calendar.writes], ['POST', 'PATCH'])
 
     def test_metadata_refresh_freezes_owned_preimage_and_edits_exact_target(self):
@@ -339,10 +368,16 @@ class DirectWorkerTests(unittest.TestCase):
         event, = self.store.list_events()
         eid, marker = event['id'], event['marker']
         remote = resource(eid, self.calendar.events[eid], location='Keep room')
+        remote['description'] = remote['description'].replace(
+            '\nSynchronizacja rozpoczęta:', '\nZachowaj ten dopisek.\nSynchronizacja rozpoczęta:')
+        self.assertIn('Zachowaj ten dopisek.', remote['description'])
+        remote['reminders'] = {'useDefault': False, 'overrides': [{'method': 'popup', 'minutes': 15}]}
+        compact = minimal_snapshot(remote, marker)
+        compact.pop('reminders')  # An older projection can lack reminder settings.
         self.calendar.events[eid] = remote
         with self.store.db:
             self.store.db.execute('UPDATE events SET snapshot=?,fingerprint=? WHERE id=?',
-                                  (json.dumps(minimal_snapshot(remote, marker)), event_fingerprint(remote, owner_email=OWNER), eid))
+                                  (json.dumps(compact), event_fingerprint(remote, owner_email=OWNER), eid))
         today = self.due + timedelta(days=1)
         item, = self.store.save_proposals('example-message-1', [proposal(kind='update', event_id=eid,
             start=today.isoformat(), title='Skorygowany termin', all_day=True, needs_review=True,
@@ -365,6 +400,8 @@ class DirectWorkerTests(unittest.TestCase):
             run = SyncController(self.store, self.source, BoundRuntime(self.reader, self.writer)).run(current=self.now)
         self.assertEqual((run['status'], run['calendar_writes']), ('ok', 1), run)
         self.assertEqual(self.calendar.events[eid]['location'], 'Keep room')
+        self.assertEqual(self.calendar.events[eid]['description'], remote['description'])
+        self.assertEqual(self.calendar.events[eid]['reminders'], remote['reminders'])
         self.assertIn(marker, self.calendar.events[eid]['description'])
         self.assertEqual(self.calendar.events[eid]['start'], {'date': today.isoformat()})
         op, = self.store.db.execute("SELECT payload FROM operations WHERE json_extract(payload,'$.action')='update'").fetchall()

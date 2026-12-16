@@ -100,7 +100,7 @@ class ReviewFormTests(unittest.TestCase):
                     due_at=day + ('T16:30:00+02:00' if day[5:7] == '03' else 'T16:30:00+01:00'),
                 )
                 response = self.submit(client, endpoint, {**fields, 'due_time': '02:30'})
-                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.status_code, 422)
                 self.assertEqual(store.list_proposals(), [before])
                 self.assertEqual(store.queue_operations(NOW), [])
 
@@ -121,7 +121,7 @@ class ReviewFormTests(unittest.TestCase):
     def test_unchanged_rendered_form_preserves_default_duration_and_decision(self):
         store, client, before, endpoint, fields = self.prepare_form()
         self.assertTrue(before['default_duration'])
-        self.assertEqual(fields['end'], '2030-11-10T10:00:00+01:00')
+        self.assertEqual((fields['end'], fields['end_time']), ('2030-11-10', '10:00'))
         response = self.submit(client, endpoint, fields)
         self.assertEqual(response.status_code, 303)
         saved, = store.list_proposals()
@@ -138,7 +138,7 @@ class ReviewFormTests(unittest.TestCase):
     def test_equivalent_title_and_times_are_not_manual_edits(self):
         store, client, _, endpoint, fields = self.prepare_form()
         response = self.submit(client, endpoint, {**fields, 'title': 'Wycieczka',
-                               'start': '2030-11-10T08:00Z', 'end': '2030-11-10T09:00Z'})
+                               'start_time': '09:00:00', 'end_time': '10:00:00'})
         self.assertEqual(response.status_code, 303)
         saved, = store.list_proposals()
         self.assertFalse(saved['user_edited'])
@@ -146,7 +146,7 @@ class ReviewFormTests(unittest.TestCase):
 
     def test_submitted_end_edit_replaces_default_and_counts_as_manual(self):
         store, client, _, endpoint, fields = self.prepare_form()
-        response = self.submit(client, endpoint, {**fields, 'end': '2030-11-10T10:30:00+01:00'})
+        response = self.submit(client, endpoint, {**fields, 'end_time': '10:30'})
         self.assertEqual(response.status_code, 303)
         saved, = store.list_proposals()
         self.assertEqual(saved['end'], '2030-11-10T10:30:00+01:00')
@@ -161,9 +161,9 @@ class ReviewFormTests(unittest.TestCase):
             with self.subTest(clear=clear):
                 store, client, _, endpoint, fields = self.prepare_form(end=explicit_end)
                 if clear:
-                    fields['end'] = ''
+                    fields['end'] = fields['end_time'] = ''
                 else:
-                    del fields['end']
+                    del fields['end'], fields['end_time']
                 response = self.submit(client, endpoint, fields)
                 self.assertEqual(response.status_code, 303)
                 saved, = store.list_proposals()
@@ -177,9 +177,37 @@ class ReviewFormTests(unittest.TestCase):
                 if clear:
                     self.assertNotIn('wiadomość nie podaje końca', queued['event']['description'])
 
+    def test_empty_end_uses_elapsed_hour_across_warsaw_clock_changes(self):
+        for start, expected in (('2030-03-31T01:30:00+01:00', '2030-03-31T03:30:00+02:00'),
+                                ('2030-10-27T02:30:00+02:00', '2030-10-27T02:30:00+01:00'),
+                                ('2030-10-27T02:30:00+01:00', '2030-10-27T03:30:00+01:00')):
+            with self.subTest(start=start):
+                store, client, _, endpoint, fields = self.prepare_form(start=start, end=start.replace(':30:', ':45:'))
+                response = self.submit(client, endpoint, {**fields, 'end': '', 'end_time': ''})
+                self.assertEqual(response.status_code, 303)
+                saved, = store.list_proposals()
+                queued, = store.queue_operations(NOW, direct_calendar=True)
+                first, last = (queued['event'][field]['dateTime'] for field in ('start', 'end'))
+                duration = datetime.fromisoformat(last) - datetime.fromisoformat(first)
+                self.assertEqual(duration.total_seconds(), 3600)
+                self.assertEqual((first, last), (start, expected))
+                self.assertEqual(saved['end'], expected)
+                self.assertIn('60 minut', queued['event']['description'])
+
+    def test_empty_all_day_end_still_uses_the_next_civil_day(self):
+        for start, expected in (('2030-03-31', '2030-04-01'), ('2030-10-27', '2030-10-28')):
+            with self.subTest(start=start):
+                store, client, _, endpoint, fields = self.prepare_form(start=start, end='2030-10-29', all_day=True)
+                response = self.submit(client, endpoint, {**fields, 'end': '', 'end_time': ''})
+                self.assertEqual(response.status_code, 303)
+                queued, = store.queue_operations(NOW, direct_calendar=True)
+                self.assertEqual(queued['event']['start'], {'date': start})
+                self.assertEqual(queued['event']['end'], {'date': expected})
+                self.assertNotIn('60 minut', queued['event']['description'])
+
     def test_moving_start_alone_recalculates_the_inferred_end(self):
         store, client, _, endpoint, fields = self.prepare_form()
-        response = self.submit(client, endpoint, {**fields, 'start': '2030-11-10T11:15:00+01:00'})
+        response = self.submit(client, endpoint, {**fields, 'start_time': '11:15'})
         self.assertEqual(response.status_code, 303)
         saved, = store.list_proposals()
         self.assertTrue(saved['user_edited'])
