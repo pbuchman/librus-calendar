@@ -238,3 +238,39 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(datetime.fromisoformat(gap['start']),instant)
         self.assertEqual(datetime.fromisoformat(gap['end']),instant+timedelta(hours=1))
         self.assertNotIn('private details',str(gap))
+
+    def test_e03_report_only_the_intersection_of_archived_gaps_and_requested_dates(self):
+        a = self.archive
+        start = END - timedelta(days=15)
+        a.gap('announcement', 'list_gap', start='2026-09-01', end='2026-12-17')
+        a.gap('message', 'archive_gap', start='2026-11-30', end='2026-12-02T10:27:04+01:00')
+        a.gap('message', 'before', start='2026-11-30', end='2026-12-01')
+        a.gap('message', 'after', start='2026-12-16', end='2026-12-17')
+        gaps = {g['reason']:g for g in a.freeze(start,END)['gaps']}
+        self.assertEqual({'archive_gap','list_gap'}, set(gaps))
+        for gap in gaps.values():
+            self.assertEqual(datetime.fromisoformat(gap['start']), start)
+        self.assertEqual(datetime.fromisoformat(gaps['list_gap']['end']), END)
+        self.assertEqual(gaps['archive_gap']['end'], '2026-12-02T10:27:04+01:00')
+        # A partial report must not shorten the permanent evidence.
+        full = next(g for g in a.freeze(START,END)['gaps'] if g['reason']=='list_gap')
+        self.assertEqual(datetime.fromisoformat(full['start']), START)
+
+    def test_e04_missing_publication_never_uses_the_event_as_evidence_of_availability(self):
+        a = self.archive
+        start = END - timedelta(days=15)
+        for i, event, seen in [(1,'2026-12-05',END + timedelta(days=1)),
+                               (2,'2026-12-07',start + timedelta(days=1)),
+                               (3,'2026-12-22',END + timedelta(days=3))]:
+            a.capture_version(source('school_event', upstream_id='late-'+str(i), published_at=None,
+                                     metadata={'event_start':event}), seen)
+        data = a.freeze(start,END)
+        version, = data['versions']
+        self.assertEqual(version['source']['upstream_id'], 'late-2')
+        self.assertEqual(datetime.fromisoformat(version['visible_at']), start + timedelta(days=1))
+        gaps = data['gaps']
+        self.assertEqual(2,len(gaps))
+        self.assertTrue(all(g['kind']=='school_event' and g['reason']=='unknown_publication'
+                            and datetime.fromisoformat(g['start'])==start for g in gaps))
+        self.assertEqual({END,start+timedelta(days=1)}, {datetime.fromisoformat(g['end']) for g in gaps})
+        self.assertNotIn('late-1',str(data))

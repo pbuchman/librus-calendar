@@ -186,6 +186,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await open(4);
     await get('#eval-gaps summary').click();
     assert.match(await get('#eval-gaps').innerText(),/Nieodczytana wiadomość/);
+    assert.match(await get('#eval-gaps').innerText(),/Brak daty publikacji/);
+    assert.match(await get('#eval-gaps').innerText(),/02[.]03[.]2030, 10:27:04/);
     await shot('gaps');
     report('E15 E16','No start controls; running, refresh, interrupt and partial archive',
            {states:3,progress:'47/288',forms:await get('main form').count()});

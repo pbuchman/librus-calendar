@@ -488,7 +488,9 @@ class SyntheticEvaluation:
                         current='B', run_id=run_id, status=state, hours=288, created_at=at, panel='/evaluation/'+run_id,
                         reason='evaluation_worker_stopped' if state=='interrupted' else None)
         gap = dict(kind='message', reason='unread', start='2030-03-01', end='2030-03-03')
-        manifest = dict(gaps=[gap] if run_id[0]=='4' else [], choices=[choices['A']], coverage={'2030-03-02':{'message':10}},
+        undated = dict(kind='school_event', reason='unknown_publication', start='2030-03-01T00:00:00+01:00',
+                       end='2030-03-02T09:27:04+00:00')
+        manifest = dict(gaps=[gap,undated] if run_id[0]=='4' else [], choices=[choices['A']], coverage={'2030-03-02':{'message':10}},
                         versions=[], reference_id='f'*64)
         report = compare(results, ref, Labels(self.workspace).latest())
         for i, case in enumerate(report['cases']):

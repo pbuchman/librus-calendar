@@ -43,12 +43,17 @@ def _time(value):
         return None
 
 
-def _in_period(gap, start, end):
-    def instant(text):
+def _intersect_gap(gap, start, end):
+    """Report only the affected portion, preserving the original archive record."""
+    def seconds(text):
         value = datetime.fromisoformat(text)
-        return value.replace(tzinfo=WARSAW) if not value.tzinfo else value
-    return ((not gap['start'] or instant(gap['start']).timestamp() < end.timestamp())
-            and (not gap['end'] or instant(gap['end']).timestamp() > start.timestamp()))
+        return (value if value.tzinfo else value.replace(tzinfo=WARSAW)).timestamp()
+    left = seconds(gap['start']) if gap['start'] else start.timestamp()
+    right = seconds(gap['end']) if gap['end'] else end.timestamp()
+    if max(left, start.timestamp()) >= min(right, end.timestamp()):
+        return None
+    return dict(gap, start=start.isoformat() if left < start.timestamp() else gap['start'],
+                end=end.isoformat() if right > end.timestamp() else gap['end'])
 
 
 def _visibility(source, observed_at, first):
@@ -212,7 +217,7 @@ class Archive:
             coverage = {str(start.date() + timedelta(days=i)): {kind: 0 for kind in sorted(KINDS)}
                         for i in range((end.date() - start.date()).days)}
             gaps = [json.loads(row[0]) for row in db.execute('SELECT payload FROM gaps ORDER BY id')]
-            gaps = [g for g in gaps if _in_period(g,start,end)]
+            gaps = [part for g in gaps if (part := _intersect_gap(g, start, end))]
             records = db.execute('SELECT * FROM versions ORDER BY visible,source_id,version')
             for row in records:
                 source = json.loads(row['payload'])
@@ -223,6 +228,14 @@ class Archive:
                     if left < right:
                         gaps.append(dict(kind=source['kind'], source_id=source['id'],
                                          reason='first_observed_later', start=left, end=right))
+                if row['version'] == 1 and not published and row['visible'] > _stamp(start):
+                    # An event date can indicate relevant missing history, never availability.
+                    event = _time(source['metadata'].get('event_start'))
+                    relevant = event and start.timestamp() <= event.timestamp() < end.timestamp()
+                    if row['visible'] < _stamp(end) or relevant:
+                        gaps.append(dict(kind=source['kind'], source_id=source['id'],
+                                         reason='unknown_publication', start=start.isoformat(),
+                                         end=min(row['visible'], _stamp(end))))
                 if row['visible'] < _stamp(start):
                     prior.add(source['id'])
                     continue

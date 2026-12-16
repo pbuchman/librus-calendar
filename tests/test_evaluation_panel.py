@@ -238,3 +238,15 @@ class PanelTests(unittest.TestCase):
                 self.assertRegex(detail, r'id="' + section + r'"[^>]* tabindex="-1"')
             self.assertIn('?filter=B#case-' + key, detail)
             self.assertGreaterEqual(detail.count('class="eval-column"'), 3)
+
+    def test_e16_exact_gap_bounds_and_unknown_publication_do_not_look_like_empty_days(self):
+        _, client = self.panel()
+        result = client.get(ROOT + '/' + '4'*32)
+        self.assertEqual(200, result.status_code)
+        self.assertIn('Brak daty publikacji', result.text)
+        self.assertIn('01.03.2030, 00:00', result.text)
+        self.assertIn('02.03.2030, 10:27:04', result.text)
+        self.assertNotIn('unknown_publication', result.text)
+        from app.panel import _gap_time
+        self.assertEqual('25.10.2026, 02:27:04.25 CEST', _gap_time('2026-10-25T00:27:04.250000Z'))
+        self.assertEqual('25.10.2026, 02:27:04 CET', _gap_time('2026-10-25T01:27:04Z'))

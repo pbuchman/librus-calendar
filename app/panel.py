@@ -350,6 +350,7 @@ EVAL_WORDS = {
     'uncertain_order':'Niejednoznaczna kolejność decyzji', 'changed_after_end':'Późniejsza zmiana bez wcześniejszego stanu',
     'dataset_expired':'Zakończył się rok szkolny. Treści usunięto zgodnie z retencją.',
     'unknown_message_date':'Brak daty wysłania', 'body_unavailable':'Nie można potwierdzić treści',
+    'unknown_publication':'Brak daty publikacji. Nie można potwierdzić wcześniejszej dostępności',
     'archive_gap':'Przerwa archiwizacji', 'all':'Wszystkie źródła', 'learner_unverified':'Nie potwierdzono ucznia',
     'unread_risk':'Odczyt mógłby zmienić status wiadomości',
     'next_tick_outside_window':'Pierwsza synchronizacja po obserwacji wypada poza zakresem',
@@ -446,10 +447,23 @@ class EvaluationFilterError(ValueError):
     pass
 
 
+def _gap_time(value):
+    when = local(value)
+    if not when:
+        return 'nieznanej daty'
+    if len(value) == 10:
+        return when.strftime('%d.%m.%Y')
+    stamp = when.strftime('%d.%m.%Y, %H:%M:%S')
+    if when.microsecond:
+        stamp += f'.{when.microsecond:06d}'.rstrip('0')
+    return stamp + ' ' + when.tzname()
+
+
 def evaluation_view(access, run_id=None, case_id=None, selected='all', day=None):
     from .evaluation_compare import Labels
     from .evaluation_state import identifier
-    base = dict(states=EVAL_STATES, words=EVAL_WORDS, selected=selected, detail=None, report=None)
+    base = dict(states=EVAL_STATES, words=EVAL_WORDS, selected=selected, detail=None, report=None,
+                gap_time=_gap_time)
     if run_id is None:
         return dict(base, series=access.list())
     identifier(run_id, 32)
