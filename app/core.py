@@ -1,4 +1,5 @@
 """Private durable state and hard calendar-write rules, independent of the model."""
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -24,8 +25,11 @@ REVIEWED_CREATE_WITH_TARGET = """(o.status='review' AND json_extract(o.payload,'
     AND COALESCE(json_extract(o.payload,'$.event_id'),json_extract(o.result,'$.event_id')) IS NOT NULL)"""
 
 
+_evaluation_time = ContextVar('evaluation_time', default=None)
+
+
 def utcnow():
-    return datetime.now(timezone.utc).isoformat()
+    return (_evaluation_time.get() or datetime.now(timezone.utc)).isoformat()
 
 
 def digest(value):
@@ -406,7 +410,7 @@ from .source_store import SourceStoreMixin, source_identity
 
 
 class AppStore(SourceStoreMixin, ProposalGroupsMixin):
-    def __init__(self, path=None, *, config=None):
+    def __init__(self, path=None, *, config=None, _simulation=None):
         os.umask(0o077)
         self.config = config if config is not None else load_config()
         if not isinstance(self.config, AppConfig):
@@ -430,6 +434,13 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin):
         self.db = sqlite3.connect(str(self.path), timeout=15, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         tables = {row[0] for row in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.simulation = _simulation
+        if 'simulation_scope' in tables or _simulation is not None:
+            if (not _simulation or not _simulation.startswith('simulation:')
+                    or 'simulation_scope' not in tables or self.calendar_id != 'simulation'
+                    or [r[0] for r in self.db.execute('SELECT purpose FROM simulation_scope')] != [_simulation]):
+                self.db.close()
+                raise ConfigurationError('calendar_state_mismatch')
         if self.calendar_id and 'settings' in tables:
             binding = self._setting('calendar_binding')
             owner_binding = self._setting('calendar_owner_binding')
