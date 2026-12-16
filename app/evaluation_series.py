@@ -161,6 +161,9 @@ def _variant(run, hours):
         pairs=[a['same_state_bytes'] for a in answered if a.get('same_state_bytes') and
                a['same_state_bytes']['A'] is not None and a['same_state_bytes']['B'] is not None]
         state.update(hours=hours,model=identity.get('model'),effort=identity.get('effort'),
+                     returned_models=sorted({a['returned_model'] for a in answered if a.get('returned_model')}),
+                     price_dates=sorted({a['price_date'] for a in answered if a.get('price_date')}),
+                     schema_digest=identity.get('schema_digest'),projection_digest=identity.get('projection_digest'),
                      provider=identity.get('provider'),redaction_version=identity.get('redaction_version'),
                      same_state_count=len(pairs),same_state_bytes_a=sum(x['A'] for x in pairs),
                      same_state_bytes_b=sum(x['B'] for x in pairs),

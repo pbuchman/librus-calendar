@@ -97,30 +97,34 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
   }
 
   try {
-    await linkChecks({scenario, page, get, visit, size, report});
-    if (scenario === 'default') return evidence;
-    if (scenario === 'history' || scenario === 'audit') {
-      await actionResizeChecks({scenario, page, get, visit, size, report, display});
-      await validationReturnChecks({scenario, page, get, visit, size, focusIs, submit, report});
-    }
-    if (scenario === 'audit') await diagnosticChecks({page, get, visit, size, report});
-    await reflowChecks({scenario, page, get, visit, size, focusIs, report});
-    if (scenario === 'audit') await focusChecks({page, visit, size, report});
-    if (scenario === 'audit' || scenario === 'failure') await keyboardContextChecks({page, scenario, visit, size, report});
-    if (scenario === 'empty') await empty();
-    await panelReturnChecks({scenario, page, get, visit, size, report, example, post});
-    if (scenario === 'history') await historyChecks();
-    if (scenario === 'failure') await failure();
-    if (scenario === 'audit') {
-      await overview();
-      await decisionContext();
-      await navigationChecks({page, get, visit, size, focusIs, report});
-      await widths();
-      await evidencePaths();
-      await directories();
-      await physicalControls();
-      await refresh();
-      await deadline();
+    if (scenario.startsWith('evaluation')) {
+      await evaluationChecks();
+    } else {
+      await linkChecks({scenario, page, get, visit, size, report});
+      if (scenario === 'default') return evidence;
+      if (scenario === 'history' || scenario === 'audit') {
+        await actionResizeChecks({scenario, page, get, visit, size, report, display});
+        await validationReturnChecks({scenario, page, get, visit, size, focusIs, submit, report});
+      }
+      if (scenario === 'audit') await diagnosticChecks({page, get, visit, size, report});
+      await reflowChecks({scenario, page, get, visit, size, focusIs, report});
+      if (scenario === 'audit') await focusChecks({page, visit, size, report});
+      if (scenario === 'audit' || scenario === 'failure') await keyboardContextChecks({page, scenario, visit, size, report});
+      if (scenario === 'empty') await empty();
+      await panelReturnChecks({scenario, page, get, visit, size, report, example, post});
+      if (scenario === 'history') await historyChecks();
+      if (scenario === 'failure') await failure();
+      if (scenario === 'audit') {
+        await overview();
+        await decisionContext();
+        await navigationChecks({page, get, visit, size, focusIs, report});
+        await widths();
+        await evidencePaths();
+        await directories();
+        await physicalControls();
+        await refresh();
+        await deadline();
+      }
     }
     assert.deepEqual(errors, []);
     assert.deepEqual(blockedRequests, []);
@@ -132,6 +136,184 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     console.error('Last completed check:', evidence.at(-1), 'at', new URL(page.url()).pathname);
     await shot('last-state');
     throw error;
+  }
+
+  async function evaluationChecks() {
+    const devices = [[320,700],[390,844],[768,1024],[1280,720],[1920,1080],[844,390],[640,360]];
+    const selected = process.env.LIBRUS_EVALUATION_AUDIT_WIDTH;
+    const device = selected ? devices.find(([width]) => String(width)===selected) : devices[1];
+    assert.ok(device,'Unsupported audit viewport');
+    await size(...device);
+    await visit('/');
+    const open = n => visit('/evaluation/' + String(n).repeat(32));
+    const key = async locator => {
+      await locator.focus();
+      await focusIs(locator);
+      await page.keyboard.press('Enter');
+    };
+    const screen = async () => {
+      const bad = await page.evaluate(() => {
+        const elements = [...document.querySelectorAll('main a, main summary, main input, main select, main button, .tabs a, .evaluation .verbatim')];
+        return elements.filter(el => {
+          const box = el.getBoundingClientRect();
+          return box.height > 0 && (box.left < -1 || box.right > innerWidth+1 ||
+            (el.clientWidth && !['INPUT','SELECT'].includes(el.tagName) && el.scrollWidth > el.clientWidth+1));
+        }).map(el => [el.tagName,el.id,el.textContent.slice(0,40)]);
+      });
+      assert.deepEqual(bad, []);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
+    };
+    await key(get('#menu-evaluation'));
+    await get('.evaluation').waitFor();
+    assert.equal(await get('main form').count(),0);
+    if (scenario==='evaluation-empty') {
+      assert.match(await get('main').innerText(),/Nie ma jeszcze wyników/);
+      report('E15 E16','Empty evaluation on a fictional DEV panel',{empty:true});
+      await shot('empty');
+      return;
+    }
+    const original = await api('status');
+    await open(1);
+    const underway = await get('#progress').innerText();
+    assert.match(underway,/W toku/);
+    assert.match(underway,/47\/288/);
+    await page.reload();
+    assert.equal(await get('#progress').innerText(),underway);
+    await shot('running');
+    await open(2);
+    assert.match(await get('#progress').innerText(),/Wznów ewaluację/);
+    await shot('interrupted');
+    await open(4);
+    await get('#eval-gaps summary').click();
+    assert.match(await get('#eval-gaps').innerText(),/Nieodczytana wiadomość/);
+    await shot('gaps');
+    report('E15 E16','No start controls; running, refresh, interrupt and partial archive',
+           {states:3,progress:'47/288',forms:await get('main form').count()});
+    const widths = selected ? [device] : devices;
+    for (const [width,height] of widths) {
+      await size(width,height);
+      await open(3);
+      await screen();
+      assert.equal(await get('.eval-column').count(),3);
+      const initial = await get('.eval-case time').evaluateAll(rows => rows.map(t=>Date.parse(t.dateTime)));
+      assert.deepEqual(initial,[...initial].sort((a,b)=>a-b));
+      await get('#variant-B details').first().locator('summary').click();
+      await screen();
+      await get('#progress').scrollIntoViewIfNeeded();
+      await shot('overview-'+width);
+      await key(get('#differences-B'));
+      await get('#eval-filter-B[aria-current]').waitFor();
+      await focusIs(get('#comparisons'));
+      assert.equal(await get('.eval-case').count(),2);
+      const first = get('.eval-case').first();
+      const id = await first.getAttribute('id');
+      await key(first.locator('h3 a'));
+      await get('#eval-open-source').waitFor();
+      await screen();
+      await key(get('#eval-open-source'));
+      await focusIs(get('#source-evidence'));
+      await key(get('#source-evidence summary'));
+      await get('.eval-source .verbatim').waitFor();
+      assert.match(await get('.eval-source .verbatim').innerText(),/zbiórka pod zegarem/);
+      await screen();
+      await shot('source-'+width);
+      await key(get('#source-evidence a.switch'));
+      await focusIs(get('#forecast'));
+      assert.match(await get('#forecast').innerText(),/Prognoza przed decyzją[\s\S]*Decyzja właściciela/);
+      assert.equal(await get('#forecast h3').count(),3);
+      assert.match(await get('#timeline').innerText(),/Utworzono[\s\S]*Zmieniono/);
+      await get('#eval-rating details summary').click();
+      await screen();
+      await hit(get('#eval-rating button'));
+      await shot('rating-'+width);
+      await key(get('#eval-return'));
+      await get('#eval-filter-B[aria-current]').waitFor();
+      assert.equal(new URL(page.url()).hash,'#'+id);
+      await focusIs(get('#'+id));
+      await screen();
+      const last = get('.eval-case h3 a').last();
+      const oldTop = await last.evaluate(link=>{link.scrollIntoView({block:'center'});return link.getBoundingClientRect().top;});
+      await last.click();
+      await get('#eval-open-history').waitFor();
+      await page.goBack();
+      await get('#eval-filter-B[aria-current]').waitFor();
+      await focusIs(last);
+      assert.ok(Math.abs((await last.boundingBox()).y-oldTop)<20);
+      await visit('/');
+      assert.equal(await get('.review-count strong').innerText(), '4');
+      const decisions = await links('.entry [data-decision]');
+      assert.equal(decisions.length,5);
+      assert.equal(new Set(decisions.map(q=>q.url)).size,4);
+      const candidates = await get('.entry [data-open-action]').evaluateAll(list => list.map(el=>el.href));
+      let found = false;
+      for (const href of candidates) {
+        await visit(href);
+        const source = get('#detail [data-open-source="message:audit-5"]');
+        if (!await source.count()) continue;
+        await source.first().click();
+        await focusIs(get('#detail'));
+        await get('#detail [data-decision]').first().click();
+        await focusIs(get(new URL(page.url()).hash));
+        found = true;
+        break;
+      }
+      assert.equal(found,true);
+      report('E17 E19','Calendar → source → human decision, three profiles, chronological rows, filter and keyboard return',
+             {width,height,ratings:3,visible:2,offerControls:5,distinctDecisions:4,overflow:0});
+    }
+    await size(390,844);
+    await open(3);
+    await get('.eval-case h3 a').first().click();
+    await get('#eval-open-source').click();
+    await size(844,390);
+    await screen();
+    await size(390,844);
+    await screen();
+    assert.equal(new URL(page.url()).hash,'#source-evidence');
+    await size(1280,800);
+    await page.evaluate(() => {document.documentElement.style.zoom='200%';});
+    await get('.eval-source summary').click();
+    await screen();
+    await hit(get('#eval-rating button'));
+    await shot('zoom-200');
+    report('E19','Rotation and 200% content zoom in Mac Chrome; unobstructed rating button',
+           {zoom:await page.evaluate(()=>getComputedStyle(document.documentElement).zoom),rotation:'portrait-landscape-portrait'});
+    await open(3);
+    await size(...device);
+    await get('.eval-case h3 a').first().click();
+    const stale = await get('#eval-rating').evaluate(el=>({url:el.action,form:Object.fromEntries(new FormData(el))}));
+    const rate = async value => {
+      await get('#eval-rating input[value="'+value+'"]').check();
+      await hit(get('#eval-rating button'));
+      await submit(get('#eval-rating button'));
+      await get('#rating .notice').waitFor();
+    };
+    await rate('B');
+    const obsolete = await page.request.post(stale.url,{form:{...stale.form,selection:'none'},headers:{origin:baseURL}});
+    assert.equal(obsolete.status(),409);
+    assert.match(await obsolete.text(),/Ocena zmieniła się/);
+    await rate('none');
+    await get('#eval-ratings > summary').click();
+    assert.equal(await get('#eval-ratings li').count(),2);
+    await shot('corrected');
+    await get('#eval-return').click();
+    assert.equal(await get('[data-verified=B]').innerText(),'0/1');
+    assert.equal((await api('status')).proposals_review,original.proposals_review);
+    const submitted = [];
+    page.on('request', req => {
+      if (req.method()==='POST') submitted.push(new URLSearchParams(req.postData()).get('decline_reason'));
+    });
+    await visit('/review');
+    const offer = get('.offer-group form').first();
+    await offer.locator('select[name=decline_reason]').selectOption('exception');
+    await hit(offer.locator('button[value=reject]'));
+    await submit(offer.locator('button[value=reject]'));
+    await hit(get('form[action^="/proposals/"] button[value=reject]').first());
+    await submit(get('form[action^="/proposals/"] button[value=reject]').first());
+    assert.deepEqual(submitted,['exception','']);
+    assert.equal((await api('status')).proposals_review,original.proposals_review-3);
+    report('E18','Review correction, stale revision, no action by rating, declined offer and individual decision',
+           {ratings:2,conflict:409,reasons:submitted});
   }
 
   async function empty() {

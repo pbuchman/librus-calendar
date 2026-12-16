@@ -32,7 +32,7 @@ RESOURCES = ('templates/inbox.html', 'static/style.css', 'schemas/agenda_plan.js
              'templates/sources.html', 'templates/source_preview.html', 'templates/google_calendar_panel.html',
              'templates/agenda.html', 'templates/case.html', 'templates/activity.html', 'templates/activity_macros.html',
              'templates/review.html', 'templates/offer_group.html', 'templates/decisions.html', 'templates/summary.html',
-             'templates/source_health.html', 'templates/diagnostics.html', 'static/agenda.js', 'static/review-position.js')
+             'templates/evaluation.html', 'templates/decline.html', 'templates/source_health.html', 'templates/diagnostics.html', 'static/agenda.js', 'static/review-position.js')
 
 
 class DeploymentError(RuntimeError):

@@ -183,7 +183,7 @@ def request_sync():
 def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=None,
                allow_local=None, demo_mode=False, now=None, google_integration=None,
                trusted_serve=None, allow_write_resume=True, resume_writes=None, dev_unix_transport=False,
-               sentrybox=None):
+               sentrybox=None, evaluation=None):
     if demo_mode:
         sentrybox = None
         # A demo may never discover a database or call the real synchronization service.
@@ -216,6 +216,12 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         or google_integration.settings.tailnet_owner != owner
     ):
         raise ConfigurationError('google_requires_exact_private_serve_origin')
+
+    if evaluation is not None and not demo_mode and not (
+            dev_unix_transport and not allow_local and owner and isinstance(evaluation, panel.EvaluationPanel)
+            and evaluation.instance.is_dev is True and evaluation.workspace is store.evaluation_workspace
+            and evaluation.instance.config.state_path == store.path):
+        raise ConfigurationError('evaluation_requires_private_dev')
 
     def csrf_cookie(host):
         if allow_local:
@@ -497,6 +503,11 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 context['fixed_time'] = 'at' in query
                 context['selected_run_id'] = window['run_id']
         context.update(extra or {})
+        if evaluation is not None and evaluation.available():
+            from .evaluation_choices import REASONS
+            context.update(has_evaluation=True, decline_reasons=REASONS)
+        elif section == 'evaluation':
+            raise HTTPException(404, 'Widok niedostępny.')
         if section != 'preview' and google_integration is not None and request.state.serve_authority == google_integration.host:
             try:
                 connection = google_integration.panel(owner, request.cookies.get(google_integration.session_cookie))
@@ -511,6 +522,63 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         response.set_cookie(cookie_name, csrf, httponly=True, secure=not allow_local,
                             samesite='strict', max_age=86400)
         return response
+
+    def decline_reason(form, reject):
+        from .evaluation_choices import REASONS
+        if not reject or not evaluation or not evaluation.available():
+            return None
+        values = form.getlist('decline_reason')
+        if len(values)>1 or (values and values[0] and values[0] not in REASONS):
+            raise HTTPException(400, 'Nieprawidłowy powód odrzucenia.')
+        return (values[0] or None) if values else None
+
+    if evaluation is not None:
+        from .evaluation_compare import LabelConflict, Labels
+
+        def evaluation_data(request, run_id=None, case_id=None):
+            if not evaluation.available():
+                raise HTTPException(404, 'Widok niedostępny.')
+            query = request.query_params
+            if len(query.getlist('filter')) > 1:
+                raise HTTPException(400, 'Wybierz jeden filtr.')
+            try:
+                return panel.evaluation_view(evaluation, run_id, case_id, query.get('filter','all'))
+            except LookupError:
+                raise HTTPException(400, 'Nieznany filtr.') from None
+            except (ValueError, FileNotFoundError):
+                raise HTTPException(404, 'Nie znaleziono wyniku lub minął okres przechowywania.') from None
+
+        @application.get('/evaluation', response_class=HTMLResponse)
+        def experiments(request: Request):
+            return page(request, 'evaluation', extra=evaluation_data(request))
+
+        @application.get('/evaluation/{run_id}', response_class=HTMLResponse)
+        def experiment(request: Request, run_id: str):
+            return page(request, 'evaluation', extra=evaluation_data(request, run_id))
+
+        @application.get('/evaluation/{run_id}/cases/{case_id}', response_class=HTMLResponse)
+        def comparison(request: Request, run_id: str, case_id: str):
+            return page(request, 'evaluation', extra=evaluation_data(request, run_id, case_id))
+
+        @application.post('/evaluation/{run_id}/cases/{case_id}/label')
+        async def rate(request: Request, run_id: str, case_id: str):
+            form = await request.form()
+            if any(len(form.getlist(key)) != 1 for key in form):
+                raise HTTPException(400, 'Podaj jedną ocenę.')
+            data = evaluation_data(request, run_id, case_id)
+            if data['progress']['status'] != 'complete':
+                raise HTTPException(409, 'Poczekaj na zakończenie przebiegu.')
+            try:
+                expected = panel.expected_rating(data['detail'], form)
+                revision = int(form['expected_revision'])
+                Labels(evaluation.workspace).save_label(case_id, revision, expected)
+            except LabelConflict:
+                data = evaluation_data(request, run_id, case_id)
+                return page(request, 'evaluation', extra=dict(data, label_conflict=True), status_code=409)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                raise HTTPException(400, 'Sprawdź ocenę, daty i godziny. Użyj godzin jednoznacznych w Polsce.') from None
+            return RedirectResponse(panel.link(data['detail']['path'], filter=data['selected'],
+                                               notice='rated', anchor='rating'), status_code=303)
 
     @application.get('/', response_class=HTMLResponse)
     @application.get('/events', response_class=HTMLResponse)
@@ -691,7 +759,9 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             group = store.get_proposal_group(group_id, current=decision_at)
             if not group or group['status'] != 'open' or group['stale'] or group['revision'] != revision:
                 return conflict(request, group_id=group_id)
-            store.resolve_proposal_group(group_id, decision, proposal_id=proposal_id, expected_revision=revision, current=decision_at)
+            extra = dict(reason=decline_reason(form, decision=='reject')) if evaluation else {}
+            store.resolve_proposal_group(group_id, decision, proposal_id=proposal_id,
+                                         expected_revision=revision, current=decision_at, **extra)
         except (ValueError, KeyError):
             active = store.get_proposal_group(group_id, current=decision_at)
             if not active or active['status'] != 'open' or active['stale']:
@@ -726,8 +796,9 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
                 raise HTTPException(400, 'Odwołanie wymaga osobnego potwierdzenia.')
             changes, errors = parse_review(form, proposal)
             if not errors:
+                extra = dict(reason=decline_reason(form, action=='reject')) if evaluation else {}
                 store.resolve_proposal(proposal_id, 'ignore' if action == 'reject' else action, changes,
-                                       current=clock(), expected_revision=revision)
+                                       current=clock(), expected_revision=revision, **extra)
         except PastReview:
             errors = {'start': ReviewIssue.PAST}
         except (ValueError, KeyError, OverflowError):

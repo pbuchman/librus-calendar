@@ -313,7 +313,10 @@ def replay(run, manifest, planner, calendar=VirtualCalendar, clock=simulated_tim
             raise UncertainDispatch('evaluation_dispatch_unresolved')
         if state['reason'] == 'dataset_expired':
             raise ValueError('evaluation_dataset_expired_or_missing')
-        setup = digest([asdict(planner.identity), planner.projection.policy_fingerprint])
+        from .runtime_contract import SCHEMAS
+        identity = dict(asdict(planner.identity), schema_digest=digest(json.loads(
+                        (SCHEMAS/'agenda_plan.json').read_text())), projection_digest=planner.projection.policy_fingerprint)
+        setup = digest(identity)
         with run.transaction(readonly=True) as db:
             sent = db.execute("SELECT 1 FROM steps WHERE state='dispatching'").fetchone()
         if sent:
@@ -323,7 +326,7 @@ def replay(run, manifest, planner, calendar=VirtualCalendar, clock=simulated_tim
             old = db.execute("SELECT input_hash FROM steps WHERE id='planner'").fetchone()
             if old and old[0] != setup:
                 raise ValueError('evaluation_profile_changed')
-            _save(db, 'planner', '', 'planner', asdict(planner.identity), fingerprint=setup)
+            _save(db, 'planner', '', 'planner', identity, fingerprint=setup)
             db.execute("UPDATE run SET status='running',reason=NULL")
         try:
             provider = JournalPlanner(run, planner, state['profile'])

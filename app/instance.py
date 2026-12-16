@@ -334,6 +334,10 @@ def build_runtime(instance, store, *, read_only=False, needs_planner=False, reco
     if store.calendar_id != binding.calendar_id or store.config.calendar_owner != binding.owner_email:
         raise ConfigurationError('calendar_state_mismatch')
 
+    if not read_only and instance.is_dev is True and store.evaluation_workspace is None:
+        from .evaluation_history import attach_capture
+        from .evaluation_state import Workspace
+        attach_capture(store, Workspace(instance.directory/'evaluation', instance.config.state_path))
     args = binding.calendar_id, binding.owner_email, oauth.token_supplier(binding)
     planner = projection = failure = None
     if needs_planner:
@@ -447,7 +451,18 @@ def create_instance_web():
                 return request.client is not None and request.client.host in {'127.0.0.1', '::1'}
 
         resume = (lambda: instance.resume_writes(store, oauth=google)) if google is not None else None
+        evaluation = None
+        if instance.is_dev is True and socket and google is not None:
+            from .evaluation_history import attach_capture
+            from .evaluation_state import Workspace
+            from .panel import EvaluationPanel
+            workspace = Workspace(instance.directory/'evaluation', instance.config.state_path)
+            restricted = EvaluationPanel(instance, workspace)
+            if restricted.available():
+                attach_capture(store, workspace)
+                evaluation = restricted
         return create_app(store=store, config=store.config, google_integration=google, allow_write_resume=google is not None,
+                          evaluation=evaluation,
                           resume_writes=resume, dev_unix_transport=bool(socket), trusted_serve=trusted_serve,
                           sync_request=_sync_request(socket, os.environ.get('LIBRUS_SYNC_REQUEST_FILE')),
                           sentrybox=load_reporter(instance.directory))
