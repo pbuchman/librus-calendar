@@ -2,7 +2,7 @@
 
 [English](demo.md) · [README](../README.pl.md)
 
-Uruchom `scripts/ui_fixture.py` Pythonem ze środowiska wirtualnego projektu i otwórz `http://127.0.0.1:8795`. W razie potrzeby użyj `--port 8796`. Serwer nasłuchuje tylko lokalnie, tworzy nową tymczasową bazę SQLite i usuwa ją po zamknięciu. Korzysta z jawnej konfiguracji i ustalonego zegara, ignorując prywatną konfigurację, katalog domowy i nadpisania kont przez zmienne środowiskowe. Nie tworzy klienta Librusa, modelu Codex, połączenia Google Calendar, synchronizacji systemd ani zewnętrznego zapisu.
+Wykonaj [lokalną instalację](../README.pl.md#uruchom-lokalnie), a potem otwórz `http://127.0.0.1:8795`. Jeśli port jest zajęty, dodaj `--port 8796` do polecenia uruchamiającego `scripts/ui_fixture.py` i otwórz `http://127.0.0.1:8796`. Serwer nasłuchuje tylko lokalnie, tworzy nową tymczasową bazę SQLite i usuwa ją po zamknięciu. Korzysta z jawnej konfiguracji i ustalonego zegara, ignorując prywatną konfigurację, katalog domowy i nadpisania kont przez zmienne środowiskowe. Nie tworzy klientów Librusa, Google Calendar ani modelu, nie uruchamia procesu synchronizacji systemd ani nie zapisuje do zewnętrznego kalendarza.
 
 Wszyscy nauczyciele, wiadomości i wyniki analizy są fikcyjni. Zegar wskazuje **6 marca 2030, 10:15 Europe/Warsaw**. Wyświetlany sukces, kopie wydarzeń, cytaty i pochodzenie analizy są danymi demo, a nie dowodem działania usług. Każdy zrzut zawiera widoczne **„Demo — dane fikcyjne / fictional data”**.
 
@@ -17,7 +17,13 @@ Ilustracja kalendarza zawiera szkolne wyjście, spotkanie rodziców i całodniow
 
 ## Wypróbuj jedną ofertę z terminami do wyboru
 
-Otwórz `/review` lub `/messages/demo-training-choice`. Fikcyjne szkolenie pierwszej pomocy ma trzy terminy, w tym jeden miniony — nadal widoczny, ale nieaktywny. Żaden nie jest domyślnie zaznaczony. Wybierz przyszły termin i naciśnij **Dodaj wybrany termin**, aby zakolejkować tylko ten wybór; karta pokaże wybrany termin i zamknie pozostałe opcje. **Odrzuć całą ofertę** odrzuca wszystkie opcje bez zaznaczania terminu. Rozstrzygnięta oferta znika z kolejki decyzji; stan wyboru albo odrzucenia pozostaje w szczególe wiadomości źródłowej. Licznik nawigacji liczy jedną otwartą ofertę zamiast każdej daty. Jeśli wybrany termin później wymaga sprawdzenia po konflikcie zapisu, do kolejki wraca wyłącznie ten termin z kontrolowanym zatwierdzeniem lub odrzuceniem; pozostałe opcje pozostają zamknięte. Niejednoznaczne nowe propozycje po wcześniejszej decyzji o ofercie pokazują kontekst źródłowy i pozwalają na odrzucenie, a zatwierdzenie jest zablokowane. Odświeżenie zachowuje decyzję w bieżącym procesie demo; ponowne uruchomienie zeruje fikcyjne dane.
+Otwórz `/messages/demo-training-choice` w lokalnym demo. Termin 5 marca jest już nieaktywny. Do wyboru są 9 i 12 marca, bez domyślnego zaznaczenia. Wybierz jedną datę i naciśnij **Dodaj wybrany termin**. Karta oznaczy ją jako **Wybrany · Czeka na zapis** i zamknie pozostałe opcje. Aby sprawdzić odrzucenie oferty, uruchom demo ponownie i naciśnij **Odrzuć całą ofertę** bez zaznaczania daty.
+
+Otwarta oferta liczy się w kolejce `/review` jako jedna pozycja. Po decyzji znajdziesz ją w wiadomości źródłowej. Odświeżenie zachowuje decyzję. Ponowne uruchomienie przywraca fikcyjne dane początkowe. Demo zapisuje wybór w tymczasowej bazie SQLite i ma wyłączone zapisy do kalendarza.
+
+### Co się dzieje z podłączonym kalendarzem?
+
+Rzeczywista synchronizacja przygotowuje odrębną trwałą operację dla zatwierdzonego wyboru. Gdy zapisy są włączone, proces synchronizacji może ją wysłać. Jeśli zapis mógł się udać, ale nie można go potwierdzić, dziennik zachowuje operację jako niepewną. Kolejna synchronizacja sprawdza kalendarz w trybie odczytu: pasujący wpis należący do aplikacji potwierdza zapis, a brak dopasowania nie pozwala wysłać ponownego żądania utworzenia. Jeśli wybrany termin wróci do sprawdzenia z powodu konfliktu, pozostałe pozostają zamknięte. Niejednoznaczne propozycje zastępcze po wcześniejszej decyzji można odrzucić, ale nie zatwierdzić. Zobacz [bezpieczeństwo zapisu](architecture.pl.md#decyzje-i-bezpieczeństwo-zapisu) i [test wznowienia na danych fikcyjnych](../tests/test_direct_worker.py#L237-L251).
 
 Osobna wiadomość `/messages/demo-training-series` opisuje dwa spotkania cyklu teatralnego. Pozostają zwykłymi osobnymi propozycjami; cykl nie jest wyborem alternatywnych dat. Istniejąca robotyka nadal wymaga zwykłego potwierdzenia udziału. Rozszerzone demo zawiera osiem fikcyjnych wiadomości napisanych od podstaw, w tym zachowane odrzucenie klubu. Dotychczasowe zrzuty pochodzą z wcześniejszej wersji z siedmioma wiadomościami.
 

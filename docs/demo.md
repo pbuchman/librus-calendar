@@ -2,7 +2,7 @@
 
 [Polski](demo.pl.md) · [README](../README.md)
 
-Run `scripts/ui_fixture.py` with the project's virtual-environment Python and open `http://127.0.0.1:8795`. Use `--port 8796` if needed. The server binds only to loopback, builds fresh temporary SQLite state and deletes it on exit. It supplies literal configuration and an explicit fixed clock, ignoring private/home configuration and account environment overrides. No Librus client, Codex model, Google Calendar connection, systemd sync or external write is initialized.
+Follow the [local setup](../README.md#try-it-locally), then open `http://127.0.0.1:8795`. If that port is in use, pass `--port 8796` to `scripts/ui_fixture.py` and open `http://127.0.0.1:8796` instead. The server binds only to loopback, builds fresh temporary SQLite state and deletes it on exit. It supplies literal configuration and an explicit fixed clock, ignoring private/home configuration and account environment overrides. It does not initialize Librus, Google Calendar or model clients, launch the systemd worker, or write to an external calendar.
 
 All teacher names, messages and analysis results are synthetic. The clock is **6 March 2030, 10:15 Europe/Warsaw**. The displayed success, event snapshots, source quotes and provenance are fixtures, not live service evidence. Every screenshot visibly says **“Demo — dane fikcyjne / fictional data”**.
 
@@ -17,7 +17,13 @@ The calendar illustration contains the school trip, parent meeting and all-day c
 
 ## Try one offer with alternative dates
 
-Open `/review` or `/messages/demo-training-choice`. The fictional first-aid offer has three dates, including one past date that remains visible and disabled. None is selected by default. Select one future date and use **Dodaj wybrany termin** to queue only that choice; the card then shows the chosen date and closes all other options. **Odrzuć całą ofertę** rejects every option without needing a date selection. Completed offers leave the review queue; the selected or rejected state remains visible in source-message detail. The navigation badge counts one open offer rather than each alternative. If the chosen date later needs review after a write conflict, only that chosen date returns to the queue with guarded approval/rejection controls; the other dates stay closed. Ambiguous replacement proposals after an earlier offer decision show source context and allow rejection, with approval blocked. Refreshing preserves the decision for that demo process; restarting resets all fictional state.
+Open `/messages/demo-training-choice` in the local demo. The first-aid offer shows 5 March as expired and offers 9 and 12 March with neither preselected. Choose one future date and click **Dodaj wybrany termin** (Add selected date). The card labels it **Wybrany · Czeka na zapis** (Selected · Pending write) and closes the other options. To try rejecting the offer, restart the demo and use **Odrzuć całą ofertę** (Reject entire offer) without selecting a date.
+
+An open offer counts once in the `/review` queue. After the decision, find it in the source message. Refreshing preserves the decision. Restarting resets the fictional state. The demo saves the choice to temporary SQLite state and leaves Calendar writes disabled.
+
+### What happens with a connected calendar?
+
+A real sync prepares a separate durable operation for the approved choice. With writes enabled, the worker can submit it. If the request may have been accepted but cannot be verified, the journal retains the operation as uncertain. A later sync checks the calendar by reading. A matching app-owned event confirms the write. An absent event does not authorize another create request. If the selected date is sent back for conflict review, the other dates stay closed. Ambiguous replacements after a decision can be rejected but not approved. See [write safety](architecture.md#decisions-and-write-safety) and the [synthetic worker restart test](../tests/test_direct_worker.py#L237-L251).
 
 The separate message `/messages/demo-training-series` contains two meetings of a recurring theatre course. Both remain ordinary independent proposals; a series is not a choice of alternative dates. Existing optional robotics remains an ordinary participation approval. The expanded fixture has eight newly authored fictional messages, including a retained rejected club invitation. The existing screenshots were captured with the earlier seven-message fixture.
 
