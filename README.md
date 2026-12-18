@@ -6,6 +6,8 @@ A private school inbox that turns messages, announcements and school-calendar en
 
 It reads messages **directly from Librus**. Gmail notifications are not the ingestion source or a trigger. The web interface is currently in Polish.
 
+[Try choosing one date for a fictional first-aid course](docs/demo.md#try-one-offer-with-alternative-dates) in the local demo. No account is needed.
+
 ![Synthetic demo of the actual inbox UI](docs/assets/inbox.png)
 
 *Demo — dane fikcyjne / fictional data. All screenshots use newly authored synthetic messages and fake teachers.*
@@ -16,17 +18,17 @@ It reads messages **directly from Librus**. Gmail notifications are not the inge
 - Groups explicitly alternative dates for one optional offer into one card. Choose one date with no default selection, or reject the whole offer. Past options stay visible and disabled; choosing a date closes the other options. Recurring meetings and separate obligations keep independent decisions.
 - Automatically queues clear future school events, reminders and deadlines when calendar writes are enabled. Optional extracurricular activities require participation approval; ambiguity, conflicts and cancellations require review.
 - Adds one `[Librus]` title prefix. Descriptions include the source quote, an ownership marker and a **synchronization-start timestamp** in Europe/Warsaw. That timestamp means preparation of the durable operation, not confirmation of a completed calendar write.
-- Modifies only app-owned entries on the configured calendar, sends no invitations, and reconciles possible writes before retrying.
+- Changes only app-owned entries on the configured calendar and sends no invitations. If a write may have gone through, it checks the calendar without automatically sending that write again.
 - Provides a private Tailscale inbox, an hourly systemd sync and optional Netdata health checks.
 - Shows the latest calendar access check and any recovery after its bounded read-only retry; Netdata charts retries and recoveries over the last 24 hours.
 
 ## Try it locally
 
-Python **3.12+** is required. The demo needs no Librus credentials, Codex login, connected calendar or account configuration.
+Download and extract the [source ZIP](https://github.com/pbuchman/librus-calendar/archive/refs/heads/main.zip), then open a terminal in the folder containing `requirements.txt`. Use Python **3.12 or newer**. If your Python command has a different name, check its version before using it below. Installing dependencies needs internet access. The demo itself runs on localhost without a Librus, Google, OpenAI or Codex account.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+python3.12 -m venv .venv &&
+.venv/bin/python -m pip install -r requirements.txt &&
 .venv/bin/python scripts/ui_fixture.py
 ```
 
