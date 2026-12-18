@@ -6,6 +6,8 @@ Prywatna skrzynka szkolna, która zamienia wiadomości, ogłoszenia i wpisy term
 
 Wiadomości są pobierane **bezpośrednio z Librusa**. Powiadomienia Gmail nie są źródłem danych ani wyzwalaczem. Interfejs aplikacji jest obecnie po polsku.
 
+[Wybierz jeden termin fikcyjnego szkolenia z pierwszej pomocy](docs/demo.pl.md#wypróbuj-jedną-ofertę-z-terminami-do-wyboru) w lokalnym demo. Nie potrzebujesz konta.
+
 ![Fikcyjna skrzynka w rzeczywistym interfejsie aplikacji](docs/assets/inbox.png)
 
 *Demo — dane fikcyjne / fictional data. Wszystkie zrzuty przedstawiają napisane od podstaw fikcyjne wiadomości i nauczycieli.*
@@ -16,17 +18,17 @@ Wiadomości są pobierane **bezpośrednio z Librusa**. Powiadomienia Gmail nie s
 - Łączy jawnie alternatywne terminy jednej dobrowolnej oferty w jedną kartę. Wybierz jeden termin bez domyślnego zaznaczenia albo odrzuć całą ofertę. Minione terminy pozostają widoczne i nieaktywne; wybór zamyka pozostałe opcje. Spotkania cykliczne i odrębne obowiązki pozostają osobnymi decyzjami.
 - Automatycznie kolejkuje jednoznaczne przyszłe wydarzenia szkolne, przypomnienia i terminy, gdy zapisy do kalendarza są włączone. Udział w dodatkowych zajęciach wymaga zatwierdzenia; niejasności, konflikty i odwołania trafiają do sprawdzenia.
 - Dodaje jeden prefiks `[Librus]` w tytule. Opis zawiera cytat źródłowy, znacznik własności i **czas rozpoczęcia synchronizacji** w Europe/Warsaw. Jest to czas przygotowania trwałej operacji, a nie potwierdzenie zakończenia zapisu w kalendarzu.
-- Zmienia wyłącznie własne wpisy w skonfigurowanym kalendarzu, nie wysyła zaproszeń i sprawdza wynik niepewnego zapisu przed ponowieniem.
+- Zmienia wyłącznie własne wpisy w skonfigurowanym kalendarzu i nie wysyła zaproszeń. Gdy nie wiadomo, czy zapis się powiódł, sprawdza stan kalendarza i nie wysyła automatycznie tego samego zapisu ponownie.
 - Udostępnia prywatną skrzynkę przez Tailscale, synchronizację co godzinę przez systemd i opcjonalny monitoring Netdata.
 - Pokazuje ostatnie sprawdzenie dostępu do kalendarza i odzyskanie po ograniczonym ponowieniu odczytu; Netdata prezentuje próby ponowienia i odzyskania z ostatnich 24 godzin.
 
 ## Uruchom lokalnie
 
-Wymagany Python **3.12+**. Demo nie wymaga danych logowania do Librusa, logowania Codex, podłączonego kalendarza ani konfiguracji konta.
+Pobierz i rozpakuj [ZIP z kodem](https://github.com/pbuchman/librus-calendar/archive/refs/heads/main.zip), a potem otwórz terminal w katalogu z `requirements.txt`. Użyj Pythona **3.12 lub nowszego**. Jeśli uruchamiasz Pythona innym poleceniem, sprawdź jego wersję przed użyciem w poniższej instrukcji. Instalacja zależności wymaga internetu. Samo demo działa na localhost bez konta w Librusie, Google, OpenAI ani Codexie.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+python3.12 -m venv .venv &&
+.venv/bin/python -m pip install -r requirements.txt &&
 .venv/bin/python scripts/ui_fixture.py
 ```
 
