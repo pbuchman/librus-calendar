@@ -462,6 +462,19 @@ from .source_store import SourceStoreMixin, source_identity
 from .reminder_schedule import AlarmSummaryMixin
 
 
+def hydrated_operation(operation, snapshot):
+    """Project the exact existing-event write after verifying the live preimage."""
+    event = dict(operation['event'])
+    if operation['action'] == 'update':
+        if operation.get('preserve_description'):
+            event['description'] = snapshot['description']
+        if ('reminders' in snapshot and not operation.get('school_cancelled')
+                and not operation.get('owned_alarm_before')):
+            event['reminders'] = snapshot['reminders']
+    return dict(operation, event=event, prior_snapshot=snapshot,
+                prior_fingerprint=operation['expected_fingerprint'])
+
+
 class AppStore(SourceStoreMixin, ProposalGroupsMixin, AlarmSummaryMixin):
     def __init__(self, path=None, *, config=None, _simulation=None):
         os.umask(0o077)
@@ -1696,13 +1709,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin, AlarmSummaryMixin):
                     or has_external_attendees(snapshot, self.config.calendar_owner)
                     or event_fingerprint(snapshot, self.config.calendar_owner) != operation.get('expected_fingerprint')):
                 raise ValueError('Hydration lacks the exact unchanged owned baseline.')
-            if action == 'update':
-                if operation.get('preserve_description'):
-                    operation['event']['description'] = snapshot['description']
-                if ('reminders' in snapshot and not operation.get('school_cancelled')
-                        and not operation.get('owned_alarm_before')):
-                    operation['event']['reminders'] = snapshot['reminders']
-            operation.update(prior_snapshot=snapshot, prior_fingerprint=operation['expected_fingerprint'])
+            operation = hydrated_operation(operation, snapshot)
             self.db.execute('UPDATE operations SET payload=?,updated_at=? WHERE id=?',
                             (json.dumps(operation, ensure_ascii=False), utcnow(), operation_id))
             return operation

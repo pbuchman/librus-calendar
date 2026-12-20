@@ -50,6 +50,26 @@ class MigrationTests(TestCase):
         with self.assertRaises(ValueError):
             preview([op],'calendar',{},NOW,END)
 
+    def test_pruned_projection_binds_exact_hydrated_write_without_mutating_preview(self):
+        from app.runtime_contract import event_fingerprint
+        marker = 'librus-calendar:' + 'b' * 32
+        op = create()
+        prior = dict(op['event'], id='target', description='Human note ' + marker, visibility='private',
+                     organizer={'self': True}, status='confirmed', etag='"v1"', reminders={'useDefault': True})
+        op.update(action='update', event_id='target', expected_fingerprint=event_fingerprint(prior),
+                  marker=marker, prior_marker=marker, preserve_description=True, prior_snapshot={'_content_pruned': True})
+        op['event']['description'] = marker
+        observed = {'target':prior}
+        plan = preview([op], 'calendar', observed, NOW, END)
+        self.assertEqual(op['event']['description'], marker)
+        full = dict(op, prior_snapshot=prior, prior_fingerprint=op['expected_fingerprint'],
+                    event=dict(op['event'], description=prior['description'], reminders=prior['reminders']))
+        verify(plan, [full], 'calendar', observed, NOW, END, delivering=True)
+        with self.assertRaises(ValueError):
+            verify(plan, [op], 'calendar', observed, NOW, END, delivering=True)
+        with self.assertRaises(ValueError):
+            verify(plan, [dict(full, event=dict(full['event'], description=marker))], 'calendar', observed, NOW, END)
+
     def test_partial_delivery_keeps_normal_sync_fenced(self):
         import sqlite3
         from threading import RLock

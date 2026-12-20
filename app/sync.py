@@ -652,7 +652,7 @@ class SyncController:
                     def validate(operation, prior):
                         verify(self.migration_plan, [operation], self.store.calendar_id,
                                {operation.get('event_id'): prior}, datetime.now(WARSAW),
-                               self.collect_through, self.store.config.calendar_owner)
+                               self.collect_through, self.store.config.calendar_owner, delivering=True)
 
                     verify(self.migration_plan, pending, self.store.calendar_id, observed_targets(self.runtime, pending),
                            datetime.now(WARSAW), self.collect_through, self.store.config.calendar_owner)
@@ -702,7 +702,7 @@ class SyncController:
                     if self.migration_plan is not None:
                         verify(self.migration_plan, [operation], self.store.calendar_id,
                                observed_targets(self.runtime, [operation]), datetime.now(WARSAW),
-                               self.collect_through, self.store.config.calendar_owner)
+                               self.collect_through, self.store.config.calendar_owner, delivering=True)
                     if not self.store.claim_operation(operation['operation_id'], expected_operation=operation,
                                                       incident_position=position):
                         continue

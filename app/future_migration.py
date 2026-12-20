@@ -1,6 +1,6 @@
 """One-time rollout. Bind the existing writer queue to a private future-only preview."""
 from datetime import date, datetime, time, timedelta
-from .core import WARSAW, digest
+from .core import WARSAW, digest, hydrated_operation
 from .runtime_contract import event_fingerprint, marker_present
 
 
@@ -18,7 +18,7 @@ def future(value, now, through):
         return False
 
 
-def preview(operations, calendar_id, observed, now, through, owner=''):
+def preview(operations, calendar_id, observed, now, through, owner='', *, delivering=False):
     rows = {}
     targets = set()
     for op in operations:
@@ -42,6 +42,10 @@ def preview(operations, calendar_id, observed, now, through, owner=''):
                     or not marker_present(prior.get('description'), op['marker'])
                     or event_fingerprint(prior, owner) != op['expected_fingerprint']):
                 raise ValueError('Unverified migration target')
+            saved = op.get('prior_snapshot') or {}
+            if not delivering and (saved.get('_content_pruned') or not {'status', 'visibility', 'organizer'} <= saved.keys()):
+                op = hydrated_operation(op, prior)
+                event = op['event']
         elif prior is not None or op.get('event_id'):
             raise ValueError('Existing migration target')
         rows[oid] = dict(action=kind, start=event['start'], end=event.get('end'),
@@ -51,8 +55,8 @@ def preview(operations, calendar_id, observed, now, through, owner=''):
     return dict(calendar=digest(calendar_id), through=through.isoformat(), rows=rows)
 
 
-def verify(plan, operations, calendar_id, observed, now, through, owner=''):
-    actual = preview(operations, calendar_id, observed, now, through, owner)
+def verify(plan, operations, calendar_id, observed, now, through, owner='', *, delivering=False):
+    actual = preview(operations, calendar_id, observed, now, through, owner, delivering=delivering)
     if (actual['calendar'] != plan['calendar'] or actual['through'] != plan['through']
             or any(plan['rows'].get(k) != v for k, v in actual['rows'].items())):
         raise ValueError('Migration preview is stale')
