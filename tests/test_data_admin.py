@@ -598,6 +598,60 @@ class DataAdminTests(unittest.TestCase):
         self.assertNotIn(QUOTE, rows['applied']['payload'] + rows['applied']['result'])
         self.assertEqual(json.loads(rows['unknown']['payload'])['event']['description'], QUOTE)
 
+    def test_paused_migration_keeps_only_fresh_exact_pending_calendar_work(self):
+        from app.agenda import AgendaPlanner
+        from test_agenda import LEARNER, NOW as AGENDA_NOW, action, item
+        from test_agenda_integration import Calendar
+
+        now = AGENDA_NOW
+        old = (now - timedelta(days=31)).isoformat()
+        for reason in ('eligible', 'ordinary', 'stale_version', 'expired', 'beyond_horizon', 'attempted', 'deleted'):
+            with self.subTest(reason=reason), closing(AppStore(Path(self.tmp.name) / reason / 'state.sqlite3',
+                                                              config=TEST_CONFIG)) as store:
+                store.set_writes_paused(True)
+                if reason != 'ordinary':
+                    end = 5 if reason == 'beyond_horizon' else 25
+                    store.set_setting('migration_until', now.date().replace(day=end).isoformat())
+                store.ingest_sources({'learner': LEARNER, 'sources': [
+                    {'kind': 'school_event', 'learner_id': LEARNER['id'], 'upstream_id': 'example-calendar',
+                     'title': 'Fikcyjna uroczystość', 'text': QUOTE, 'published_at': old, 'metadata': {}}],
+                    'complete_kinds': []}, now)
+                runtime = Calendar(lambda snapshot: [item(snapshot, action=dict(action(),
+                    title='Fikcyjna uroczystość', description='Fikcyjna notatka'))])
+                AgendaPlanner(store, runtime).run(now)
+                op, = store.queue_operations(now, direct_calendar=True)
+                sid = op['message_id']
+                store.save_message(message('real-message', sent_at=old))
+                with store.db:
+                    if reason == 'stale_version':
+                        store.db.execute('UPDATE sources SET content_hash=? WHERE id=?', ('changed-version', sid))
+                    if reason == 'expired':
+                        store.db.execute('UPDATE sources SET content_since=? WHERE id=?', (old, sid))
+                    if reason == 'attempted':
+                        store.db.execute("UPDATE operations SET attempts=1 WHERE id=?", (op['operation_id'],))
+                    if reason == 'deleted':
+                        store.db.execute('UPDATE sources SET deleted=1 WHERE id=?', (sid,))
+                # The age exception applies to the synthetic message backing the
+                # active operation. Retention still removes the old real message.
+                preview = prune_state(store, current=now)
+                self.assertEqual(store.get_message(sid)['text'], QUOTE)
+                result = prune_state(store, apply=True, current=now)
+                self.assertEqual(preview['messages_pruned'], result['messages_pruned'])
+                self.assertEqual(store.get_message('real-message')['text'], '')
+                saved, = store.db.execute('SELECT status,payload FROM operations').fetchall()
+                if reason == 'eligible':
+                    self.assertEqual(store.get_message(sid)['text'], QUOTE)
+                    self.assertEqual(saved['status'], 'pending')
+                    self.assertEqual(json.loads(saved['payload']), op)
+                    store.queue_operations(now + timedelta(minutes=1), direct_calendar=True)
+                    self.assertEqual(prune_state(store, apply=True, current=now + timedelta(minutes=1))['messages_pruned'], 0)
+                    current, = store.db.execute('SELECT status,payload FROM operations').fetchall()
+                    self.assertEqual(current['status'], 'pending')
+                    self.assertEqual(json.loads(current['payload']), op)
+                else:
+                    self.assertEqual(store.get_message(sid)['text'], '')
+                    self.assertEqual(saved['status'], 'review')
+
     def test_compact_cancel_intent_is_hydrated_before_write_and_survives_unknown_deletion(self):
         self.decision('0', apply=True)
         original = self.old.list_events()[0]['snapshot']

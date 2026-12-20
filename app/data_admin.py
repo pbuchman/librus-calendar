@@ -438,11 +438,59 @@ def prune_state(store, *, days=30, apply=False, current=None):
             return _prune_state_locked(store, days=days, apply=False, current=current)
 
 
+def _migration_pending_proposals(store, row, through, current, cutoff):
+    """Keep the queued payload bound to a fresh Calendar source during paused migration."""
+    from .future_migration import future
+    from .source_store import source_message
+
+    mid = row['id']
+    if row['status'] == 'retained' or not mid.startswith('school_event:'):
+        return set()
+    source = store.get_source(mid)
+    if (not source or source['kind'] != 'school_event' or source['deleted'] or source['status'] == 'retained'
+            or json.loads(row['payload']) != source_message(source)):
+        return set()
+    keep = set()
+    for proposal in store.db.execute("""SELECT p.*,o.payload AS operation FROM proposals p
+        JOIN operations o ON o.proposal_id=p.id WHERE p.message_id=? AND p.status='pending'
+        AND o.status='pending' AND o.attempts=0 AND o.result IS NULL""", (mid,)):
+        item = store._proposal(proposal)
+        op = json.loads(proposal['operation'])
+        refs = {ref['source_id'] for ref in item.get('agenda_sources', ())}
+        if (item.get('source_id') != mid or item.get('source_kind') != 'school_event' or mid not in refs
+                or not item.get('canonical_action_id')
+                or refs != {version['source_id'] for version in item.get('agenda_source_versions', ())
+                            if version.get('retained') is False}
+                or any(item.get(flag) for flag in (*FLAGS, 'needs_review', 'alternative_group', 'alternative_group_id',
+                                                    'blocked_by_offer_group', 'blocked_by_group_decision', 'school_cancelled'))
+                or op.get('action') not in ('create', 'update') or op['action'] != item.get('kind')
+                or op.get('calendar_id') != store.calendar_id or op.get('message_id') != mid
+                or mid not in op.get('source_ids', ()) or op.get('school_cancelled') or op.get('deletion_approved')
+                or not future((op.get('event') or {}).get('start'), current, through)
+                or (op['action'] == 'update' and not future((op.get('prior_snapshot') or {}).get('start'), current, through))
+                or store._source_write_reason(item) or store.source_write_deferred(item)):
+            continue
+        for sid in refs:
+            stamp = store.db.execute('SELECT content_since FROM sources WHERE id=?', (sid,)).fetchone()
+            if not stamp or not stamp[0] or not cutoff <= as_datetime(stamp[0]) <= current:
+                break
+        else:
+            keep.add(proposal['id'])
+    return keep
+
+
 def _prune_state_locked(store, *, days=30, apply=False, current=None):
     if type(days) is not int or not 1 <= days <= 30:
         raise ValueError('Retention must be between one and thirty days.')
     current = current or datetime.now(WARSAW)
     cutoff = current - timedelta(days=days)
+    through = None
+    if store._setting('writes_paused', 'true') == 'true':
+        try:
+            through = date.fromisoformat(store._setting('migration_until', ''))
+        except (TypeError, ValueError):
+            pass
+    protected = {}
     old = []
     for row in store.db.execute('SELECT id,sent_at,status,payload FROM messages'):
         try:
@@ -450,11 +498,18 @@ def _prune_state_locked(store, *, days=30, apply=False, current=None):
             projection_expired=projected and as_datetime(projected['content_since'] or projected['fetched_at']) < cutoff
             if projection_expired or (row['sent_at'] and as_datetime(row['sent_at']) < cutoff):
                 old.append(row)
+                if through is not None and not projection_expired:
+                    # The technical message uses the school's publication date.
+                    # A queued migration may still use the fresh source observation.
+                    pending = _migration_pending_proposals(store, row, through, current, cutoff)
+                    if pending:
+                        protected[row['id']] = pending
         except (ValueError, TypeError):
             # Unknown dates may be unresolved evidence; never guess their age.
             continue
     ids = [row['id'] for row in old]
-    dirty_ids = [row['id'] for row in old if row['status'] != 'retained' or json.loads(row['payload']).get('text')]
+    dirty_ids = [row['id'] for row in old if row['id'] not in protected
+                 and (row['status'] != 'retained' or json.loads(row['payload']).get('text'))]
     result = {'status': 'applied' if apply else 'preview', 'days': days, 'messages_pruned': len(dirty_ids),
               'analysis_records_pruned': 0, 'calendar_writes': 0}
     if ids:
@@ -469,6 +524,8 @@ def _prune_state_locked(store, *, days=30, apply=False, current=None):
                 mid = row['id']
                 store._retire_open_groups(mid)
                 for proposal in store.db.execute('SELECT * FROM proposals WHERE message_id=?', (mid,)).fetchall():
+                    if proposal['id'] in protected.get(mid, ()):
+                        continue
                     item = store._proposal(proposal)
                     remember_decision(store, proposal, item)
                     operation = store.db.execute('SELECT * FROM operations WHERE proposal_id=?', (proposal['id'],)).fetchone()

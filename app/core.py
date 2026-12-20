@@ -1281,7 +1281,7 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin, AlarmSummaryMixin):
         return True
 
     def queue_operations(self, current=None, *, direct_calendar=False, synchronization_id=None, calendar_zone=WARSAW.key):
-        from .reminder_schedule import schedule
+        from .reminder_schedule import schedule, stale_alarm
         from .runtime_contract import normalize_event
 
         current = current or as_datetime(utcnow())
@@ -1443,6 +1443,16 @@ class AppStore(SourceStoreMixin, ProposalGroupsMixin, AlarmSummaryMixin):
                                          if key in owned}
                     if direct_calendar and isinstance(event['snapshot'].get('location'), str) and event['snapshot']['location']:
                         body['location'] = event['snapshot']['location']  # no planner-authorized location changes
+                # A second collection may cross a minute or the quiet-hours
+                # cutoff. Preserve an unexpired native alarm for the same slot.
+                if (existing and self._setting('migration_until') and calendar_zone == WARSAW.key
+                        and item.get('all_day') and not item.get('school_cancelled')
+                        and existing_payload.get('alarm_mode') == 'native' and alarm.get('alarm_day')
+                        and existing_payload.get('alarm_day') == alarm['alarm_day']
+                        and existing_payload.get('alarm_due_at') == alarm.get('alarm_due_at')
+                        and existing_payload.get('alarm_at') and not stale_alarm(existing_payload, current)):
+                    alarm.update(alarm_mode='native', alarm_at=existing_payload['alarm_at'])
+                    body['reminders'] = existing_payload['event']['reminders']
                 operation = {'operation_id': operation_id, 'proposal_id': item['id'], 'message_id': item['message_id'],
                              'action': item['kind'], 'calendar_id': self.calendar_id, 'marker': marker, 'event_id': item.get('event_id'),
                              'expected_fingerprint': event.get('fingerprint') if event else None, 'event': body, 'source_message_ids': [item['message_id']],

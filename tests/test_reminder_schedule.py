@@ -80,6 +80,39 @@ class DurableReminderTests(unittest.TestCase):
             result = calendar.execute(operation)
             self.assertEqual(store.record_result(oid, result), 'applied', result)
 
+    def test_guarded_rollout_preserves_a_live_preview_alarm_only_until_expiry(self):
+        from app.evaluation_state import simulated_time
+        from test_core import message, proposal
+        with self.run.store() as store, simulated_time(at(11, 20)):
+            store.save_message(message('evening'))
+            store.save_proposals('evening', [proposal(
+                title='Przygotuj podpis', start='2031-02-12', all_day=True, temporal_kind='reminder',
+            )], at(11, 20))
+            store.set_setting('migration_until', '2031-08-31')
+            initial, = store.queue_operations(at(11, 20), direct_calendar=True)
+            self.assertEqual(initial['alarm_at'], at(11, 20, 5).isoformat())
+            store.queue_operations(at(11, 20, 2), direct_calendar=True)
+            self.assertEqual(store.pending_operations(), [initial])
+            store.queue_operations(at(11, 20, 5), direct_calendar=True)
+            self.assertEqual(store.pending_operations()[0]['alarm_at'], at(11, 20, 10).isoformat())
+            store.set_setting('migration_until', '')
+            store.queue_operations(at(11, 20, 7), direct_calendar=True)
+            self.assertEqual(store.pending_operations()[0]['alarm_at'], at(11, 20, 12).isoformat())
+
+    def test_rollout_still_honors_approved_native_reminder_before_quiet_time(self):
+        from app.evaluation_state import simulated_time
+        from test_core import message, proposal
+        with self.run.store() as store, simulated_time(at(11, 23, 4)):
+            store.save_message(message('late'))
+            store.save_proposals('late', [proposal(
+                title='Sprawdź ubiór', start='2031-02-12', all_day=True, temporal_kind='reminder',
+            )], at(11, 23, 4))
+            store.set_setting('migration_until', '2031-08-31')
+            initial, = store.queue_operations(at(11, 23, 4), direct_calendar=True)
+            self.assertEqual(initial['alarm_at'], at(11, 23, 9).isoformat())
+            store.queue_operations(at(11, 23, 6), direct_calendar=True)
+            self.assertEqual(store.pending_operations(), [initial])
+
     def test_evening_syncs_set_native_alarms_before_quiet_hours(self):
         from app.evaluation_calendar import VirtualCalendar
         from app.evaluation_state import simulated_time
