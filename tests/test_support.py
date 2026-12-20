@@ -9,6 +9,15 @@ TEST_CONFIG = AppConfig(calendar_id=CALENDAR_ID, calendar_owner=CALENDAR_ID,
     allowed_hosts=('school.example.test:8445',))
 
 
+def secondary_triggers(timer, path):
+    """Fictional systemctl show response, deliberately path first."""
+    def row(kind, state):
+        active = 'inactive' if state == 'dead' else 'active'
+        return (f'Unit=librus-calendar-dev-sync.service\nId=librus-calendar-dev-sync.{kind}\n'
+                f'LoadState=loaded\nActiveState={active}\nSubState={state}\n')
+    return row('path', path) + '\n' + row('timer', timer)
+
+
 def event_fingerprint(event):
     return _fingerprint(event, owner_email=TEST_CONFIG.calendar_owner)
 

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block main %}
+{% if selected %}
+<a href="/">← Archiwum</a>
+<h1>{{ selected[-1].source.title or 'Bez tytułu' }}</h1>
+{% for r in selected|reverse %}{% set s=r.source %}
+<article><h2>{{ kinds[r.kind] }} · v{{ r.version }} · {{ r.origin }}</h2>
+<p>{{ s.sender }} · {{ s.title }}</p>
+<p>Publikacja {{ s.published_at or 'nieznana' }} · pierwsza obserwacja wersji {{ stamp(r.observed) }}</p>
+<p>Widoczne od {{ stamp(r.visible) }} · {{ 'rekonstrukcja' if r.precision=='reconstructed' else 'obserwacja' }}
+{% if r.get('recovered') %} · uzupełniono pusty rekord z DEV{% endif %}</p>
+{% if s.metadata.get('event_start') %}<p>Termin {{ s.metadata.event_start }} – {{ s.metadata.get('event_end') or 'bez końca' }}</p>{% endif %}
+<small>Załączniki {{ s.metadata.get('attachment_count',0) }} · poza zakresem odczytu</small>
+<div class="text">{{ 'Usunięto' if s.deleted else 'Pusty rekord DEV' if r.stub else s.text or 'Brak tekstu do odczytu' }}</div>
+</article>{% endfor %}
+{% else %}
+<h1>Archiwum źródeł</h1>
+<div class="metrics">{% for n,label in [(current|length,'źródeł'),(rows|length,'wersji źródeł'),(reconstructed,'zrekonstruowanych'),(unknown,'bez daty publikacji'),(blank,'wiadomości bez tekstu')] %}<div><b>{{ n }}</b>{{ label }}</div>{% endfor %}</div>
+<div class="split"><section class="scroll"><h2>Źródła według daty dostępności</h2>
+<table><tr><th>Miesiąc</th>{% for name in kinds.values() %}<th>{{ name }}</th>{% endfor %}</tr>
+{% for m,c in months.items() %}<tr><td><a href="{{ url(month=m) }}">{{ m }}</a></td>{% for k in kinds %}<td>{{ c[k] }}</td>{% endfor %}</tr>{% endfor %}</table></section>
+<section><h2>Dzienny napływ · {{ results|length }}</h2>{% if chart %}<div class="bars">{% for d,n,h in chart %}<a title="{{ d }} · {{ n }}" href="{{ url(month=d) }}" style="height:{{ h }}%;opacity:{{ 1 if n else 0.12 }}"></a>{% endfor %}</div><div class="flex between"><small>{{ chart[0][0] }}</small><small>{{ chart[-1][0] }}</small></div>{% endif %}
+<small>Brak daty publikacji oznacza widoczność od obserwacji. Pusty dzień oznacza brak znanych wpisów.</small></section></div>
+<section><details><summary>Importy i luki · {{ imports|length }} przebiegi</summary>
+{% for i in imports %}{% set x=i.stats %}<p>{{ stamp(i.stamp) }} · {{ {'full':'Librus · pełne pobranie','dev':'DEV · wcześniejsze obserwacje','direct':'Librus · uzupełnienie'}.get(i.source,i.source) }} · luki pobrania {{ x.gaps|length }}</p>
+{% if x.inbox is defined %}<p>Skrzynka {{ x.inbox.total }} · w zakresie {{ x.inbox.eligible }} · z pamięci {{ x.inbox.reused }} · pobrano {{ x.inbox.fetched }} · zmian na przeczytane {{ x.inbox.observed_read_transitions }}</p>{% endif %}
+{% for k,v in x.counts.items() %}<small>{{ kinds[k] }} {{ v }} · </small>{% endfor %}
+{% for g in x.gaps %}<p>{{ g.kind }} · {{ g.reason }}</p>{% endfor %}{% endfor %}
+<p>Do porównań wchodzi pełne pobranie z Librusa. Wcześniejsze importy pomagają datować obserwacje. Nie sumujemy przebiegów.</p>
+<p>Przyjmujemy, że pierwsza znana treść nie zmieniła się od publikacji. Datę bez godziny liczymy od końca dnia. Znane zmiany liczymy od obserwacji.</p></details></section>
+<section><form><input type="search" name="q" placeholder="Szukaj w treści i tytułach" value="{{ q.get('q','') }}"><select name="kind"><option value="">Wszystkie typy</option>{% for k,v in kinds.items() %}<option value="{{ k }}" {{ 'selected' if q.get('kind')==k }}>{{ v }}</option>{% endfor %}</select>
+<select name="month"><option value="">Każdy miesiąc</option>{% for m in months %}<option {{ 'selected' if q.get('month')==m }}>{{ m }}</option>{% endfor %}{% if q.get('month','')|length==10 %}<option selected>{{ q.month }}</option>{% endif %}</select>
+<label><input name="gap" type="checkbox" {{ 'checked' if q.get('gap') }}> Braki</label><button>Filtruj</button><a href="/">Wyczyść</a></form>
+<h2>Wyniki · {{ results|length }}</h2>
+{% for r in results %}{% set s=r.source %}<div class="item"><small>{{ stamp(r.visible) }} · {{ kinds[r.kind] }} · {{ 'rekonstrukcja' if r.precision=='reconstructed' else 'obserwacja' }} · v{{ r.version }}</small><br>
+<a href="{{ url(item=r.key) }}">{{ s.title or 'Bez tytułu' }}</a> {{ s.sender }}
+{% if not s.text %}<span class="tag warn">{{ 'usunięto' if s.deleted else 'brak tekstu' }}</span>{% endif %}</div>{% endfor %}</section>
+{% endif %}{% endblock %}

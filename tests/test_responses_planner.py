@@ -30,7 +30,7 @@ def valid_reply(model='fixture-model-2030-01-01'):
             'usage': {'input_tokens': 100, 'output_tokens': 25},
             'output': [{'type': 'reasoning', 'summary': []}, {'type': 'message', 'role': 'assistant',
                        'status': 'completed', 'content': [{'type': 'output_text',
-                       'text': json.dumps({'snapshot_hash': 'a' * 64, 'decision_reason': 'Nothing changed.', 'items': []})}]}]}
+                       'text': json.dumps({'decision_reason': 'Nothing changed.', 'items': []})}]}]}
 
 
 class ResponsesPlannerTests(unittest.TestCase):
@@ -153,9 +153,9 @@ class ResponsesPlannerTests(unittest.TestCase):
 
     def test_duplicate_json_and_unevaluated_local_constraints_fail_closed(self):
         reply = valid_reply()
-        for text in ('{"snapshot_hash":"' + 'a' * 64 + '","decision_reason":"x","items":[],"items":[]}',
-                     '{"snapshot_hash":"' + 'a' * 64 + '","decision_reason":" ","items":[]}',
-                     '{"snapshot_hash":"' + 'a' * 64 + '","decision_reason":"x","items":[],"approval":true}'):
+        for text in ('{"decision_reason":"x","items":[],"items":[]}',
+                     '{"decision_reason":" ","items":[]}',
+                     '{"decision_reason":"x","items":[],"approval":true}'):
             reply['output'][1]['content'][0]['text'] = text
             adapter, data, calls, _ = self.make([(200, json.dumps(reply).encode())])
             with self.assertRaisesRegex(RuntimeFailure, '^planner_response_invalid$'):
@@ -280,13 +280,11 @@ class PlannerReuseTests(unittest.TestCase):
 
             def plan(self, request):
                 self.inputs.append(request.prompt)
-                wire = json.loads(request.prompt.rsplit('\n', 1)[1])
-                refs = [{'source_id': source['id'], 'source_hash': source['content_hash']}
-                        for source in wire['sources']]
-                return PlannerOutput({'snapshot_hash': wire['snapshot_hash'], 'decision_reason': 'Nothing actionable.',
-                    'items': [{'operation': 'ignore', 'action_id': None, 'candidate_action_ids': [], 'sources': refs,
-                        'reason': 'Fictional.', 'action': None, 'review_change': None, 'offer_group_id': None,
-                        'new_offer_key': None, 'preference_basis': None, 'day_evidence': None}] if refs else []},
+                wire = json.loads(request.prompt.rsplit('\n', 1)[1])['data']
+                refs = [source['id'] for source in wire['sources']]
+                return PlannerOutput({'decision_reason': 'Nothing actionable.',
+                    'items': [{'operation': 'ignore', 'action_id': None, 'sources': refs,
+                        'reason': 'Fictional.', 'action': None, 'day_evidence': None}] if refs else []},
                     'c' * 64, 250, 1, 120, 25, 0.1)
 
         current = datetime(2030, 3, 5, 10, tzinfo=WARSAW)

@@ -4,7 +4,7 @@
 
 Run `scripts/ui_fixture.py` with the project's virtual-environment Python and open `http://127.0.0.1:8795`. Use `--port 8796` if needed. The server binds only to loopback, builds fresh temporary SQLite state and deletes it on exit. It supplies literal configuration and an explicit fixed clock, ignoring private/home configuration and account environment overrides. No Librus client, Codex model, Google Calendar connection, systemd sync or external write is initialized.
 
-All teacher names, messages and analysis results are synthetic. The clock is **6 March 2030, 10:15 Europe/Warsaw**. The displayed success, event snapshots, source quotes and provenance are fixtures, not live service evidence. Every screenshot visibly says **“Demo — dane fikcyjne / fictional data”**.
+All teacher names, messages and analysis results are synthetic. The default scenario clock is **6 March 2030, 10:15 Europe/Warsaw**. The displayed success, event snapshots, source quotes and provenance are fixtures, not live service evidence. Every screenshot visibly says **“Demo — dane fikcyjne / fictional data”**.
 
 | Screenshot | Source |
 | --- | --- |
@@ -49,3 +49,32 @@ They verify no home/config discovery or real client initialization, repeatable m
 ## Source and agenda views
 
 `/sources` filters fictional messages, announcements and school-calendar entries and links to one action with all supporting sources. `/preview` shows one seeded whole-agenda plan: a new optional reminder, one trip supported by three sources and a preserved rejection. It labels the stored source-collection time and warns that current freshness needs a new sync check. No approval/activation form or model call runs on this page. Attachments are labeled unread and never fetched. The fixture tests UI presentation and local decisions; it does not establish live provider, source collection or production behavior.
+
+## Check the agenda and sync history
+
+Run `.venv/bin/python scripts/ui_fixture.py --port 8796 --scenario audit` and open the [local demo](http://127.0.0.1:8796). Follow the nearest entry to its source and back. In **Decyzje**, edit a time and try leaving the form. Stop your demo process with Ctrl+C before changing scenarios.
+
+| Scenario | What to try |
+| --- | --- |
+| `default` | Messages, the saved plan preview and a first-aid offer with three dates. |
+| `audit` | 52 materials, six confirmed entries, five actions in four decision cards and one undated case. |
+| `empty` | An empty agenda, no preview and 24 successful attempts with no changes. |
+| `failure` | An outage, recovery, an unknown write outcome and a conflict after choosing a date in “Pracownia A”. |
+| `history` | A second page of decisions, history ranges, the clock change and a manual attempt after a missing scheduled run. |
+
+In every scenario except `default`, **Sprawdź teraz** advances the demo clock by one second and runs a local sync with a fake calendar. Pause writes to see which effects wait for resumption. Closing the process discards changes.
+
+Run all five checks with output outside the repository.
+
+```sh
+QA="$(mktemp -d)"
+npm install --prefix "$QA/tools" playwright
+"$QA/tools/node_modules/.bin/playwright" install chromium
+for variant in default audit empty failure history; do
+  .venv/bin/python scripts/render_demo.py --port 8796 --scenario "$variant" \
+    --playwright-module "$QA/tools/node_modules/playwright" \
+    --output "$QA/$variant/images" --qa-output "$QA/$variant/proof" || exit 1
+done
+```
+
+To use an existing Chrome installation, skip the Chromium download and add `--browser-executable "/path/to/Chrome"` to the renderer command. Find screenshots and reports under `$QA/<scenario>/proof`. The renderer checks focus, contrast, hit targets, list navigation and decision replay. It blocks requests to external services. The Google calendar picker uses the real template with synthetic data. Run `.venv/bin/python -m unittest discover -s tests -p test_google_picker_web.py` for separate form tests with a fake provider. These checks require no account and leave live service behavior and physical device testing unverified.

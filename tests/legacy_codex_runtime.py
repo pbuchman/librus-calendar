@@ -32,6 +32,8 @@ LEGACY_SCHEMAS = Path(__file__).with_name("legacy_schemas")
 
 
 def schema_path(name):
+    if name == "agenda_plan.json":
+        return SCHEMAS / "agenda_internal.json"
     return (LEGACY_SCHEMAS if name in {"tool.json", "executor.md"} else SCHEMAS) / name
 
 

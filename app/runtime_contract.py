@@ -100,6 +100,9 @@ def normalize_event(event, owner_email=""):
         ),
         "recurrence": ev.get("recurrence") or [],
     }
+    from .reminder_schedule import summary_event
+    if summary_event(ev):
+        normalized['transparency'] = ev.get('transparency', 'opaque')
     return normalized
 
 
@@ -119,6 +122,28 @@ def operation_result(status, *, event=None, event_id=None, error=None, owner_ema
     }
 
 
+def deadline_datetime(value):
+    """An exact school deadline needs a real, explicitly offset Warsaw wall time."""
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?[+-]\d{2}:\d{2}', value):
+        raise ValueError('An exact deadline requires an explicit ISO timestamp and Warsaw offset.')
+    parsed = datetime.fromisoformat(value)
+    local = parsed.astimezone(ZONE)
+    if value[-6:] != local.isoformat()[-6:] or parsed.replace(tzinfo=None) != local.replace(tzinfo=None):
+        raise ValueError('The deadline offset does not match Europe/Warsaw.')
+    return local
+
+
+def ends_day(day, due):
+    """Both values are Warsaw civil dates/times, not elapsed 24-hour spans."""
+    return (due is not None and due.time() == datetime.min.time()
+            and (due.date() - day).days == 1)
+
+
+def validate_deadline_day(day, due):
+    if due.date() != day and not ends_day(day, due):
+        raise ValueError('Deadline timestamp and calendar day do not match.')
+
+
 def validate_analysis_time(proposal):
     """Reject malformed temporal contracts before persistence or calendar use."""
     def aware(value):
@@ -133,7 +158,7 @@ def validate_analysis_time(proposal):
     try:
         if proposal["all_day"]:
             start = date.fromisoformat(proposal["start"])
-            if proposal["start"] != start.isoformat():
+            if proposal["start"] != start.isoformat() or start == date.max:
                 raise ValueError("canonical date required")
             if proposal["end"] is not None:
                 end = date.fromisoformat(proposal["end"])
@@ -149,9 +174,8 @@ def validate_analysis_time(proposal):
             if not proposal["all_day"] or proposal["end"] is not None:
                 raise ValueError("actions are all-day without duration")
         if temporal_kind == "deadline" and due is not None:
-            if aware(due).astimezone(ZONE).date() != start:
-                raise ValueError("deadline date mismatch")
+            validate_deadline_day(start, deadline_datetime(due))
         elif due is not None:
             raise ValueError("only deadline has due_at")
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         raise RuntimeFailure("invalid_analysis_temporal_fields")

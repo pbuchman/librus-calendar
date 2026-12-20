@@ -180,13 +180,16 @@ class AgendaTests(unittest.TestCase):
         original = json.loads(json.dumps(snapshot))
         calls = []
         runtime = self.runtime(plan(snapshot, [item(snapshot, 'ignore', action=None)]), calls)
-        runtime.plan_agenda(snapshot)
-        prompt = agenda_prompt(snapshot)
+        from app.agenda import model_snapshot
+        view = model_snapshot(snapshot)
+        runtime.plan_agenda(view)
+        prompt = agenda_prompt(view)
         self.assertEqual(calls[0][1], prompt)
         self.assertEqual(runtime.last_agenda_metadata['input_bytes'], len(prompt.encode()))
         self.assertEqual(runtime.last_agenda_metadata['request_hash'], hashlib.sha256(prompt.encode()).hexdigest())
         self.assertEqual(contract['request_hash'], runtime.last_agenda_metadata['request_hash'])
-        self.assertEqual(decode_wire(wire_data(prompt)), original)
+        view.pop('observation')
+        self.assertEqual(decode_wire(wire_data(prompt)), view)
         self.assertEqual(snapshot, original)
 
     def test_shared_verified_learner_keeps_complete_input_under_budget(self):
@@ -222,6 +225,34 @@ class AgendaTests(unittest.TestCase):
                                       (status, deleted))
                 with self.assertRaisesRegex(RuntimeFailure, 'agenda_learner_mismatch'):
                     self.snapshot()
+
+    def test_unresolved_match_is_a_question_and_never_targets_a_candidate(self):
+        from app.agenda import materialize_plan
+
+        event = self.inventory()
+        calendar = {event['id']: event}
+        snapshot = self.snapshot(calendar)
+        question = item(snapshot, 'review', review_change='update', action=None,
+                        candidate_action_ids=['existing-action'], reason='Which project does this concern?')
+        for change in (dict(action=action()), dict(review_change='cancel'), dict(candidate_action_ids=[]),
+                       dict(candidate_action_ids=['unknown']), dict(new_offer_key='alternatives')):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeFailure, 'agenda_action_reference_invalid'):
+                validate_agenda_plan(plan(snapshot, [dict(question, **change)]), snapshot)
+        result = materialize_plan(self.store, snapshot, plan(snapshot, [question]), calendar, current=NOW)
+        saved, = result['items']
+        self.assertEqual(saved['status'], 'review')
+        self.assertNotEqual(saved['action_id'], 'existing-action')
+        self.assertEqual(saved['candidate_action_ids'], ['existing-action'])
+        proposal = self.store.get_proposal(saved['proposal_id'])
+        self.assertEqual(proposal['kind'], 'update')
+        self.assertIsNone(proposal['event_id'])
+        self.assertIsNone(proposal['start'])
+        with self.assertRaises(ValueError):
+            self.store.resolve_proposal(proposal['id'], 'approve', dict(start='2030-03-20'), current=NOW)
+        self.assertEqual(self.store.get_proposal(proposal['id'])['status'], 'review')
+        self.assertFalse(self.store.queue_operations(NOW))
+        self.assertEqual(self.store.db.execute('SELECT status FROM canonical_actions WHERE id=?',
+                                               ('existing-action',)).fetchone()[0], 'applied')
 
     def test_foreign_references_duplicate_targets_and_bad_dates_fail(self):
         event = self.inventory()
@@ -350,12 +381,10 @@ class AgendaTests(unittest.TestCase):
         for body in bodies:
             self.assertIn(body, calls[0][1])
         policy = (SCHEMAS / 'agenda_plan.md').read_text()
-        self.assertIn('context, not a second parent/child deadline', policy)
-        self.assertIn('independently states a distinct task or deliverable', policy)
-        self.assertIn('Announcement visibility alone does not establish', policy)
-        self.assertIn('explicit schoolwide or matching class/learner', policy)
-        self.assertIn('no Calendar envelope is required', policy)
-        self.assertIn('Do not transfer class/date authority', policy)
+        self.assertIn('Give a separate reminder to an action that must happen earlier than the event', policy)
+        self.assertIn('Use the verified learner, class or applicable school-wide audience', policy)
+        self.assertIn('Treat missing, deleted or partial data as gaps', policy)
+        self.assertIn('A need to reply to school does not itself require review', policy)
 
     def test_message_unread_attachment_count_is_context_without_attachment_content(self):
         message = self.store.get_message('fictional-message')
@@ -364,6 +393,97 @@ class AgendaTests(unittest.TestCase):
         source = next(source for source in snapshot['sources'] if source['kind'] == 'message')
         self.assertEqual(source['metadata']['attachment_count'], 2)
         self.assertNotIn('attachments', source)
+
+
+class ReviewRetentionTests(unittest.TestCase):
+    def setUp(self):
+        from app.agenda import materialize_plan
+        from app.data_admin import prune_state
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'state.sqlite3'
+        self.store = AppStore(self.path, config=TEST_CONFIG)
+        self.addCleanup(lambda: self.store.close())
+        self.store.ingest_sources({'learner': LEARNER, 'sources': [
+            dict(kind='announcement', upstream_id='club', learner_id=LEARNER['id'],
+                 title='Koło językowe', sender='Szkoła', published_at=(NOW - timedelta(days=35)).isoformat(),
+                 text='Termin ustalimy wspólnie.', metadata={})]}, NOW)
+        snapshot = assemble_agenda_snapshot(self.store, {}, current=NOW, owner_email=TEST_CONFIG.calendar_owner)
+        review = item(snapshot, 'review', review_change='create', action=None)
+        result = materialize_plan(self.store, snapshot, plan(snapshot, [review]), {}, current=NOW)
+        self.pid = result['items'][0]['proposal_id']
+        self.aid = result['items'][0]['action_id']
+        self.source = self.store.get_proposal(self.pid)['message_id']
+        self.assertIsNone(self.store.get_proposal(self.pid)['start'])
+        prune_state(self.store, apply=True, current=NOW)
+
+    def reopen(self):
+        self.store.close()
+        self.store = AppStore(self.path, config=TEST_CONFIG)
+
+    def test_expiring_projection_preserves_undated_diagnostic(self):
+        self.assertEqual(self.store.get_message(self.source)['text'], '')
+        self.assertTrue(self.store.get_source(self.source)['text'])
+        self.assertIsNotNone(self.store.get_proposal(self.pid))
+        self.assertEqual(self.store.get_proposal(self.pid)['status'], 'review')
+        self.assertEqual(self.store.queue_operations(NOW), [])
+
+    def test_repair_only_proven_review_without_authorizing_calendar_or_learning(self):
+        with self.store.db:
+            self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))
+        self.reopen()
+        self.reopen()
+        proposal = self.store.get_proposal(self.pid)
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal['canonical_action_id'], self.aid)
+        self.assertEqual(proposal['status'], 'review')
+        self.assertFalse(proposal.get('user_approved'))
+        self.assertEqual(self.store.queue_operations(NOW), [])
+        self.assertFalse(self.store.db.execute('SELECT 1 FROM decision_intents').fetchone())
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM activity_facts WHERE kind='human_decision'").fetchone())
+        with self.assertRaisesRegex(ValueError, 'no current future decision'):
+            self.store.resolve_proposal(self.pid, 'ignore', current=NOW)
+        self.reopen()
+        self.assertEqual(self.store.get_proposal(self.pid)['status'], 'review')
+        self.assertFalse(self.store.db.execute('SELECT 1 FROM decision_intents').fetchone())
+
+    def test_repaired_undated_review_has_no_form_and_rejects_submit(self):
+        from fastapi.testclient import TestClient
+        from app.web import create_app
+        from app.review_form import revision_for
+        with self.store.db:
+            self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))
+        self.reopen()
+        self.assertFalse(self.store.review_snapshot(self.pid)['_stale'])
+        client = self.enterContext(TestClient(
+            create_app(self.store, lambda: None, config=TEST_CONFIG, allow_local=True, now=lambda: NOW),
+            client=('127.0.0.1', 1234)))
+        page = client.get('/review')
+        endpoint = '/proposals/' + self.pid
+        self.assertNotIn(f'action="{endpoint}"', page.text)
+        self.assertEqual(client.get('/actions/' + self.aid).status_code, 200)
+        fields = {'action': 'reject', 'expected_revision': revision_for(self.store.review_snapshot(self.pid)),
+                  'csrf': client.cookies['librus_csrf']}
+        response = client.post(endpoint, data=fields, headers={'origin': 'http://testserver'}, follow_redirects=False)
+        self.assertEqual(response.status_code, 409)
+        self.reopen()
+        self.assertFalse(self.store.get_proposal(self.pid)['user_approved'])
+        self.assertIsNone(self.store.get_proposal(self.pid)['start'])
+        self.store.set_writes_paused(False)
+        self.assertEqual(self.store.queue_operations(NOW), [])
+
+    def test_changed_source_or_conflicting_decision_cannot_restore_review(self):
+        with self.store.db:
+            self.store.db.execute('DELETE FROM proposals WHERE id=?', (self.pid,))
+            self.store.db.execute("INSERT INTO canonical_decisions VALUES (?,?,?)",
+                                  (self.aid, '{"user_rejected":true}', NOW.isoformat()))
+        self.reopen()
+        self.assertIsNone(self.store.get_proposal(self.pid))
+        with self.store.db:
+            self.store.db.execute('DELETE FROM canonical_decisions WHERE action_id=?', (self.aid,))
+            self.store.db.execute("UPDATE sources SET content_hash='revision' WHERE id=?", (self.source,))
+        self.reopen()
+        self.assertIsNone(self.store.get_proposal(self.pid))
 
 
 if __name__ == '__main__':

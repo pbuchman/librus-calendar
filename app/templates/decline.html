@@ -1,0 +1,6 @@
+<label class="decline-reason">Powód odrzucenia (opcjonalnie)
+  <select name="decline_reason">
+    <option value="">Bez powodu</option>
+    {% for code, text in decline_reasons.items() %}<option value="{{ code }}">{{ text }}</option>{% endfor %}
+  </select>
+</label>

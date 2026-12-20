@@ -2,16 +2,10 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "snapshot_hash",
     "decision_reason",
     "items"
   ],
   "properties": {
-    "snapshot_hash": {
-      "type": "string",
-      "maxLength": 64,
-      "minLength": 64
-    },
     "decision_reason": {
       "type": "string",
       "maxLength": 2000,
@@ -27,14 +21,9 @@
         "required": [
           "operation",
           "action_id",
-          "candidate_action_ids",
           "sources",
           "reason",
           "action",
-          "review_change",
-          "offer_group_id",
-          "new_offer_key",
-          "preference_basis",
           "day_evidence"
         ],
         "properties": {
@@ -55,37 +44,14 @@
             ],
             "maxLength": 256
           },
-          "candidate_action_ids": {
-            "type": "array",
-            "maxItems": 100,
-            "items": {
-              "type": "string",
-              "maxLength": 256
-            }
-          },
           "sources": {
             "type": "array",
             "minItems": 1,
             "maxItems": 5000,
             "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "source_id",
-                "source_hash"
-              ],
-              "properties": {
-                "source_id": {
-                  "type": "string",
-                  "maxLength": 256,
-                  "minLength": 1
-                },
-                "source_hash": {
-                  "type": "string",
-                  "maxLength": 64,
-                  "minLength": 1
-                }
-              }
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1
             }
           },
           "reason": {
@@ -108,8 +74,8 @@
               "all_day",
               "temporal_kind",
               "due_at",
-              "activity_scope",
-              "optional"
+              "optional",
+              "school_cancelled"
             ],
             "properties": {
               "title": {
@@ -140,7 +106,8 @@
                 "enum": [
                   "event",
                   "deadline",
-                  "reminder"
+                  "reminder",
+                  "request"
                 ]
               },
               "due_at": {
@@ -150,81 +117,34 @@
                 ],
                 "maxLength": 40
               },
-              "activity_scope": {
-                "type": "string",
-                "enum": [
-                  "school",
-                  "extracurricular",
-                  "unknown"
-                ]
-              },
               "optional": {
+                "type": "boolean"
+              },
+              "school_cancelled": {
                 "type": "boolean"
               }
             }
           },
-          "review_change": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "create",
-              "update",
-              "cancel",
-              null
-            ]
-          },
-          "offer_group_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "maxLength": 256
-          },
-          "new_offer_key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "maxLength": 100
-          },
           "day_evidence": {
-            "type": ["object", "null"],
-            "additionalProperties": false,
-            "required": ["source_id", "quote"],
-            "properties": {
-              "source_id": {"type": "string", "minLength": 1, "maxLength": 256},
-              "quote": {"type": "string", "minLength": 5, "maxLength": 1000}
-            }
-          },
-          "preference_basis": {
             "type": [
               "object",
               "null"
             ],
             "additionalProperties": false,
             "required": [
-              "outcome",
-              "example_ids"
+              "source_id",
+              "quote"
             ],
             "properties": {
-              "outcome": {
+              "source_id": {
                 "type": "string",
-                "enum": [
-                  "accept",
-                  "reject",
-                  "uncertain"
-                ]
+                "minLength": 1,
+                "maxLength": 256
               },
-              "example_ids": {
-                "type": "array",
-                "maxItems": 50,
-                "items": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                }
+              "quote": {
+                "type": "string",
+                "minLength": 5,
+                "maxLength": 1000
               }
             }
           }

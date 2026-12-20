@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block main %}
+<style>
+body{background:#f9f8f4;color:#1c3135}main{margin:28px 0}h1{font:500 clamp(31px,4vw,47px)/1.12 Georgia,serif;letter-spacing:-.04em}
+.eyebrow{font-size:12px;letter-spacing:.13em;font-weight:650;text-transform:uppercase;color:#38645d}
+.deck{margin:24px 0;background:#173c3d;color:#fff;border-radius:14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));font-size:15px}
+.deck>div{padding:18px 22px}.deck b{font-size:36px;font-weight:550;display:block;font-variant-numeric:tabular-nums}.deck small{color:#d8e6e3}
+.deck>div+div{border-left:1px solid #446461}.deck .focus{color:#b4f7d8}
+progress{width:100%;height:14px;accent-color:#00685e}.bar{display:flex;flex-wrap:wrap;gap:4px;padding:12px 0}
+.bar a{padding:8px 11px;text-decoration:none;border-radius:7px;line-height:1.3;font-size:15px}
+.bar a:not(.active){background:#e8ede8;color:#284f4b}.bar a:hover,.line:hover,.cal a:hover{box-shadow:0 0 0 2px #70b1a3 inset}
+.group{margin:20px 0 6px}.line{display:grid;grid-template-columns:1fr 1fr minmax(140px,.55fr);text-decoration:none;gap:18px;align-items:start;border-top:1px solid #cfd9d8;padding:15px 10px}
+.line small,.line strong{display:block}.line small{margin-top:5px}.line strong{color:#173c3d}.line.header{border:0;font-weight:650}
+.tag{display:inline-block}.regression,.problem{color:#902b1a;background:#ffe5d9}.decision,.gap,.pending,.prod{background:#fff0d6;color:#704006}
+.equivalent,.same{background:#e6ecf1;color:#38495c}.callout{border-left:4px solid #137868;padding:12px 16px;background:#e6f3eb;margin:18px 0}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-left:1px solid #d5dad9;border-top:1px solid #d5dad9;margin:15px 0}
+.cal>div{border-right:1px solid #d5dad9;border-bottom:1px solid #d5dad9;background:white;padding:6px;min-height:84px;font-size:14px}
+.cal>div:nth-child(7n),.cal>div:nth-child(7n-1){background:#f1f3f0}.cal .outside{opacity:.5}.cal .weekday{min-height:auto;text-align:center}
+.cal a{display:block;text-decoration:none;margin:5px 0;padding:5px;border-radius:4px;font-size:13px;font-weight:550}.sol{background:#ddf3e8;color:#034d43}
+.cal a em{font-size:11px;display:block;font-style:normal;text-transform:uppercase;font-weight:700}
+.mob{display:none}.entry{margin:10px 0;padding:9px 0;border-top:1px solid #dce1dc}.entry p{max-width:79ch}details{margin:14px 0}
+@media(max-width:780px){.deck>div{padding:10px}.deck b{font-size:27px}.deck,.deck small{font-size:13px}
+.line,.cal{display:block}.line>div{margin:8px 0}.mob{display:inline}.line.header,.weekday,.empty{display:none}.cal a{font-size:15px;padding:10px}
+.cal>div{min-height:auto}.bar a{font-size:14px}form label{width:100%}input[type=search]{width:100%}}
+</style>
+<p class="eyebrow">Etap 8 · Pełna historia</p>
+{% if not ready %}
+<h1>Odtwarzanie kalendarza</h1>
+{% if stats.status=='absent' %}<p>Nie rozpoczęto przebiegu.</p>{% else %}
+<div class="deck"><div>Godziny<b>{{ stats.ticks }}</b><small>z {{ stats.hours }} · {{ (100*stats.ticks/stats.hours)|round(1) }}%</small></div>
+<div class="focus">Aktywne wpisy<b>{{ stats.events }}</b><small>{{ stats.reviews }} do decyzji</small></div>
+<div>Odpowiedzi SOL<b>{{ stats.completed }}</b><small>{{ '%.3f'|format(stats.known_usd|float) }} USD wg cennika</small></div></div>
+<progress aria-label="Odtworzone godziny" max="{{ stats.hours }}" value="{{ stats.ticks }}"></progress>
+<p>Zegar symulacji · {{ stamp(stats.instant) }} · {{ stats.sources }} źródeł · {{ stats.unhandled }} w kolejce</p>
+<p>Błędy walidacji · {{ stats.validation_errors }} &nbsp; Odroczone godziny · {{ stats.deferred_hours }}</p>
+<p>Stan · {{ stats.status }} {% if stats.reason %} · {{ stats.reason }}{% endif %}</p>
+<a href="{{ url(page='stage8') }}">Odśwież postęp</a>
+{% endif %}
+{% else %}
+{% set tab=q.get("tab","list") %}
+{% set evlabels={'available':'zgodne wersje źródeł','no_snapshot':'brak migawki operacji','late':'źródło dostępne później','missing_version':'brak dokładnej wersji'} %}
+{% set kind_names={'event':'Wydarzenie','reminder':'Przypomnienie','deadline':'Termin','unknown':'Brak typu'} %}
+{% set operations={'ignore':'Pominięcie','link':'Powiązanie','create':'Dodanie','review':'Pytanie','update':'Zmiana','cancel':'Anulowanie'} %}
+{% set reasons={'missing':'Brak odpowiednika','missing_revision':'Brak rewizji','source_unavailable':'Brak wersji źródła','matched':'Zgodna propozycja','not_applied':'nie zastosowano','applied':'zastosowano','approve':'Akceptacja','ignore':'Odrzucenie'} %}
+{% macro entry(e,side) %}
+<div><span class="mob muted">{{ side }} · </span>{% if e %}<strong>{{ e.title }}</strong>
+<small>{{ span(e) }}{% if e.state!='active' %} · anulowane{% endif %}</small>{% else %}<span class="muted">Brak wpisu</span>{% endif %}</div>
+{% endmacro %}
+{% macro trace(items) %}
+{% for a in items %}<div class="entry"><small>{{ stamp(a.stamp) }} · {{ operations.get(a.operation,a.operation) }} · {{ a.get('status','—') }}</small>
+{% if a.get('action') %}<p><b>{{ a.action.title }}</b> · {{ kind_names.get(a.action.temporal_kind,a.action.temporal_kind) }}
+{% if a.action.due_at %} · do {{ stamp(a.action.due_at) }}{% endif %}</p>
+{% if a.action.get('description') %}<details><summary>Opis zaproponowany przez SOL</summary><div class="text">{{ a.action.description }}</div></details>{% endif %}
+{% endif %}<p>{{ a.reason }}</p></div>
+{% else %}<p>Brak działań z tą wersją źródła.</p>{% endfor %}
+{% endmacro %}
+{% macro choice(d) %}
+<div class="entry"><small>{{ stamp(d.stamp) }} · {{ reasons.get(d.decision,d.decision) }}</small>
+<p>{{ d.proposed.get('title','') if d.get('proposed') else 'Brak wersji propozycji' }} · {{ reasons.get(d.status,d.status) }} · {{ reasons.get(d.effect,d.effect) }}</p>
+{% if d.get('reason') %}<p>{{ d.reason }}</p>{% endif %}</div>
+{% endmacro %}
+{% if record %}
+<a href="{{ link() }}">← Wróć do porównania</a>
+<h1>{{ (record.sol or record.prod).title }}</h1>
+<p>{{ labels[record.outcome] }} {% for f in record.diff if f in diff_names %} · {{ diff_names.get(f,f) }}{% endfor %}</p>
+{% if is_prod %}<div class="callout"><span class="tag {{ record.assessment.grade }}">{{ grades[record.assessment.grade] }}</span> {{ record.assessment.reason }}</div>{% endif %}
+<div class="split">{% for side,name in [('prod',left),('sol','SOL 7.1')] %}
+<section><p class="eyebrow">{{ name }}</p>{{ entry(record[side],name) }}
+{% if record[side] %}<p>{{ record[side].sources|length }} źr.</p>
+{% if is_prod and side=='prod' %}
+<p>{{ evlabels[record.evidence] }}</p>
+{% for h in record.history %}<div class="entry">{{ stamp(h.at) }} · {{ h.action }}<br><small>{{ evlabels[h.evidence] }}
+{% if h.delay is not none %} · różnica SOL − PROD {{ h.delay }} s{% endif %}</small></div>{% endfor %}
+{% else %}
+{% set info=types.get('old' if side=='prod' else 'sol',{}).get(record[side].id) %}
+{% if info %}<p>{{ kind_names.get(info.kind,info.kind) }}{% if info.due %} · do {{ stamp(info.due) }}{% endif %}</p>{% endif %}
+{% for c in record[side].changes %}<p><small>{{ stamp(c.at) }} · {{ c.action }}</small></p>{% endfor %}{% endif %}
+{% endif %}</section>{% endfor %}</div>
+{% if detail.related %}<h2>Powiązane tą samą wersją źródła</h2>
+{% for p in detail.related %}<a class="item" href="{{ link(case=p.key) }}">{{ (p.sol or p.prod).title }} · {{ span(p.sol or p.prod) }}</a>{% endfor %}{% endif %}
+<section><h2>Źródła obu wpisów</h2>
+{% for s in detail.links %}<details {{ 'open' if loop.first }}><summary>{{ s.row.source.title if s.row else s.kind }} · {{ s.status }} · {{ "oba" if s.sides|length==2 else left if "prod" in s.sides else "SOL 7.1" }}</summary>
+{% if s.row %}<p><small>{{ stamp(s.row.visible) }} · {{ kinds.get(s.row.kind,s.row.kind) }}</small> · <a href="{{ url(item=s.row.key) }}">W archiwum</a></p>
+<div class="text">{{ s.row.source.text or 'Brak treści.' }}</div>{% endif %}</details>{% else %}Brak powiązanych źródeł.{% endfor %}</section>
+<section><h2>Co zrobił SOL 7.1</h2><p class="muted">Działania dla tych samych wersji źródeł, także dotyczące innych wydarzeń. Status w momencie planowania.</p>
+{{ trace(detail.steps) }}{% for d in detail.choices %}{{ choice(d) }}{% endfor %}
+<details><summary>Pierwszy SOL</summary>{{ trace(detail.previous_steps) }}</details></section>
+<a href="{{ link() }}">← Wróć do porównania</a>
+{% else %}
+<h1>Co zmieniło się w kalendarzu?</h1>
+<p>Porównanie od <b>{{ since.strftime('%d.%m.%Y') }}</b> · {{ periods.sol.hours }} godzin · {{ periods.sol.versions }} nowych wersji źródeł</p>
+<p class="muted">Uwzględniamy także późniejsze terminy zapowiedziane przed początkiem roku szkolnego. Dane dostępne do {{ stamp(stats.end) }}.</p>
+<div class="deck"><div>PROD<b>{{ active.active }}</b><small>aktywnych · {{ active.cancelled }} anulowano</small></div>
+<div class="focus">SOL 7.1<b>{{ periods.sol.active }}</b><small>aktywnych · {{ new.pending|length }} oczekuje</small></div>
+<div>Pierwszy SOL<b>{{ periods.old.active }}</b><small>aktywnych · {{ old.pending|length }} oczekuje</small></div></div>
+{% if stop %}<p><span class="tag warn">Wznowiono</span> Pierwsze zatrzymanie po {{ stop.ticks }} godzinach · <code>{{ stop.reason }}</code>. Po korekcie walidatora wykorzystano zapisaną odpowiedź nr {{ stop.answers|length }}.</p>{% endif %}
+{% if decision %}<div class="callout">{{ decision }}</div>{% else %}<p>Trwa ocena merytoryczna różnic.</p>{% endif %}
+<div class="flex between"><div class="bar">{% for k,v in [('list','Różnice'),('calendar','Kalendarz'),('history','Kontrola przebiegu')] %}
+<a class="{{ 'active' if tab==k }}" href="{{ link(tab=k) }}">{{ v }}</a>{% endfor %}</div>
+{% if tab!='history' %}<div class="bar">{% for k,v in [('prod','PROD'),('old','Pierwszy SOL')] %}
+<a class="{{ 'active' if q.get('base','prod')==k }}" href="{{ link(base=k,grade='',filter='',q='') }}">{{ v }} vs 7.1</a>{% endfor %}</div>{% endif %}</div>
+{% if tab=='calendar' %}
+<div class="bar">{% for m in months %}<a class="{{ 'active' if month==m }}" href="{{ link(month=m) }}">{{ month_label(m) }}</a>{% endfor %}</div>
+<div class="flex between"><h2>{{ month_label(month)|capitalize }}</h2><div class="bar">
+{% for s,v in [('both','Razem'),('prod',left),('sol','SOL 7.1')] %}<a class="{{ 'active' if mode==s }}" href="{{ link(show=s) }}">{{ v }}</a>{% endfor %}
+</div></div><small>Aktywne wpisy · identyczne pozycje w widoku łącznym pokazujemy raz. Anulowane znajdziesz na liście.</small>
+<div class="cal">{% for day in days %}<div class="weekday">{{ day }}</div>{% endfor %}
+{% for d,items in grid %}<div class="{{ 'outside' if d.isoformat()[:7]!=month }} {{ 'empty' if not items }}"><b>{{ d.day }} <span class="mob">{{ days[d.weekday()] }}</span></b>
+{% for p,side,e in items %}{% set same=p.outcome=='same' and mode=='both' %}
+<a href="{{ link(case=p.key,month=month) }}" class="{{ 'same' if same else side }}"><em>{{ 'Oba' if same else left if side=='prod' else 'SOL 7.1' }}</em>
+{% if e.start|length>10 %}{{ stamp(e.start)[11:16] }} {% endif %}{{ e.title }}</a>{% endfor %}</div>{% endfor %}</div>
+{% elif tab=='list' %}
+{% if is_prod %}<p>Pełne wersje źródeł · {{ evidence_count }}/{{ active.total() }} wpisów PROD. Każdy wiersz to para lub pojedynczy wpis. Połączenie kilku wpisów może dać kilka wierszy.</p>
+<div class="bar">{% for k,v in grades.items() if counts[k] %}<a class="{{ 'active' if q.get('grade')==k }}" href="{{ link(grade=k,filter='',q='') }}">{{ v }} · {{ counts[k] }}</a>{% endfor %}</div>
+{% else %}<p>Pierwszy przebieg poprzedza poprawki wykonawcy. Różnice obejmują też ich wpływ.</p>{% endif %}
+<form method="get">
+<input type="hidden" name="page" value="stage8"><input type="hidden" name="base" value="{{ q.get('base','prod') }}"><input type="hidden" name="grade" value="{{ q.get('grade','') }}">
+<label>Porównanie <select name="filter"><option value="">Wszystkie wpisy</option>
+{% for k,v in labels.items() %}<option value="{{ k }}" {{ 'selected' if q.get('filter')==k }}>{{ v }} · {{ outcomes[k] }}</option>{% endfor %}
+{% if is_prod %}<option value="gap" {{ 'selected' if q.get('filter')=='gap' }}>Luki w źródłach</option>{% endif %}</select></label>
+<label>Szukaj <input type="search" name="q" value="{{ q.get('q','') }}" placeholder="Tytuł wydarzenia"></label>
+<button>Filtruj</button><a href="{{ link(grade='',filter='',q='') }}">Wyczyść</a></form>
+<p><small>Wyniki · {{ found|length }} z {{ cases|length }}</small></p>
+<div class="line header"><div>{{ left }}</div><div>SOL 7.1</div><div>Porównanie</div></div>
+{% for p in found %}<a class="line" href="{{ link(case=p.key) }}">
+{{ entry(p.prod,left) }}{{ entry(p.sol,'SOL 7.1') }}
+<div>{% if is_prod %}<span class="tag {{ p.assessment.grade }}">{{ grades[p.assessment.grade] }}</span>{% endif %}
+<small>{{ labels[p.outcome] }}{% for f in p.diff if f in diff_names %} · {{ diff_names.get(f,f) }}{% endfor %}</small>
+{% if is_prod and p.evidence!='available' %}<small>Brak dokładnej wersji</small>{% endif %}</div></a>{% else %}<p>Brak wyników dla tych filtrów.</p>{% endfor %}
+{% else %}
+<h2 class="group">Kontrole merytoryczne</h2><p class="muted">Odnośniki prowadzą do porównania z PROD.</p>
+{% for c in checks %}<div class="entry"><b>{{ c.name }}</b> <span class="tag {{ c.grade }}">{{ grades[c.grade] }}</span> {{ c.reason }} {% if c.get('key') %}<a href="{{ url(page='stage8',tab='history',case=c.key) }}">Szczegóły</a>{% endif %}{% for r in c.links %} · <a href="{{ url(item=r.key) }}">Źródło {{ loop.index }}</a>{% endfor %}</div>{% else %}<p>Oczekiwanie na ocenę.</p>{% endfor %}
+<section><h2>Pełne przebiegi wraz z przygotowaniem</h2>
+<p>Od {{ since.strftime('%d.%m.%Y') }} wykonano {{ periods.sol.calls }} wywołań SOL 7.1. Wcześniej przetworzono {{ new.observations|length - periods.sol.versions }} wersji w ramach przygotowania. Koszt obejmuje oba okresy.</p>
+<p>{{ stats.model }} / {{ stats.effort }} · {{ stats.start }} – {{ stamp(stats.end) }} · {{ stats.hours }} godzin · {{ new.observations|length }} wersji źródeł</p>
+<table><tr><th>Miara</th><th>Pierwszy SOL</th><th>SOL 7.1</th></tr>
+{% if totals %}{% for k,v in kind_names.items() if totals.old[k] or totals.sol[k] %}<tr><td>{{ v }} · aktywne</td><td>{{ totals.old[k] }}</td><td>{{ totals.sol[k] }}</td></tr>{% endfor %}{% endif %}
+{% for k,v in [('completed','Odpowiedzi'),('validation_errors','Godziny zakończone błędem walidacji'),('deferred_hours','Godziny odroczone'),('unhandled','Źródła w kolejce'),('unknown_calls','Nieznany wynik'),('input_tokens','Tokeny wejścia'),('cached_tokens','Z pamięci podręcznej'),('output_tokens','Tokeny wyjścia'),('known_usd','USD wg cennika')] %}
+<tr><td>{{ v }}</td><td>{{ old.stats[k] }}</td><td>{{ stats[k] }}</td></tr>{% endfor %}
+{% for k,v in [('interventions','Pytania'),('repeated_interventions','Ponowienia'),('offers','Grupy wyboru')] %}<tr><td>{{ v }}</td><td>{{ old[k] }}</td><td>{{ new[k] }}</td></tr>{% endfor %}</table>
+<p class="muted">PROD nie zawiera wiarygodnego podziału na typy ani opisów. Koszt według zużycia. Rozliczenie kredytów niepotwierdzone. Dla {{ complete_ops }} z {{ ops }} operacji PROD mamy migawkę i źródła dostępne na czas.</p></section>
+<section><h2>Dni wolne · {{ days_off.expected }} dni w źródłach</h2>
+<p>Uwzględniamy całodniowe wpisy z dokładnie powiązanymi źródłami terminarza. Brak potwierdzenia może wynikać z braku wersji.</p>
+{% for k,label in [('prod','PROD'),('sol','SOL 7.1')] %}<h3>{{ label }} · {{ days_off[k].covered }} dni</h3>
+{% for field,title in [('missing','Bez potwierdzenia'),('extra','Nadmiarowe'),('repeated','Powtórzone')] %}
+<p>{{ title }} · {{ days_off[k][field]|join(', ') or 'brak' }}</p>{% endfor %}{% endfor %}
+{% for g in days_off.groups %}<p>{{ 'Scalenie' if g.kind=='merge' else 'Podział' }} · {{ g.prod|length }} → {{ g.sol|length }}</p>
+{% for side in ['prod','sol'] %}{% for e in g[side] %}<a class="item" href="{{ url(page='stage8',tab='history',case=index[side][e.id].key) }}">{{ side|upper }} · {{ e.title }} · {{ span(e) }}</a>{% endfor %}{% endfor %}{% endfor %}
+</section>
+<section><h2>Decyzje historyczne · {{ new.decisions|length }}</h2>{% for d in new.decisions %}{{ choice(d) }}{% endfor %}</section>
+<section><h2>Otwarte propozycje · {{ new.pending|length }}</h2>{% for p in new.pending %}<div class="entry">{{ p.title }} · {{ p.start or 'bez daty' }} · {{ 'do decyzji' if p.status=='review' else 'oczekuje' }}</div>{% endfor %}</section>
+{% endif %}
+{% endif %}
+{% endif %}
+{% endblock %}

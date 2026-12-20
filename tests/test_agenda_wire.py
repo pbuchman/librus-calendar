@@ -22,7 +22,7 @@ def fictional_snapshot():
                     'decisions': [{'user_rejected': True}], 'current_decision': {'user_approved': True},
                     'calendar': [{'current': None}]} for i in range(70)],
         'offer_groups': [{'status': 'selected', 'members': [], 'selected_proposal_id': 'fictional-choice'}],
-        'preferences': {'enabled': False, 'examples': []}, 'unsettled_operations': []}
+        'unsettled_operations': []}
 
 
 def json_bytes(value):
@@ -128,7 +128,7 @@ class AgendaWireTests(unittest.TestCase):
         self.assertEqual(error.input_bytes, len(prompt.encode()))
         self.assertEqual(error.input_limit_bytes, 320000)
         self.assertEqual(set(error.section_bytes), {'sources', 'source_catalog', 'agenda', 'offer_groups',
-                                                  'preferences', 'unsettled_operations', 'envelope'})
+                                                  'unsettled_operations', 'envelope'})
         self.assertEqual(sum(error.section_bytes.values()), error.input_bytes)
         wire = wire_data(prompt)
         for key in set(error.section_bytes) - {'envelope'}:

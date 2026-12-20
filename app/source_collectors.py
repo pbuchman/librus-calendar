@@ -771,13 +771,13 @@ def _select_month(client, form, year, month):
         error.collection_step = 'calendar_select'
         raise
 
-def _months(start, end):
+def _months(start, end, *, history=False):
     year, month = start.year, start.month
     result = []
     while (year, month) <= (end.year, end.month):
         result.append((year, month))
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
-    if len(result) > MAX_MONTHS:
+    if len(result) > (12 if history else MAX_MONTHS):
         raise SourceCollectionError('calendar_window_unsupported')
     return result
 
@@ -797,6 +797,10 @@ def _set_holiday_dates(source, dates, detail_text):
                     event_end=periods[0]['end'] if len(periods) == 1 else None)
     source['text'] = detail_text + '\nObserved event dates: ' + ', '.join(dates)
     metadata['content_hash'] = _digest([source['title'], source['text'], source['published_at'], dates])
+
+
+def calendar_detail_body(fields):
+    return '\n'.join(f'{key}: {value}' for key, value in fields.items())
 
 
 def _calendar_source(client, entry, identity, *, learner_id, fetched_at, start, end, holiday, report):
@@ -837,7 +841,7 @@ def _calendar_source(client, entry, identity, *, learner_id, fetched_at, start, 
     event_start, event_end = detail.get('event_range', (entry['event_start'], None))
     tooltip_text = PUBLICATION_STAMP.sub('', entry['tooltip']).strip()
     visible_text = '\n'.join(dict.fromkeys(filter(None, (entry['title'], tooltip_text))))
-    body = '\n'.join(f'{key}: {value}' for key, value in fields.items()) or entry['tooltip'] or entry['title']
+    body = calendar_detail_body(fields) or entry['tooltip'] or entry['title']
     if 'text' in partial_fields:
         body = ''
     metadata = {'identity_basis': 'provider_id' if entry['detail_path'] else 'metadata_key',
@@ -853,10 +857,11 @@ def _calendar_source(client, entry, identity, *, learner_id, fetched_at, start, 
     return {'id': identity, 'kind': entry['kind'], 'upstream_id': entry['upstream_id'],
             'learner_id': learner_id, 'title': entry['title'], 'sender': detail.get('nauczyciel', ''),
             'published_at': publication, 'updated_at': None, 'fetched_at': fetched_at,
-            'text': body, 'deleted': False, 'metadata': metadata}
+            'text': body, 'deleted': False, 'metadata': metadata,
+            '_listing_digest': _digest(visible_text)}
 
 
-def collect_calendar(client, *, learner_id, fetched_at, start, end, learner=None, report=None):
+def collect_calendar(client, *, learner_id, fetched_at, start, end, learner=None, report=None, history=False):
     sink = getattr(client, 'collection_diagnostic_sink', None)
     private_sink = getattr(client, 'private_form_diagnostic_sink', None)
     with collection_attempt(sink, collection_step='calendar_initial'):
@@ -870,7 +875,7 @@ def collect_calendar(client, *, learner_id, fetched_at, start, end, learner=None
     salvaged = False
     try:
         with collection_attempt(sink, collection_step='calendar_collect'), source_step('calendar_scan', 'skip_kind'):
-            for year, month in _months(start, end):
+            for year, month in _months(start, end, history=history):
                 selected = False
                 if (form['year'], form['month']) != (year, month):
                     # A failed POST may still change the session view. Restore in
@@ -985,12 +990,23 @@ def collect_sources(client, *, current=None, past_days=30, future_days=60):
     if current.tzinfo is None:
         current = current.replace(tzinfo=WARSAW)
     current = current.astimezone(WARSAW)
+    return _collect_window(client, current.date() - timedelta(days=30), current.date() + timedelta(days=60))
+
+
+def collect_history(client, start, end):
+    """Explicit school-year history; the normal 30-day synchronization is unchanged."""
+    if not isinstance(start, date) or not isinstance(end, date) or not 0 < (end - start).days <= 366:
+        raise SourceCollectionError('source_window_invalid')
+    return _collect_window(client, start, end - timedelta(days=1), history=True)
+
+
+def _collect_window(client, start, end, *, history=False):
     fetched_at = datetime.now(timezone.utc).isoformat()
     coverage = {kind: {'complete': 0, 'partial': 0, 'skipped': 0, 'list_complete': True} for kind in KINDS}
     result = {'sources': [], 'complete_kinds': [], 'learner': None, 'status': 'partial', 'errors': [],
               'coverage': coverage, 'gaps': [],
-              'kind_errors': {}, 'fetched_at': fetched_at, 'window_start': (current.date() - timedelta(days=30)).isoformat(),
-              'window_end': (current.date() + timedelta(days=60)).isoformat()}
+              'kind_errors': {}, 'fetched_at': fetched_at, 'window_start': start.isoformat(),
+              'window_end': end.isoformat()}
     sink = getattr(client, 'collection_diagnostic_sink', None)
 
     def report(error, kinds, source_id='', fields=(), *, skipped=False, list_gap=False, fallback='source_collection_failed'):
@@ -1031,7 +1047,7 @@ def collect_sources(client, *, current=None, past_days=30, future_days=60):
     for kinds, collect in (
         (('announcement',), lambda: parse_announcements(_read(client, '/ogloszenia'), learner_id=learner['id'], fetched_at=fetched_at, report=report)),
         (CALENDAR_KINDS, lambda: collect_calendar(client, learner_id=learner['id'], fetched_at=fetched_at,
-            start=date.fromisoformat(result['window_start']), end=date.fromisoformat(result['window_end']), learner=learner, report=report)),
+            start=date.fromisoformat(result['window_start']), end=date.fromisoformat(result['window_end']), learner=learner, report=report, history=history)),
     ):
         try:
             if kinds == ('announcement',):

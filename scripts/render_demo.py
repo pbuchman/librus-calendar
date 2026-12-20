@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Reproduce the four fictional public screenshots using loopback-only demo UI."""
+"""Exercise synthetic scenarios in Chrome against the loopback-only demo."""
 import argparse
 from datetime import date, datetime, timedelta
 import html
+from http.client import HTTPConnection, HTTPException
+import socket
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
-from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.ui_fixture import CALENDAR_EVENTS, DEMO_LABEL
+from scripts.ui_fixture import CALENDAR_EVENTS, DEMO_LABEL, SCENARIOS
 
 
 def calendar_illustration():
@@ -38,6 +39,90 @@ def calendar_illustration():
 +</style><main><div class="banner">{DEMO_LABEL}</div><header><div><h1>Kalendarz tygodniowy / Week view</h1><p>4–10 marca / March 2030 · Europe/Warsaw</p></div><span class="pill">calendar@example.test</span></header><section class="calendar"><div class="headings"><div></div>{headings}</div><div class="all-day"><span>cały dzień<br>all-day</span>{all_day}</div><div class="grid">{hours}{events}</div></section><footer><strong>Lokalna ilustracja / Local illustration.</strong> Nie jest funkcją kalendarza aplikacji ani zrzutem Google Calendar.<br>Not an app calendar feature or a Google Calendar screenshot. Optional robotics is awaiting approval and is absent here.</footer></main></html>'''.replace('\n+', '\n')
 
 
+def offline_panels(folder):
+    """Render the production templates with fictional, unconnected contexts for Chrome.
+
+    These temporary responses are intercepted by Playwright, never served by a test
+    endpoint on the application. OAuth actions are exercised in test_google_picker_web.
+    """
+    from contextlib import closing
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.core import AppStore
+    from app.google_oauth import CalendarChoice, CalendarPanel
+    from app.web import create_app
+    from scripts.agenda_fixture import fixed_time, scenario_time
+    from scripts.ui_fixture import DEMO_CONFIG, make_demo_app, seed_store
+
+    start = scenario_time('audit') + timedelta(seconds=1)
+    with fixed_time(start - timedelta(days=32)):
+        store = AppStore(folder / 'clock.sqlite3', config=DEMO_CONFIG)
+    with closing(store):
+        store.set_writes_paused(False)
+        with fixed_time(start):
+            store.finish_sync_run(store.start_sync_run(trigger='manual'), 'ok')
+        with patch.dict('os.environ', {'LIBRUS_SYNC_MINUTE': '15'}):
+            panel = create_app(store, lambda: None, demo_mode=True, config=DEMO_CONFIG, now=lambda: current)
+        with TestClient(panel, client=('127.0.0.1', 50000)) as client:
+            configured = store.status
+            for name, seconds, fetching in (
+                ('before', 14 * 60 + 59, None), ('after', 15 * 60 + 1, None), ('ninety', 90 * 60, True),
+                ('stale', 90 * 60 + 1, True), ('disabled', 90 * 60 + 2, False),
+                ('resumed', 90 * 60 + 4, True), ('paused', 90 * 60 + 3, True)
+            ):
+                current = start + timedelta(seconds=seconds)
+                store.set_writes_paused(name == 'paused')
+                with patch.object(store, 'status', side_effect=lambda: dict(configured(), fetch_enabled=fetching)):
+                    result = client.get('/activity/summary')
+                    result.raise_for_status()
+                    (folder / (name + '.html')).write_text(result.text, encoding='utf-8')
+
+            response = client.get('/')
+            response.raise_for_status()
+            long_id = 'kalendarz-' + 'bardzodluganazwacelu' * 10 + '@example.test'
+            option = CalendarChoice('fictional-id', long_id, 'Kalendarz szkoły', 'owner',
+                                    'owner@example.test', 'Europe/Warsaw')
+            picker = CalendarPanel('choose', 'owner@example.test', (option,), calendar_id=long_id)
+            content = response.template.render(dict(response.context, google_calendar=picker,
+                                               calendar_label=long_id, dev_mode=True))
+            (folder / 'picker.html').write_text(content, encoding='utf-8')
+
+            bad_plan = dict(latest_plan=dict(error_code='agenda_context_overflow',
+                                             metadata=dict(input_bytes=100001, input_limit_bytes=100000)))
+            with fixed_time(current):
+                store.start_sync_run(trigger='manual')
+            with patch.object(store, 'status', side_effect=lambda: dict(configured(), agenda=bad_plan)):
+                running = client.get('/')
+                running.raise_for_status()
+                (folder / 'running.html').write_text(running.text, encoding='utf-8')
+
+    # Rare link contexts, rendered without sending an invalid or repeated decision.
+    with closing(seed_store(folder / 'links.sqlite3', scenario='audit')) as store:
+        with TestClient(make_demo_app(store, scenario='audit'), client=('127.0.0.1', 50000)) as client:
+            def snapshot(name, path, **changes):
+                response = client.get(path)
+                response.raise_for_status()
+                html = response.template.render(dict(response.context, **changes))
+                (folder / (name + '.html')).write_text(html, encoding='utf-8')
+
+            review = client.get('/review').context
+            view, cards = review['view'], review['cards']
+            offer = view['groups'][0]
+            view['issues'] = [cards[0]['case']]
+            cards[0]['proposal'].update(blocked_offer=True, blocked_offer_message_id=offer['message_id'])
+            snapshot('issues', '/', view=view)
+            snapshot('conflict', '/review', view=view, cards=cards, conflict=True,
+                     proposal_id=cards[0]['proposal']['id'])
+            snapshot('offer-conflict', '/review', conflict=True, group_id=offer['id'])
+            gap = dict(kind='message', source_id=view['by_message']['audit-5'], blocking=True,
+                       first_at=start.isoformat(), last_at=start.isoformat(), attempts=1,
+                       code='fetch_failed', first_run='demo')
+            recovered = dict(gap, first_at=(start - timedelta(days=2)).isoformat(),
+                             last_at=(start - timedelta(days=1)).isoformat(), recovered_at=start.isoformat())
+            del recovered['first_run']
+            snapshot('gap', '/sources', gap_history=dict(open=[gap], recovered=[recovered]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parents[1]/'docs/assets')
@@ -46,36 +131,52 @@ def main():
     parser.add_argument('--playwright-module', default='playwright')
     parser.add_argument('--browser-executable', default='', help='Optional existing Chromium/Chrome executable')
     parser.add_argument('--port', type=int, default=8796)
+    parser.add_argument('--scenario', choices=SCENARIOS, default='default')
     args = parser.parse_args()
+    if not 1024 <= args.port <= 65535:
+        parser.error('Use an unprivileged local port between 1024 and 65535.')
+    try:
+        with socket.create_server(('127.0.0.1', args.port)):
+            pass
+    except OSError as exc:
+        raise RuntimeError('Demo port is unavailable. Choose another local port.') from exc
     args.output.mkdir(parents=True, exist_ok=True)
     args.qa_output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='librus-demo-render-') as scratch:
+        if args.scenario == 'audit':
+            offline_panels(Path(scratch))
         calendar = Path(scratch)/'calendar.html'
         calendar.write_text(calendar_illustration(), encoding='utf-8')
-        with subprocess.Popen([sys.executable, str(Path(__file__).with_name('ui_fixture.py')), '--port', str(args.port)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as server:
+        with subprocess.Popen([sys.executable, str(Path(__file__).with_name('ui_fixture.py')), '--port', str(args.port), '--scenario', args.scenario], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as server:
             try:
                 url = f'http://127.0.0.1:{args.port}'
                 for _ in range(100):
                     if server.poll() is not None:
                         raise RuntimeError('Demo server stopped: ' + server.stderr.read().decode())
+                    # Direct loopback only. Never use a proxy or follow a redirect.
+                    connection = HTTPConnection('127.0.0.1', args.port, timeout=2)
                     try:
-                        with urlopen(url, timeout=1) as response:
-                            if response.status == 200:
-                                break
-                    except OSError:
+                        connection.request('GET', '/')
+                        with connection.getresponse() as response:
+                            if response.status != 200 or DEMO_LABEL.encode() not in response.read():
+                                raise RuntimeError('Unexpected response on demo port.')
+                        break
+                    except (OSError, HTTPException):
                         time.sleep(0.1)
+                    finally:
+                        connection.close()
                 else:
                     raise RuntimeError('Demo server did not become ready.')
                 subprocess.run([args.node, str(Path(__file__).with_name('render_demo.cjs')), url,
                                 str(args.output.resolve()), str(calendar), str(args.qa_output.resolve()),
-                                args.playwright_module, args.browser_executable], check=True)
+                                args.playwright_module, args.browser_executable, args.scenario], check=True)
             finally:
                 server.terminate()
                 try:
                     server.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     server.kill()
-    print('Four synthetic screenshots generated; QA evidence: ' + str(args.qa_output))
+    print(f'{args.scenario} synthetic checks complete. Evidence in {args.qa_output}')
 
 
 if __name__ == '__main__':

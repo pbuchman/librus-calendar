@@ -10,16 +10,17 @@ WRITE_ACTIONS = frozenset(('create', 'update', 'cancel', 'other'))
 SCHEMA_PATH_FIELDS = frozenset((
     'snapshot_hash', 'decision_reason', 'items', 'operation', 'action_id', 'candidate_action_ids',
     'sources', 'reason', 'action', 'review_change', 'offer_group_id', 'new_offer_key',
-    'preference_basis', 'source_id', 'source_hash', 'title', 'description', 'start', 'end',
-    'all_day', 'temporal_kind', 'due_at', 'activity_scope', 'optional', 'outcome', 'example_ids', 'other',
+    'source_id', 'source_hash', 'title', 'description', 'start', 'end', 'school_cancelled',
+    'all_day', 'temporal_kind', 'due_at', 'activity_scope', 'optional', 'other',
 ))
 SCHEMA_VALIDATORS = frozenset(('type', 'required', 'additionalProperties', 'maxLength', 'minLength',
                                'pattern', 'maxItems', 'minItems', 'enum', 'other'))
 JSON_TYPES = frozenset(('array', 'object', 'string', 'boolean', 'number', 'null', 'other'))
 CAS_FIELDS = ('checkpoint_present', 'local_state_hash', 'processed_versions', 'bootstrap_versions',
               'authority_versions', 'message_versions', 'catalog_count', 'source_count', 'snapshot_hash',
-              'ledger_contract_versions', 'ledger_contract_hash', 'ledger_source_present', 'ledger_source_version')
-INPUT_SECTIONS = ('sources', 'source_catalog', 'agenda', 'offer_groups', 'preferences', 'unsettled_operations')
+              'ledger_contract_versions', 'ledger_contract_hash', 'ledger_source_present', 'ledger_source_version',
+              'compact_protected_ids')
+INPUT_SECTIONS = ('sources', 'source_catalog', 'agenda', 'offer_groups', 'unsettled_operations')
 CAS_SECTIONS = (*INPUT_SECTIONS, 'learner', 'collection_health', 'calendar_binding', 'policy_hash',
                 'planner_version', 'model', 'effort', 'as_of_date', 'timezone')
 SNAPSHOT_TABLES = frozenset(('settings', 'sources', 'canonical_actions', 'proposals', 'events',
@@ -31,7 +32,7 @@ JOURNAL_FIELDS = (CALENDAR_ACTIONS + ' prior_status runtime_status runtime_code 
 ITEM = 'item_operation item_position'
 REF = ITEM + ' ref_position'
 BUDGET_FIELDS = ('input_bytes limit_bytes section_bytes source_count catalog_count agenda_count '
-                 'changed_body_count context_body_count unavailable_count offer_count preference_example_count '
+                 'changed_body_count context_body_count unavailable_count offer_count '
                  'unsettled_operation_count')
 
 # Every reason has a single decision and a fixed set of fields. Evidence never

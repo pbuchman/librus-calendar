@@ -16,4 +16,4 @@ dependencies = [
 packages = ["app"]
 
 [tool.setuptools.package-data]
-app = ["templates/*.html", "static/*.css", "schemas/*.json", "schemas/*.md"]
+app = ["templates/*.html", "static/*.css", "static/*.js", "schemas/*.json", "schemas/*.md"]

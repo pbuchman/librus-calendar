@@ -312,8 +312,8 @@ class HumanEventDecisionTests(unittest.TestCase):
         ui_store = AppStore(self.store.path, config=TEST_CONFIG)
         original_pending = self.store.pending_operations
 
-        def reapprove_after_operation_read(limit=100):
-            cached = original_pending(limit)
+        def reapprove_after_operation_read(limit=100, **filters):
+            cached = original_pending(limit, **filters)
             ui_store.resolve_proposal(update['id'], 'approve', {'title': 'Latest approved title'})
             ui_store.queue_operations(NOW)
             return cached

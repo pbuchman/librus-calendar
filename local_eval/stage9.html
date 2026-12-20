@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block main %}
+<style>
+body{background:#f8f8f4;color:#163536}main{margin:28px 0}
+h1{font:500 clamp(30px,4vw,47px)/1.12 Georgia,serif}h2{margin-top:22px}
+header{margin-bottom:20px}header small{font-weight:650;letter-spacing:.13em;color:#38645d}
+.deck{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
+.deck section{margin:0;min-width:0}.hero section{background:#153e3d;color:#fff;border:0}
+.hero strong{display:block;color:#b4f7d8;font-size:30px}.hero small{color:#cbebe4}
+.bar{margin:20px 0}.bar a{padding:9px;border-radius:6px}
+.item{text-decoration:none}.item:hover,.item:focus{background:#e8f4ee}
+.rec{padding:12px 0;border-top:1px solid #dfe5e5}
+.series{display:flex;align-items:end;gap:1px;height:80px;margin:10px 0}.series i{background:#9cdcc8;flex:1}
+</style>
+<header><small>ETAP 9 · ZAKRES AGENDY</small>
+<h1>{{ 'Historia i jakość decyzji' if not selected|default('') else case.title }}</h1></header>
+{% if status=='pending' %}<section>Trwa przygotowanie wyników. Ocena będzie dostępna po zamknięciu obu serii.</section>
+{% elif selected %}
+<a class="back" href="{{ url(page=page,pair=pair,grade=grade) }}#c{{ selected }}">← Wróć do listy</a>
+{% for ref in case.get('reference',[]) %}<article><details><summary>Dowód z etapu 8 · {{ ref.grade }}</summary>
+{% if ref.prod %}<p>PROD · {{ ref.prod.start }} · {{ ref.prod.title }}</p>{% endif %}<p>{{ ref.reason }}</p></details></article>{% endfor %}
+{% for check in case.checks %}<p>{{ check }}</p>{% endfor %}
+{% for n in case.sources %}{% set row=(rows|sort(attribute='visible'))[n|int-1] %}
+<article><details><summary>Źródło {{ n }} · {{ row.source.title }} · {{ stamp(row.visible) }}</summary>
+<div class="text">{{ row.source.text }}</div>
+{% if row.source.metadata %}<p>{{ row.source.metadata.get('visible_text','') }}</p>{% endif %}</details></article>
+{% endfor %}
+<div class="deck">
+{% for label,seq in case.outputs|dictsort %}
+<section><h2>{{ label }}</h2>
+{% if status=='scored' %}{% set verdict=grades[selected][label] %}<span class="tag {{ 'warn' if verdict.grade in ['regression','unknown'] }}">{{ labels[verdict.grade] }}</span><p>{{ verdict.reason }}</p>{% endif %}
+{% for i in seq %}<div class="rec"><small>{{ stamp(i.at) }} · {{ i.kind }} · {{ i.status }}</small>
+<h3>{{ i.title }}</h3>
+{% if i.get('start') %}<b>{{ i.start }} → {{ i.end }}</b>{% endif %}
+{% if i.get('due') %}<p>Termin {{ i.due }}</p>{% endif %}
+{% if i.get('open') %}<p class="tag warn">Otwarte pytanie</p>{% endif %}
+<p>{{ i.get('description') or '' }}</p>
+{% if i.get('reason') %}<details><summary>Uzasadnienie</summary><p>{{ i.reason }}</p></details>{% endif %}
+{% for n in i.get('sources',[]) if n in cases or n.isdigit() %}<a href="{{ url(page=page,pair=pair,grade=grade,case=n) }}">#{{ n }}</a> {% endfor %}
+</div>{% else %}<p>Brak działania</p>{% endfor %}</section>
+{% endfor %}</div>
+{% else %}
+{% if status=='scored' %}
+<p>Rekomendacja <b>{{ score.recommendation }}</b> · okres od 1 września · próg 70% · jeden przebieg na wariant</p>
+<div class="deck hero">{% for a in 'ABC' %}{% set v=score[a] %}
+<section>{{ a }} · {{ {'A':'Pełna agenda','B':'Indeks historii','C':'Bez indeksu'}[a] }}
+<strong>{{ '{:,}'.format(usage[a].input).replace(',',' ') if usage[a].input else 'brak' }}</strong>tokenów wejścia
+{% if a!='A' and usage[a].input %} · −{{ '%.2f'|format(100-100*usage[a].input/usage.A.input) }}%{% endif %}
+<p>Jakość · {{ {'pass':'zaliczona','fail':'niezaliczona','unknown':'nierozstrzygnięta'}[v.quality] }}</p>
+<div class="series">{% for t in usage[a].timeline %}<i style="height:{{ [100,(t.tokens or 0)/1000]|min }}%" title="{{ stamp(t.at) }} · {{ t.tokens }}"></i>{% endfor %}</div>
+<small>{{ usage[a].calls }} zapytań · pełna seria {{ v.full.usd }} USD</small>
+<p>{{ v.period.active }} aktywnych · {{ v.questions }} pytań · {{ v.open }} otwartych</p>
+<details><summary style="color:white">Rozliczenie</summary>
+{% if a!='A' %}<p>Prognoza na A · {{ forecast[a] }}</p>{% endif %}
+<p>Od września · cache {{ usage[a].cached }} · wyjście {{ usage[a].output }} · {{ usage[a].usd }} USD</p>
+<p>Sierpień · {{ v.warmup.input }} wejścia · {{ v.warmup.usd }} USD</p></details></section>
+{% endfor %}</div>
+<div class="bar flex">{% for p in ['AB','AC','BC'] %}<a class="{{ 'active' if p==pair }}" href="{{ url(page=page,pair=p,grade=grade) }}">{{ p[0] }} ↔ {{ p[1] }}</a>{% endfor %}</div>
+<details><summary>Kalendarz · {{ pair }}</summary>
+{% for entry in score.pairs[pair] %}<div class="split item">{% for e in [entry.prod,entry.sol] %}<div>{{ e.start ~ ' · ' ~ e.title if e else '—' }}</div>{% endfor %}</div>{% endfor %}</details>
+<form><input type="hidden" name="page" value="stage9"><input type="hidden" name="pair" value="{{ pair }}"><select name="grade" aria-label="Ocena"><option value="">Wszystkie oceny</option>{% for g,l in labels.items() %}<option value="{{ g }}" {{ 'selected' if grade==g }}>{{ l }}</option>{% endfor %}</select><button>Filtruj</button></form>
+{% else %}<p>Ocena przed ujawnieniem wyników. Kolejność X, Y i Z jest losowana osobno dla każdej sprawy.</p>{% endif %}
+<h2>Źródła, decyzje i kontrole · {{ cases|length }}</h2>
+{% for k,c in cases|dictsort %}<a class="item" id="c{{ k }}" href="{{ url(page=page,pair=pair,grade=grade,case=k) }}"><b>{{ k }}</b> · {{ c.title or 'Bez tytułu' }}
+{% if not c.included %}<small> · przygotowanie</small>{% endif %}
+{% for a in pair %}<span class="tag">{{ a }} · {{ labels[grades[k][a].grade] }}</span>{% endfor %}</a>{% endfor %}
+{% endif %}
+{% endblock %}

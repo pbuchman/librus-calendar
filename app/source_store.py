@@ -74,7 +74,7 @@ def supports_partial_day(source, item, learner):
     action = item.get('action') or {}
     metadata = source.get('metadata') or {}
     if (item['operation'] != 'create' or item.get('new_offer_key') or item.get('offer_group_id')
-            or item.get('candidate_action_ids') or item.get('preference_basis')
+            or item.get('candidate_action_ids')
             or not missing or missing - {'text', 'fields', 'event_range'}
             or evidence.get('source_id') != source['id'] or not valid_calendar_audience(source, learner)
             or not action.get('all_day') or action.get('temporal_kind') != 'deadline' or action.get('due_at')
@@ -254,6 +254,7 @@ class SourceStoreMixin:
 
     def _initialize_sources(self):
         from .core import utcnow
+        from .reminder_schedule import owned_summary
         self.db.executescript(SOURCE_SCHEMA)
         from .agenda_incremental import LEDGER_SCHEMA
         self.db.execute(LEDGER_SCHEMA)
@@ -265,6 +266,8 @@ class SourceStoreMixin:
         for row in self.db.execute("SELECT * FROM messages WHERE payload_hash IS NOT NULL").fetchall():
             self._mirror_message_source(row)
         for row in self.db.execute('SELECT * FROM proposals').fetchall():
+            if owned_summary(row):
+                continue
             self._register_legacy_action(row)
             payload = json.loads(row['payload'])
             aid = payload.get('canonical_action_id') or row['id']
@@ -287,16 +290,27 @@ class SourceStoreMixin:
                   'all_day':bool(start.get('date')),'temporal_kind':'event','activity_scope':'unknown','source_quote':'',
                   'status':'applied','event_id':event['id'],'inventory_only':True,'canonical_action_id':event['proposal_id']}
             self.db.execute('INSERT OR IGNORE INTO canonical_actions VALUES (?,?,?,?,?)',(event['proposal_id'],event['proposal_id'],json.dumps(item,ensure_ascii=False),'applied',event['updated_at']))
+        from .data_admin import restore_pruned_reviews
+        restore_pruned_reviews(self)
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('source_schema_version','1')")
 
-    def _mirror_message_source(self, row):
+    def _observe_source(self, source, previous, stamp):
+        from . import activity
+        activity.observed(self.db, source, first=previous is None, stamp=stamp)
+
+    def _mirror_message_source(self, row, *, observed=False, deleted=None):
         from .core import utcnow
         data = json.loads(row['payload'])
         if self.db.execute("SELECT 1 FROM sources WHERE id=? AND kind<>'message'",(row['id'],)).fetchone():
             return
         sid = source_identity('message', row['id'])
-        previous = self.db.execute('SELECT payload,content_hash,fetched_at,status FROM sources WHERE id=?', (sid,)).fetchone()
+        previous = self.db.execute('SELECT payload,content_hash,fetched_at,status,deleted FROM sources WHERE id=?',
+                                   (sid,)).fetchone()
         changed = not previous or previous['content_hash'] != row['payload_hash']
+        # Only an explicit observation can end a deletion. A migration or
+        # ordinary refresh without a visibility flag keeps the stored state.
+        was_deleted = bool(previous and previous['deleted'])
+        deleted = was_deleted if deleted is None else bool(deleted)
         fetch_stamp = row['fetched_at'] or utcnow()
         metadata = {'attachment_count': data['attachment_count']} if data.get('attachment_count') is not None else {}
         if data.get('partial_fields'):
@@ -304,17 +318,31 @@ class SourceStoreMixin:
         payload = {'id': sid, 'kind': 'message', 'upstream_id': row['id'], 'learner_id': self._setting('source_learner_id',''),
                    'title': data.get('subject', ''), 'sender': data.get('sender', ''),
                    'published_at': data.get('sent_at'), 'updated_at': None, 'text': data.get('text', ''),
-                   'url': '', 'metadata': metadata, 'deleted': False}
-        if previous and not changed and previous['status'] == 'retained':
-            payload = json.loads(previous['payload'])
-        elif data.get('partial_fields'):
-            _record_partial_evidence(payload, previous, changed)
+                   'url': '', 'metadata': metadata, 'deleted': deleted}
         state = {'analysis_pending':'pending','analysis_failed':'failed','retained':'retained'}.get(row['status'], 'analyzed')
-        self.db.execute('INSERT INTO sources(id,kind,upstream_id,learner_id,payload,content_hash,status,published_at,updated_at,fetched_at,analyzed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,content_hash=excluded.content_hash,status=CASE WHEN sources.content_hash<>excluded.content_hash THEN excluded.status ELSE sources.status END,published_at=excluded.published_at,fetched_at=excluded.fetched_at',
-            (sid, 'message', row['id'], self._setting('source_learner_id',''), json.dumps(payload, ensure_ascii=False), row['payload_hash'], state,
-             payload['published_at'], None, fetch_stamp, row['analyzed_at']))
-        if changed:
+        if not changed and previous['status'] == 'retained':
+            payload = dict(json.loads(previous['payload']), deleted=deleted)
+            state = 'retained'
+        else:
+            if data.get('partial_fields'):
+                _record_partial_evidence(payload, previous, changed)
+            if deleted:
+                state = 'deleted'
+        self.db.execute("""INSERT INTO sources(id,kind,upstream_id,learner_id,payload,content_hash,status,deleted,
+                            published_at,updated_at,fetched_at,analyzed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,content_hash=excluded.content_hash,
+                            status=CASE WHEN sources.content_hash<>excluded.content_hash OR sources.deleted<>excluded.deleted
+                                        THEN excluded.status ELSE sources.status END,
+                            deleted=excluded.deleted,published_at=excluded.published_at,fetched_at=excluded.fetched_at""",
+            (sid, 'message', row['id'], self._setting('source_learner_id',''), json.dumps(payload, ensure_ascii=False),
+             row['payload_hash'], state, int(deleted), payload['published_at'], None, fetch_stamp, row['analyzed_at']))
+        # Returning after a deletion is a fresh observation, even if the body
+        # and its hash are identical. Commit visibility and evidence together.
+        if changed or was_deleted != deleted:
             self.db.execute('UPDATE sources SET content_since=? WHERE id=?', (fetch_stamp, sid))
+            if observed and not deleted:
+                self._observe_source(dict(payload, status=state, content_hash=row['payload_hash']),
+                                     previous, fetch_stamp)
 
     def _register_legacy_action(self, row):
         from .core import utcnow
@@ -331,6 +359,7 @@ class SourceStoreMixin:
 
     def _source(self, row):
         result = json.loads(row['payload'])
+        result.pop('_listing_digest', None)
         result.update({key: row[key] for key in ('id','kind','upstream_id','learner_id','content_hash','status','published_at','updated_at','fetched_at','analyzed_at','last_error','outcome','reason')})
         result['deleted'] = bool(row['deleted'])
         result['action_ids'] = [r[0] for r in self.db.execute('SELECT action_id FROM action_sources WHERE source_id=? ORDER BY action_id', (row['id'],))]
@@ -446,6 +475,12 @@ class SourceStoreMixin:
             # not a content edit that warrants another model invocation.
             hashed_payload = {k:v for k,v in payload.items() if k!='metadata'}
             hashed_payload['metadata'] = {k:v for k,v in payload['metadata'].items() if k not in {'fetched_at','page','window_start','window_end'}}
+            # The first ingest precedes profile selection. Retain the local
+            # comparison value outside the content hash and planner input.
+            listing = data.get('_listing_digest')
+            if (self.simulation and kind == 'school_event' and isinstance(listing, str)
+                    and len(listing) == 64 and all(c in '0123456789abcdef' for c in listing)):
+                payload['_listing_digest'] = listing
             clean.append((payload,digest(hashed_payload)))
         from .source_collectors import SOURCE_ERROR_CODES
         raw_coverage = batch.get('coverage') or {}
@@ -494,7 +529,7 @@ class SourceStoreMixin:
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('source_learner_verified','true')")
             self.db.execute("UPDATE source_health SET learner_verified=1 WHERE kind='message'")
             for payload,hashed in clean:
-                row = self.db.execute('SELECT content_hash,status,payload,fetched_at FROM sources WHERE id=?',(payload['id'],)).fetchone()
+                row = self.db.execute('SELECT content_hash,status,payload,fetched_at,deleted FROM sources WHERE id=?',(payload['id'],)).fetchone()
                 is_changed = not row or row['content_hash'] != hashed
                 state = 'deleted' if payload['deleted'] else ('pending' if is_changed else row['status'])
                 # An unchanged source whose retention elapsed must not bring its
@@ -507,6 +542,9 @@ class SourceStoreMixin:
                 self.db.execute('INSERT INTO sources(id,kind,upstream_id,learner_id,payload,content_hash,status,deleted,published_at,updated_at,fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,content_hash=excluded.content_hash,status=excluded.status,deleted=excluded.deleted,published_at=excluded.published_at,updated_at=excluded.updated_at,fetched_at=excluded.fetched_at,last_error=NULL',
                     (payload['id'],payload['kind'],payload['upstream_id'],learner_id,json.dumps(payload,ensure_ascii=False),hashed,state,int(payload['deleted']),payload.get('published_at'),payload.get('updated_at'),stamp))
                 if is_changed:
+                    # The collection reference time predates the network read.
+                    # Record acceptance inside this transaction, as for messages.
+                    self._observe_source(dict(payload, status=state, content_hash=hashed), row, utcnow())
                     self.db.execute('UPDATE sources SET content_since=? WHERE id=?',(stamp,payload['id']))
                     changed += 1
                     self.db.execute("UPDATE source_previews SET status='stale' WHERE source_id=? AND source_hash<>? AND status='ready'",(payload['id'],hashed))
@@ -672,10 +710,6 @@ class SourceStoreMixin:
         action = self.db.execute('SELECT proposal_id FROM canonical_actions WHERE id=?', (item['canonical_action_id'],)).fetchone()
         if not action or action[0] != item['id']:
             return 'A newer agenda revision supersedes this proposal.'
-        if item.get('preference_decision') and not item.get('user_approved'):
-            from .preferences import authorizes_participation
-            if not authorizes_participation(self, item):
-                return 'Learned participation evidence changed; fresh review is required.'
         group_id = item.get('alternative_group_id')
         if group_id and not self.db.execute('SELECT 1 FROM proposal_group_members WHERE group_id=? AND proposal_id=?', (group_id, item['id'])).fetchone():
             selected = self.db.execute("SELECT p.id,p.payload FROM proposal_groups g JOIN proposal_group_members m ON m.group_id=g.id AND m.proposal_id=g.selected_proposal_id JOIN proposals p ON p.id=m.proposal_id WHERE g.id=? AND g.status='selected'", (group_id,)).fetchone()
@@ -720,7 +754,7 @@ class SourceStoreMixin:
 
     def prune_source_content(self,current=None,apply=False):
         """30-day text; minimal future facts/decisions and unknown writes survive."""
-        from .core import WARSAW,as_datetime,utcnow
+        from .core import WARSAW,agenda_action_fingerprint,as_datetime,utcnow
         from .data_admin import minimal_proposal,FLAGS
         current=current or datetime.now(WARSAW)
         cutoff=current-timedelta(days=30)
@@ -750,6 +784,8 @@ class SourceStoreMixin:
             for actionrow in self.db.execute('SELECT c.* FROM canonical_actions c JOIN action_sources a ON a.action_id=c.id WHERE a.source_id=? AND a.relation NOT IN (?,?,?)',(sid,CORROBORATION_RELATION,EXPIRED_FACT_RELATION,CLOSED_OFFER_RELATION)).fetchall():
                 item=json.loads(actionrow['payload'])
                 minimal=minimal_proposal(item)
+                if item.get('agenda_plan_id'):
+                    minimal.setdefault('original_agenda_action_hash', agenda_action_fingerprint(item))
                 for key in ('canonical_action_id','source_id','source_hash','source_kind','source_version_at','optional','recipient_basis'):
                     if key in item:minimal[key]=item[key]
                 # Minimal typed anchors enable later evidence-assisted retrieval;
@@ -762,6 +798,8 @@ class SourceStoreMixin:
                     proposal=self.db.execute('SELECT * FROM proposals WHERE id=?',(actionrow['proposal_id'],)).fetchone()
                     if proposal:
                         clean=minimal_proposal(self._proposal(proposal))
+                        if minimal.get('original_agenda_action_hash'):
+                            clean.setdefault('original_agenda_action_hash', minimal['original_agenda_action_hash'])
                         clean.update({k:v for k,v in minimal.items() if k in ('canonical_action_id','source_id','source_hash','source_kind','source_version_at','optional','recipient_basis','action_identity','recipient')})
                         self.db.execute('UPDATE proposals SET payload=? WHERE id=?',(json.dumps(clean,ensure_ascii=False),proposal['id']))
             # An expired, unverified fact owns its own diagnostic canonical row.

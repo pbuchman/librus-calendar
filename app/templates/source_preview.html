@@ -1,10 +1,49 @@
-{% macro preview_plan(item) %}
-{% if item.status == 'ready' %}
-{% if item.plan_available %}
-{% for result in item.planned_outcomes %}
-<article class="recognized preview-outcome"><span class="status-tag">Podgląd: {{ {'added':'Dodano', 'linked':'Powiązano', 'enriched':'Uzupełniono', 'review':'Do sprawdzenia', 'ignored':'Pominięto', 'analysis_incomplete':'Analiza niepełna'}.get(result.outcome, 'Brak danych') }}</span><h3>{{ result.payload.title or 'Informacja bez działania' }}</h3><p>{{ result.reason or 'Wynik dopasowania w podglądzie; wymaga ponownej walidacji przy aktywacji.' }}</p><p>{{ (result.payload.start|human_date) if result.payload.start else 'Termin nieustalony' }}{% if result.payload.optional %} · Opcjonalne przypomnienie{% endif %}</p><p class="muted">Pewność: {{ result.payload.confidence|source_label('confidence') }} · {{ result.payload.activity_scope|source_label('activity_scope') }}</p>{% if result.target_id %}<p><a href="/actions/{{ result.target_id|urlencode }}">Istniejące wspólne działanie</a></p>{% else %}<p class="muted">Planowane działanie w podglądzie — bez aktywnego wpisu.</p>{% endif %}{% if result.retained_decision %}<p class="notice">Zachowana decyzja rodzica: {{ result.retained_decision }}.</p>{% endif %}{% if result.changes %}<h4>Planowana różnica wobec obecnego działania</h4><dl class="preview-diff">{% for change in result.changes %}<dt>{{ change.label }}</dt><dd>Obecnie: {{ change.before }}<br>W podglądzie: {{ change.after }}</dd>{% endfor %}</dl>{% elif result.target_id %}<p class="muted">Bez zmiany istniejącego działania.</p>{% endif %}{% if result.payload.source_quote %}<blockquote>{{ result.payload.source_quote }}</blockquote>{% endif %}</article>
-{% else %}<p>Podgląd nie planuje działania w kalendarzu.</p>{% endfor %}
-{% else %}<p class="notice">Brak zapisanego planu dopasowania. Wymagana świeża analiza podglądu.</p>{% endif %}
-{% elif item.status == 'stale' %}<p class="notice">Podgląd wymaga ponownej analizy po aktualizacji. Wynik pojawi się po jej zakończeniu.</p>
-{% else %}<p>Ten wynik nie jest gotowym planem. Wymagana świeża analiza podglądu.</p>{% endif %}
-{% endmacro %}
+<header class="page-heading">
+  <h1>Podgląd agendy</h1>
+  <a id="preview-decisions" href="/review">Przejdź do decyzji</a>
+</header>
+{% set plan = agenda_preview %}
+<section class="paper preview">
+  <h2>Podgląd — bez zapisu do kalendarza</h2>
+  {% if not plan %}
+    <p>Nie ma jeszcze zapisanego podglądu. Najbliższe terminy znajdziesz w <a id="preview-agenda" href="/">agendzie</a>.</p>
+  {% elif plan.status != 'preview' %}
+    <p class="warning">Ostatnia próba podglądu nie powiodła się. Wcześniejszy wynik nie jest bieżącym podglądem.</p>
+    {% if plan.error_code %}<details><summary>Szczegóły próby</summary><p>{{ plan.error_code }}</p></details>{% endif %}
+  {% else %}
+    <p>Historyczny podgląd z {{ plan.created_at|human_date }} nie potwierdza obecnej aktualności danych.</p>
+    {% if plan.metadata.source_collection_at %}<p>Ostatnie pobranie źródeł {{ plan.metadata.source_collection_at|human_date }}</p>{% endif %}
+    {% if plan.payload.decision_reason %}<p>{{ plan.payload.decision_reason }}</p>{% endif %}
+    {% for item in plan.planned_items %}
+      <article class="planned">
+        {% set label = {'create':'Proponowany nowy termin','update':'Proponowana zmiana','link':'Powiązano',
+                        'ignore':'Pominięto','review':'Propozycja do oceny','cancel':'Proponowane odwołanie'}.get(item.change, 'Wynik') %}
+        <strong>{{ label }}{% if item.operation == 'review' and item.change != 'review' %} · do oceny{% endif %}</strong>
+        {% if item.change == 'cancel' %}
+          <p>Podgląd nie odwołał wydarzenia.</p>
+          {% if item.current %}
+            <p>{{ 'Wpis odwołany w ostatnim znanym stanie' if item.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }} z {{ item.current.observed_at|human_date }}</p>
+            <h3>{{ item.current.title|title_text }}</h3>
+            <p>{{ item.current|when }}</p>
+          {% else %}<p>Brak potwierdzonych danych wpisu do odwołania. Sprawdź tytuł i termin w Kalendarzu Google.</p>{% endif %}
+        {% else %}
+          {% if item.action.title %}<h3>{{ item.action.title|title_text }}</h3>{% endif %}
+          {% if item.action.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
+          {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
+        {% endif %}
+        {% if item.reason %}<p>{{ item.reason }}</p>{% endif %}
+        {% if item.existing %}
+          {% set shown = item.current if item.change == 'cancel' else item.action %}
+          <a id="preview-case-{{ item.return_id }}" href="{{ link('/actions', item.existing.id, anchor='detail') }}"
+             aria-label="Otwórz powiązaną sprawę, {{ shown.title|title_text if shown and shown.title else label }}, pozycja {{ loop.index }}">Otwórz powiązaną sprawę</a>
+        {% endif %}
+        {% if item.changes %}<h3>Proponowana zmiana wobec obecnego działania</h3>
+          {% for change in item.changes %}<p>{{ change.label }} {{ change.before }} → {{ change.after }}</p>{% endfor %}
+        {% endif %}
+        {% for source in item.sources if source %}
+          <p><a id="preview-source-{{ item.return_id }}-{{ source.id|row_id }}" href="{{ link('/sources', source.id, anchor='detail') }}">{{ source.title or 'Źródło bez tytułu' }}</a></p>
+        {% endfor %}
+      </article>
+    {% else %}<p>Podgląd nie zawiera propozycji.</p>{% endfor %}
+  {% endif %}
+</section>

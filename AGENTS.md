@@ -7,7 +7,7 @@ first run the read-only planning POC, then replace the old engine after its acce
 
 - Read only message, announcement and school-calendar text; no attachment, image, PDF, OCR or external-link content.
 - Keep one agenda in the existing SQLite database, runtime, Calendar, app timer and Netdata integration.
-- Use one tool-free structured task per changed coherent snapshot: full new/changed texts, affected human/Calendar context, compact whole-source catalog, whole agenda, decisions and offers.
+- Use one tool-free structured task per changed coherent snapshot: full new/changed texts, affected Calendar context, a compact whole-source catalog and an agenda with current school facts and open offer links. Keep decision history in SQLite.
 - Do not retrospectively reanalyze processed ignored history. New automatic creates need an available changed body; catalog/context alone cannot authorize them.
 - Advance only explicitly handled exact source versions atomically with local materialization. Preview, failure and stale input never advance the source ledger. Retention/deletion are version changes even with the same content hash.
 - Measure the complete bounded input before calling; overflow fails visibly, without silent truncation or a bespoke paging engine.
@@ -20,17 +20,24 @@ first run the read-only planning POC, then replace the old engine after its acce
 - Check current Calendar state before applying; material changes to user-controlled entries and cancellations require approval.
 - Review blocks affected actions only; keep dependent offer choices atomic. Missing sources or plan items never authorize deletion.
 - Reconcile uncertain writes read-only before retrying; preview cannot mutate active decisions, queue or Calendar.
-- External edits, decisions and policy/planner changes invalidate reuse; own successful writes advance content and authority baselines. Day/fetch clocks alone do not cause inference. Unchanged runs still reconcile and check health.
-- Preference learning is explicit opt-in and future-only. Import only the protected administrative cutoff/excluded IDs, never old decisions as examples. Record examples only at supported human decision APIs; automatic bookkeeping and administrative cleanup are excluded.
-- Use the same SOL/high task with an explicit latest50 compact example window. Require two independent consistent choices before automatic standalone participation/decline; model judges similarity. Preserve manual changes, cancellations, audience/date checks, unknown-write reconciliation and human one-choice offers. Never invent a human approval flag; bind learned creates to the applied plan, example context and action content at queue/claim time.
+- External edits, decisions and policy/planner changes invalidate reuse; own successful writes advance content and authority baselines. Parent clicks and day/fetch clocks alone do not cause inference. Unchanged runs still reconcile and check health.
+
 
 ## Complexity, models and privacy
 
 - Do not add blind model verification, certificates, lexical semantic rules, graph/vector databases, per-candidate calls or dynamic provider retry matrices.
 - Delegate implementation with explicit scope and validation. Check the host catalog and choose the newest available Sol in Codex or Sonnet (`model: sonnet`) in Claude Code at `high`. Use `xhigh` only for demonstrated difficulty in a bounded task. Astra in Codex, Opus (`model: opus`) in Claude Code and efforts `max` or `ultra` require a later explicit request. Report any unavailable model or effort.
-- Keep the application runtime explicitly configured as `gpt-6.1-sol/high` on both hosts. Worker selection does not change the planner or preference-learning model.
+- Keep the application runtime explicitly configured as `gpt-6.1-sol/high` on both hosts. Worker selection does not change the planner model.
 - Show a failed POC's concrete bad input/output and narrow cause before changing it; use a few meaningful acceptance scenarios.
 - Keep real school data, credentials and deployment identifiers private; public examples are fictional. Read the installed Home Dev secrets policy for configuration/deployment. Do not create hourly Codex acceptance automations; keep the app hourly sync.
+
+## Local historical comparisons
+
+For a local historical comparison, use the existing frozen cohort described in
+[local_eval/README.md](local_eval/README.md). Run `python -m local_eval verify`
+first. Reuse its exact inputs, cutoff and isolated production reference on every
+run. Never silently refresh, replace or expand the cohort. New collection
+requires an explicit request. Report missing evidence separately from outcomes.
 
 Codex: On the first request of a new chat, use `set_thread_title` to set a concise Polish title.
 Format: `[Librus] Kontekst • Temat` (max 65 characters). Preserve manually assigned titles.

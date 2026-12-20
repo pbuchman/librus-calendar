@@ -8,7 +8,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from test_agenda import AgendaTests, NOW, action, item, plan
-from app.agenda import AgendaPlanner, assemble_agenda_snapshot, materialize_plan, agenda_prompt, MAX_INPUT_BYTES
+from app.agenda import AgendaPlanner, assemble_agenda_snapshot, materialize_plan, agenda_prompt, model_snapshot, MAX_INPUT_BYTES
 from legacy_codex_runtime import event_fingerprint, RuntimeFailure
 from app.sync import SyncController
 from test_support import TEST_CONFIG
@@ -282,14 +282,15 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertFalse(_rejected(self.snapshot(runtime.events)['agenda'][0]))
         self.assertEqual(len(runtime.writes), 1)
 
-    def test_reject_new_confirmation_does_not_review_it_again_from_context(self):
+    def test_parent_click_without_source_change(self):
         original, runtime, planner = self.rejected_trip()
         self.confirm_trip(original, runtime)
         revised = planner.run(NOW)['items'][0]
         self.assertEqual(revised['operation'], 'review')
         self.store.resolve_proposal(revised['proposal_id'], 'ignore')
-        repeated = planner.run(NOW)['items'][0]
-        self.assertEqual(repeated['operation'], 'ignore')
+        calls = runtime.calls
+        repeated = planner.run(NOW)
+        self.assertEqual((repeated['items'], repeated['model_calls'], runtime.calls), ([], 0, calls))
         self.assertEqual(planner.run(NOW)['status'], 'unchanged')
         self.assertEqual(len(self.store.list_proposals()), 2)
         self.assertEqual(runtime.writes, [])
@@ -437,7 +438,7 @@ class AgendaIntegrationTests(AgendaTests):
         planner = AgendaPlanner(self.store, runtime)
         with tempfile.TemporaryDirectory() as directory:
             schemas = Path(directory)
-            for name in ('agenda_plan.md', 'agenda_plan.json'):
+            for name in ('agenda_plan.md', 'agenda_plan.json', 'agenda_internal.json'):
                 (schemas / name).write_text((SCHEMAS / name).read_text())
             (schemas / 'agenda_plan.md').write_text('Fictional preceding wire policy.\n' + (SCHEMAS / 'agenda_plan.md').read_text())
             with patch('app.agenda.SCHEMAS', schemas):
@@ -447,14 +448,69 @@ class AgendaIntegrationTests(AgendaTests):
         ledger = [tuple(row) for row in self.store.db.execute('SELECT * FROM agenda_processed_sources ORDER BY source_id')]
         before_calls = runtime.calls
         result = planner.run(NOW)
-        self.assertEqual(result['model_calls'], 1)
+        self.assertEqual(result['model_calls'], 0)
         self.assertFalse(result['reused'])
-        self.assertEqual(runtime.calls, before_calls + 1)
+        self.assertEqual(runtime.calls, before_calls)
         self.assertEqual(result['source_count'], 0)
         current = self.store.latest_agenda_plan()
         self.assertNotEqual(previous['input_hash'], current['input_hash'])
         self.assertNotEqual(previous['metadata']['request_hash'], current['metadata']['request_hash'])
         self.assertEqual(ledger, [tuple(row) for row in self.store.db.execute('SELECT * FROM agenda_processed_sources ORDER BY source_id')])
+        self.assertEqual(runtime.writes, [])
+
+    def saved_cancellation_preview(self, aid, events, proposed=None):
+        from fastapi.testclient import TestClient
+        from app.web import create_app
+        from scripts.agenda_fixture import fixed_time
+
+        snapshot = self.snapshot(events)
+        change = item(snapshot, 'review', action_id=aid, action=proposed, review_change='cancel',
+                      reason='Nowy komunikat organizatora.')
+        before = self.store.db.total_changes
+        with fixed_time(NOW):
+            saved = materialize_plan(self.store, snapshot, plan(snapshot, [change]), events,
+                                     current=NOW, preview=True)
+        self.assertEqual(saved['status'], 'preview')
+        self.assertEqual(self.store.db.total_changes, before + 1)
+        app = create_app(self.store, lambda: self.fail('preview requested sync'),
+                         config=TEST_CONFIG, demo_mode=True, now=lambda: NOW)
+        with TestClient(app, client=('127.0.0.1', 50001)) as client:
+            for _ in range(2):
+                page = client.get('/preview')
+                self.assertEqual(page.status_code, 200)
+                self.assertNotIn('<form', page.text)
+                self.assertIn('Historyczny podgląd', page.text)
+        self.assertEqual(self.store.db.total_changes, before + 1)
+        card = page.text.split('<article class="planned"', 1)[1].split('</article>', 1)[0]
+        self.assertIn('Proponowane odwołanie', card)
+        self.assertIn('Podgląd nie odwołał wydarzenia', card)
+        self.assertIn('/actions/' + aid, card)
+        self.assertNotIn('Proponowana zmiana wobec obecnego działania', card)
+        return card
+
+    def test_preview_cancellation_without_action_uses_confirmed_event(self):
+        result, runtime, planner = self.apply(lambda snapshot: [item(snapshot)])
+        self.store.set_writes_paused(False)
+        self.execute_pending(runtime, planner)
+        card = self.saved_cancellation_preview(result['items'][0]['action_id'], runtime.events)
+        self.assertIn('Przynieść papier', card)
+        self.assertIn('12.03.2030', card)
+        self.assertEqual(len(self.store.list_events()), 1)
+        self.assertEqual([op['action'] for op in runtime.writes], ['create'])
+        self.assertEqual(self.store.pending_operations(), [])
+
+    def test_preview_cancellation_with_action_does_not_misidentify_calendar_entry(self):
+        event = self.inventory()
+        card = self.saved_cancellation_preview('existing-action', {event['id']:event}, action())
+        self.assertIn('Uroczystość', card)
+        self.assertIn('12.03.2030, 10:30', card)
+        self.assertNotIn('Przynieść papier', card)
+
+    def test_preview_cancellation_without_record_is_explicit(self):
+        result, runtime, _ = self.apply(lambda snapshot: [item(snapshot)])
+        card = self.saved_cancellation_preview(result['items'][0]['action_id'], runtime.events)
+        self.assertIn('Brak potwierdzonych danych wpisu do odwołania', card)
+        self.assertNotIn('Ostatni znany wpis', card)
         self.assertEqual(runtime.writes, [])
 
     def approved_cancel(self):
@@ -477,8 +533,13 @@ class AgendaIntegrationTests(AgendaTests):
         runtime.select = lambda snapshot: [item(snapshot, 'review', action_id=aid,
             review_change='cancel', action=dict(action(), title='Opis modelu zmieniony',
                                               description='Inne uzasadnienie odwołania.', optional=True))]
-        repeated = planner.run(NOW)['items'][0]
+        from app.agenda import _prepare_item
+        snapshot = self.snapshot(runtime.events)
+        repeated, proposal = _prepare_item(self.store, snapshot, runtime.select(snapshot)[0],
+                                           'fictional-repeated-cancel', 0, NOW)
+        self.assertIsNone(proposal)
         self.assertEqual((repeated['operation'], repeated['proposal_id']), ('link', pid))
+        self.assertEqual(planner.run(NOW)['model_calls'], 0)
         retained = next(p for p in self.store.list_proposals() if p['id'] == pid)
         self.assertEqual(retained['status'], 'pending')
         self.assertTrue(retained['user_approved'] and retained['deletion_approved'])
@@ -536,6 +597,8 @@ class AgendaIntegrationTests(AgendaTests):
         aid, pid, target, runtime, planner = self.approved_cancel()
         runtime.select = lambda snapshot: [item(snapshot, 'review', action_id=aid,
             review_change='update', action=dict(action(), title='Nowa czynność'))]
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash='different-change' WHERE kind='announcement'")
         revised = planner.run(NOW)['items'][0]
         self.assertEqual(revised['operation'], 'review')
         self.assertNotEqual(revised['proposal_id'], pid)
@@ -546,6 +609,8 @@ class AgendaIntegrationTests(AgendaTests):
         operation = self.store.queue_operations(NOW)[0]
         self.assertTrue(self.store.claim_operation(operation['operation_id'], expected_operation=operation))
         self.store.record_result(operation['operation_id'], {'status': 'unknown'}, agenda_calendar=planner.calendar, current=NOW)
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash='change-during-cancel' WHERE kind='announcement'")
         revised = planner.run(NOW)['items'][0]
         self.assertEqual(revised['operation'], 'review')
         with self.assertRaisesRegex(ValueError, 'prior write'):
@@ -607,7 +672,9 @@ class AgendaIntegrationTests(AgendaTests):
             self.store.db.execute("UPDATE sources SET content_hash='fresh-announcement' WHERE kind='announcement'")
         self.assertEqual(self.store.queue_operations(NOW), [])
         before = self.store.list_proposals()[0]
-        runtime.select = lambda snapshot: [item(snapshot, 'link', action_id=original['action_id'], action=None)]
+        runtime.select = lambda snapshot: [item(snapshot, 'link', action_id=original['action_id'], action=None,
+            sources=[{'source_id': source['id'], 'source_hash': source['content_hash']}
+                     for source in snapshot['source_catalog']])]
         linked = planner.run(NOW)
         after = self.store.list_proposals()[0]
         self.assertEqual(linked['items'][0]['proposal_id'], original['proposal_id'])
@@ -895,6 +962,8 @@ class AgendaIntegrationTests(AgendaTests):
         self.store.resolve_proposal_group(group['id'], 'select', chosen, expected_revision=group['revision'], current=NOW)
         self.store.set_writes_paused(False)
         self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash='repeat-closed-offer' WHERE kind='announcement'")
         runtime.select = lambda snapshot: [item(snapshot, 'review', review_change='create', offer_group_id=group['id'])]
         held = planner.run(NOW)
         self.assertEqual(held['items'][0]['operation'], 'ignore')
@@ -1025,10 +1094,10 @@ class AgendaIntegrationTests(AgendaTests):
         # One additional ordinary full source can exceed this deliberately tight
         # fixture. Fail visibly before another model call or local/Calendar write.
         sources = [source for source in self.store.list_sources() if source['kind'] != 'message']
-        added = dict(sources[0], upstream_id='fictional-next-announcement', kind='announcement',
-                     text='Nowa fikcyjna informacja. ' + 'x' * 2048, metadata={})
+        added = [dict(sources[0], upstream_id=f'fictional-next-announcement-{n}', kind='announcement',
+                      text=f'Nowa fikcyjna informacja {n}. ' + 'x' * 75000, metadata={}) for n in range(4)]
         self.store.ingest_sources({'learner': {'id': 'fictional-child', 'class_id': '1x'},
-            'sources': sources + [added], 'complete_kinds': ['announcement','school_event','substitution'], 'status':'ok'}, NOW)
+            'sources': sources + added, 'complete_kinds': ['announcement','school_event','substitution'], 'status':'ok'}, NOW)
         calls = runtime.calls
         ledger = [tuple(row) for row in self.store.db.execute('SELECT * FROM agenda_processed_sources ORDER BY source_id')]
         with self.assertRaisesRegex(RuntimeFailure, 'agenda_context_overflow'):
@@ -1044,11 +1113,12 @@ class AgendaIntegrationTests(AgendaTests):
         with patch('app.agenda.MAX_INPUT_BYTES', 1000000):
             from app.agenda_incremental import assemble_incremental_snapshot
             oversized = assemble_incremental_snapshot(self.store, runtime.events, current=NOW, enforce_budget=False)[0]
-            full_prompt = agenda_prompt(oversized)
+            full_prompt = agenda_prompt(model_snapshot(oversized))
             full_input_bytes = len(full_prompt.encode())
         wire = json.loads(full_prompt.rsplit('\n', 1)[1])
         sections = {key: len(json.dumps(wire[key], ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode())
-                    for key in ('sources', 'source_catalog', 'agenda', 'offer_groups', 'preferences', 'unsettled_operations')}
+                         if key in wire else 0
+                    for key in ('sources', 'source_catalog', 'agenda', 'offer_groups', 'unsettled_operations')}
         sections['envelope'] = full_input_bytes - sum(sections.values())
         self.assertEqual(failed['metadata'], {
             'input_bytes': full_input_bytes,
@@ -1074,7 +1144,7 @@ class AgendaIntegrationTests(AgendaTests):
         calendar = {event['id']: event}
         with patch('app.agenda.MAX_INPUT_BYTES', 1000000):
             snapshot = assemble_incremental_snapshot(self.store, calendar, current=NOW, enforce_budget=False)[0]
-            initial_bytes = len(agenda_prompt(snapshot).encode('utf-8'))
+            initial_bytes = len(agenda_prompt(model_snapshot(snapshot)).encode('utf-8'))
         payload['text'] += 'x' * (320001 - initial_bytes)
         with self.store.db:
             self.store.db.execute('UPDATE sources SET payload=? WHERE id=?', (json.dumps(payload), row['id']))
@@ -1260,6 +1330,10 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertIsNone(self.store._setting('agenda_baseline_hash'))
 
     def test_incremental_unknown_action_is_protected_independent_same_source_duty_executes(self):
+        from fastapi.testclient import TestClient
+        from app.agenda_view import read_agenda
+        from app.web import create_app
+
         result, runtime, planner = self.apply(lambda snapshot: [item(snapshot)])
         aid = result['items'][0]['action_id']
         self.store.set_writes_paused(False)
@@ -1275,12 +1349,81 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertTrue(next(proposal for proposal in self.store.list_proposals()
             if proposal['id'] == guarded['items'][0]['proposal_id'])['deferred_unknown_operation'])
         self.assertEqual(guarded['items'][1]['operation'], 'create')
-        self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
-        self.assertEqual(len(runtime.writes), 2)
-        operation = self.store.reconcile_operations()[0]
-        self.store.record_result(operation['operation_id'], runtime.execute(operation), agenda_calendar=planner.calendar, current=NOW)
+        pid = guarded['items'][0]['proposal_id']
+        app = create_app(self.store, lambda: None, allow_local=True, config=TEST_CONFIG, now=lambda: NOW)
+        with TestClient(app, base_url='http://testserver', client=('127.0.0.1', 1234)) as client:
+            view = read_agenda(self.store, at=NOW)
+            case = view['by_action'][aid]
+            self.assertTrue(all(source['version_matches'] for source in case['sources']))
+            self.assertEqual(case['delivery'], 'unknown')
+            self.assertNotIn(aid, view['positions'])
+            detail = client.get('/actions/' + aid).text
+            self.assertIn('Wynik zapisu nieznany', detail)
+            self.assertNotIn('Otwórz decyzję', detail)
+            form = f'action="/proposals/{pid}"'
+            self.assertNotIn(form, client.get('/review').text)
+
+            self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
+            self.assertEqual(len(runtime.writes), 2)
+            operation, = self.store.reconcile_operations()
+            self.assertTrue(operation['reconcile_only'])
+            self.store.record_result(operation['operation_id'], runtime.execute(operation),
+                                     agenda_calendar=planner.calendar, current=NOW)
+            self.assertEqual(client.get('/review').text.count(form), 1)
+            self.assertIn('Otwórz decyzję', client.get('/actions/' + aid).text)
         self.assertEqual(len(runtime.writes), 2)  # Marker read finds original, never another create.
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM operations WHERE status='unknown'").fetchone()[0], 0)
+
+    def test_exact_unmapped_legacy_decision_blocks_only_its_obligation(self):
+        from app.core import normalize_proposal
+
+        retained = dict(action(), title='Fikcyjna odrzucona czynność', start='2030-07-14')
+        source = self.store.db.execute("SELECT id FROM sources WHERE kind='announcement'").fetchone()[0]
+        decision = {'proposal': dict(normalize_proposal(retained, NOW), source_id=source, user_rejected=True)}
+        with self.store.db:
+            self.store.db.execute('INSERT INTO decision_intents VALUES (?,?,?,?,?)',
+                                  ('unmapped-decision', 'fictional-message', 'fictional-old-version',
+                                   json.dumps(decision), NOW.isoformat()))
+        result, _, _ = self.apply(lambda snapshot: [
+            item(snapshot, action=retained),
+            item(snapshot, action=dict(retained, title='Niezależna czynność', start='2030-07-15'))])
+        blocked, independent = result['items']
+        self.assertEqual((blocked['operation'], blocked['action_id']), ('ignore', None))
+        self.assertEqual(independent['operation'], 'create')
+
+    def test_protected_create_after_edit_and_retention(self):
+        original_action = dict(action(), title='Pierwotna fikcyjna czynność',
+                               description='Instrukcja szkoły', start='2030-07-14')
+        result, runtime, planner = self.apply(lambda snapshot: [item(snapshot, action=original_action)])
+        original = result['items'][0]
+        self.store.resolve_proposal(original['proposal_id'], 'approve',
+                                    {'title': 'Ręczny tytuł rodzica', 'description': 'Ręczny opis'})
+        self.store.set_writes_paused(False)
+        self.assertEqual(len(self.execute_pending(runtime, planner)), 1)
+        source = self.store.db.execute("SELECT id,payload FROM sources WHERE kind='announcement'").fetchone()
+        with self.store.db:
+            self.store.prune_source_content(current=NOW + timedelta(days=45), apply=True)
+            self.store.db.execute("UPDATE sources SET status='pending',payload=?,content_hash='fictional-recovery' WHERE id=?",
+                                  (source['payload'], source['id']))
+        def select(snapshot):
+            refs = [{'source_id': row['id'], 'source_hash': row['content_hash']} for row in snapshot['sources']]
+            shared = [ref for ref in refs if ref['source_id'] == source['id']]
+            unavailable = [ref for ref in refs if ref['source_id'] != source['id']]
+            return [
+                item(snapshot, action=original_action, sources=shared),
+                item(snapshot, action=dict(original_action, title='Niezależna czynność', start='2030-07-15'),
+                     sources=shared),
+                item(snapshot, 'ignore', action=None, sources=unavailable),
+            ]
+        runtime.select = select
+        changed = planner.run(NOW + timedelta(days=45))
+        linked, new, _ = changed['items']
+        self.assertEqual((linked['operation'], linked['action_id']), ('link', original['action_id']))
+        self.assertEqual(new['operation'], 'create')
+        self.assertEqual(len(self.store.queue_operations(NOW + timedelta(days=45))), 1)
+        self.assertEqual(len(runtime.writes), 1)
+        event, = runtime.events.values()
+        self.assertIn('Ręczny tytuł rodzica', event['summary'])
 
     def test_incremental_missing_ledger_row_is_processed_despite_same_content_baseline(self):
         result, runtime, planner = self.apply(lambda snapshot: [item(snapshot)])

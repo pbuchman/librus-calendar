@@ -39,7 +39,14 @@ class PlannerProjection:
                        for value in additional_terms)):
             raise RuntimeFailure('planner_projection_configuration_required')
         self._key = key
+        self._reference_lists = _REFERENCE_LISTS
         self._terms = tuple(sorted(set(additional_terms)))
+
+    def for_evaluation(self):
+        # Choices can refer to an identity outside the current input window.
+        projection = copy.copy(self)
+        projection._reference_lists = _REFERENCE_LISTS | {'source_ids', 'event_ids', 'member_ids', 'proposal_ids'}
+        return projection
 
     @property
     def policy_fingerprint(self):
@@ -63,7 +70,7 @@ class PlannerProjection:
             elif isinstance(value, list):
                 for item in value:
                     collect(item, key)
-            elif key in _REFERENCE_KEYS or key in _REFERENCE_LISTS:
+            elif key in _REFERENCE_KEYS or key in self._reference_lists:
                 add(value)
 
         projected = {key: copy.deepcopy(value) for key, value in snapshot.items() if key not in _ROOT_PRIVATE}
@@ -100,7 +107,7 @@ class PlannerProjection:
                 return [project(item, key) for item in value]
             if not isinstance(value, str):
                 return value
-            if (key in _REFERENCE_KEYS or key in _REFERENCE_LISTS) and value in refs:
+            if (key in _REFERENCE_KEYS or key in self._reference_lists) and value in refs:
                 return refs[value]
             if _TEXT_ALIAS.search(value):
                 raise _problem()
@@ -148,9 +155,6 @@ class PlannerProjection:
                 for ref in item['sources']:
                     ref['source_id'] = exact(ref['source_id'])
                     ref['source_hash'] = exact(ref['source_hash'])
-                basis = item.get('preference_basis')
-                if basis:
-                    basis['example_ids'] = list(map(exact, basis['example_ids']))
                 evidence = item.get('day_evidence')
                 if evidence:
                     evidence['source_id'] = exact(evidence['source_id'])

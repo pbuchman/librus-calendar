@@ -1,73 +1,109 @@
 <!doctype html>
 <html lang="pl">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Szkolny terminarz</title><link rel="stylesheet" href="/static/style.css"></head>
-<body>
-{% from "offer_group.html" import offer_card with context %}
-<aside class="sidebar"><a class="brand" href="/">Szkolny<br><strong>terminarz</strong></a><p class="brand-note">Wiadomości pod kontrolą.<br>Terminy w Twoim kalendarzu.</p>
-<nav aria-label="Menu główne"><a class="{{ 'active' if section == 'sources' }}" href="/sources">Wszystkie źródła</a><a class="{{ 'active' if section == 'preview' }}" href="/preview">Podgląd agendy</a><a class="{{ 'active' if section == 'messages' }}" href="/">Wiadomości <span>{{ status.messages }}</span></a><a class="{{ 'active' if section == 'events' }}" href="/events">W kalendarzu <span>{{ status.events }}</span></a><a class="{{ 'active' if section == 'review' }}" href="/review">Do sprawdzenia <span>{{ review_count }}</span></a></nav>
-<div class="sidebar-bottom"><span class="connection-dot"></span> {{ 'Lokalna demonstracja' if demo_mode else 'Prywatnie przez Tailscale' }}<p>Twój kalendarz<br><strong>{{ calendar_label }}</strong></p></div></aside>
-<main>{% if demo_mode %}<p class="demo-banner" role="status">{{ demo_banner }}</p>{% endif %}<header><div><h1>{{ {'messages':'Wiadomości ze szkoły', 'events':'Najbliższe terminy', 'review':'Sprawdź przed zapisem', 'sources':'Źródła i rozpoznane działania', 'preview':'Podgląd całej agendy'}[section] }}</h1><p>Ważne daty z Librusa, zawsze w jednym miejscu.</p></div>{% if section != 'preview' %}<form action="/sync" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" type="submit">Sprawdź teraz</button></form>{% endif %}</header>
-{% if google_calendar and section == 'messages' and not selected %}
-{% include 'google_calendar_panel.html' %}
-{% endif %}
-<section class="sync-strip" aria-label="Stan synchronizacji"><div><span class="label">Ostatni pełny sukces</span><strong>{{ status.last_successful_sync|human_date }}</strong><small>Ostatnia próba: {{ (status.last_attempt_at or status.last_sync)|human_date }}</small></div><div><span class="label">Wynik ostatniej próby</span><strong>{{ {'idle':'Jeszcze nie wykonano','running':'W toku','ok':'Pełny sukces','partial':'Częściowo wykonano','failed':'Błąd','interrupted':'Przerwano','paused':'Zapisy wstrzymane','dry_run':'Próba bez zapisu'}.get(status.last_result, 'Jeszcze nie wykonano') }}</strong>{% if status.last_duration_seconds is number %}<small>Czas: {{ status.last_duration_seconds|round|int }} s</small>{% endif %}<small>Do przetworzenia: {{ status.messages_pending|default(0) }} wiadomości, {{ status.operations_pending|default(0) }} zapisów</small></div><div><span class="label">Harmonogram</span><strong>{{ 'Co pełną godzinę' if sync_minute == 0 else 'Co godzinę o :' ~ ('%02d'|format(sync_minute)) }}</strong><small>Następne: {{ next_sync|human_date }}</small></div><div><span class="label">Zapis do kalendarza</span><strong>{{ 'Wstrzymany' if status.writes_paused else 'Automatyczny' }}</strong></div>{% if section != 'preview' %}<form action="/writes" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="paused" value="{{ 'false' if status.writes_paused else 'true' }}"><button class="subtle" type="submit">{{ 'Wznów zapisy' if status.writes_paused else 'Wstrzymaj zapisy' }}</button></form>{% endif %}</section>
-{% set probe = status|calendar_probe_status %}
-<section class="probe-strip" aria-label="Ostatnie sprawdzenie kalendarza"><div><span class="label">Ostatnie sprawdzenie kalendarza</span><strong>{{ probe.result }}</strong></div><div><span class="label">Liczba prób</span><strong>{{ probe.attempts }}</strong></div><div><span class="label">Odzyskano po ponowieniu</span><strong>{{ probe.recovered }}</strong></div></section>
-{% if status.sync_diagnostics %}<details class="full-panel"><summary>Diagnostyka ostatniej synchronizacji</summary><p>Wywołania: {{ status.sync_diagnostics.invocations|length }} · Pominięte starsze rekordy: {{ status.sync_diagnostics.omitted_count }}</p><table><thead><tr><th>Etap</th><th>Stan</th><th>Żądane / odebrane</th><th>Czas</th><th>Kod procesu</th><th>Szczegóły</th><th>Narzędzia rozpoczęte / zakończone</th></tr></thead><tbody>{% for item in status.sync_diagnostics.invocations %}<tr><td>{{ item.phase }}</td><td>{{ {'running':'W toku','completed':'Zakończono','failed':'Błąd','interrupted':'Przerwano'}[item.state] }}</td><td>{{ item.requested_count }} / {{ item.received_count }}</td><td>{{ item.duration_seconds|round(1) }} s</td><td>{{ item.process_code if item.process_code is not none else '—' }}</td><td>{{ item.error_code|default('—') }}{% if item.source_kind is defined %} · {{ item.source_kind }}{% endif %}{% if item.collection_step is defined %} · {{ item.collection_step }}{% endif %}{% if item.http_status is defined %} · HTTP {{ item.http_status }}{% endif %}
-{% if item.logical_call_index is defined or item.batch_index is defined or item.attempt_number is defined %}
-<small>{% if item.logical_call_index is defined %}Wywołanie {{ item.logical_call_index }}{% if item.operation_kind is defined %} · {{ item.operation_kind }}{% endif %} · {% endif %}{% if item.batch_index is defined %}Partia {{ item.batch_index }} · {% endif %}próba {{ item.attempt_number }}{% if item.retry_decision is defined %} · ponowienie: {{ item.retry_decision }}{% endif %}</small>
-{% endif %}
-{% if item.attempt_started_at is defined %}<small>Początek próby: <time datetime="{{ item.attempt_started_at }}">{{ item.attempt_started_at|human_date }}</time>{% if item.attempt_finished_at is defined %} · koniec: <time datetime="{{ item.attempt_finished_at }}">{{ item.attempt_finished_at|human_date }}</time>{% endif %}</small>{% endif %}
-{% if item.recovered %}<small>Odzyskano po ponowieniu</small>
-{% elif item.retry_reason|default('none') == 'possible_write' %}<small>Pominięto ponowienie. Możliwy zapis w kalendarzu.</small>
-{% elif item.retry_decision|default('') == 'exhausted' %}<small>Limit ponowień wyczerpany</small>
-{% elif item.retry_decision|default('') == 'deadline_exhausted' %}<small>Za mało czasu na ponowienie przed końcem synchronizacji</small>
-{% elif item.attempt_number|default(0) == 2 and item.state in ('failed', 'interrupted') %}<small>Ponowna próba nie powiodła się</small>{% endif %}
-{% if item.retry_reason is defined and item.retry_reason != 'none' %}<small>Powód decyzji: {{ item.retry_reason }}</small>{% endif %}
-{% if item.parse_error_count is defined %}<small>Parser: {{ item.parse_error_count }} / {{ item.unknown_event_count }} / {{ item.incomplete_count }} (błędy / nieznane / niepełne)</small>{% endif %}
-{% if item.turn_completed is defined %}<small>Tura zakończona: {{ 'tak' if item.turn_completed else 'nie' }} · odpowiedź: {{ item.final_answer_classification }}</small>{% endif %}
-{% if item.process_observation is defined %}{% set observation = item.process_observation %}<small>Ostatnia obserwacja: {{ observation.last_stage }} · bez postępu: {{ observation.quiet_seconds|round(1) }} s · zakończenie: {{ observation.stop_cause }}</small><small>Zaobserwowany błąd: {{ observation.error_category }} ({{ observation.error_origin }}) · prywatny ślad: {{ observation.artifact_status }}{% if observation.artifact_id is defined %} · {{ observation.artifact_id }}{% endif %} · zapis postępu: {{ observation.progress_status }} · obserwator: {{ observation.observation_status }}</small>{% endif %}
-{% if item.private_capture_status is defined %}<small>Prywatny zapis formularzy: {{ item.private_capture_status }}{% if item.private_capture_status == 'written' %} · {{ item.private_capture_id }}{% endif %}</small>{% endif %}
-{% if item.evidence is defined %}<small>Struktura:
-{% if item.evidence.form_count is defined %}formularze: {{ item.evidence.form_count }}
-{% if item.evidence.forms is defined %}{% for form in item.evidence.forms %}<br>Formularz {{ form.position }} · ID: {{ form.identity_category }} · cel: {{ form.action_category }} · metoda: {{ form.method }} · {{ form.tag_path|join(' / ') }} · kontrolki: {{ form.control_count }} ({% for category, count in form.control_types.items() %}{{ category }}: {{ count }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}) · pola: {% for category, count in form.field_categories.items() %}{{ category }}: {{ count }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}{% endfor %}<br>Przeznaczenie nierozpoznanych formularzy pozostaje nieustalone.{% if item.evidence.omitted_form_count %}<br>Pominięte formularze: {{ item.evidence.omitted_form_count }}{% endif %}{% endif %}
-{% else %}{{ item.evidence.tag_path|join(' / ') }} · typ: {{ item.evidence.provider_type }} · elementy: {{ item.evidence.child_tags|join(', ') or '—' }} ({{ item.evidence.child_count }}) · atrybuty: {{ item.evidence.attribute_categories|join(', ') or '—' }} · komórki wiersza: {{ item.evidence.row_cell_count }}{% endif %}
-</small>{% endif %}</td><td>{{ item.started_count }} / {{ item.completed_count }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
-{% if notice %}<p class="notice" role="status">{{ {'sync':'Zlecono sprawdzenie nowych wiadomości.', 'writes':'Zmieniono ustawienie zapisu do kalendarza.', 'resolved':'Zapisano Twoją decyzję. Zmiany w kalendarzu wykona najbliższe sprawdzenie.'}.get(notice, '') }}</p>{% endif %}
-{% if status.agenda and status.agenda.latest_plan and status.agenda.latest_plan.error_code %}<p class="error" role="alert">Planowanie agendy nie powiodło się: {{ status.agenda.latest_plan.error_code }}
-{% set failure = status.agenda.latest_plan %}{% if failure.error_code == 'agenda_context_overflow' and failure.metadata is mapping %}{% set sizes = failure.metadata %}
-{% if sizes.input_bytes is integer and 0 <= sizes.input_bytes < 9223372036854775808 and sizes.input_limit_bytes is integer and 0 <= sizes.input_limit_bytes < 9223372036854775808 %}<small>Wejście / limit: {{ sizes.input_bytes }} / {{ sizes.input_limit_bytes }} B</small>{% endif %}
-{% if sizes.section_bytes is mapping %}<small>{% for section in ('sources', 'source_catalog', 'agenda', 'offer_groups', 'preferences', 'unsettled_operations', 'envelope') %}{% set amount = sizes.section_bytes.get(section) %}{% if amount is integer and 0 <= amount < 9223372036854775808 %}{{ section }}: {{ amount }} B · {% endif %}{% endfor %}</small>{% endif %}
-<small>{% for field in ('source_count', 'catalog_count', 'agenda_count') %}{% set amount = sizes.get(field) %}{% if amount is integer and 0 <= amount <= 5000 %}{{ field }}: {{ amount }} · {% endif %}{% endfor %}</small>
-{% endif %}</p>{% endif %}
-{% if status.last_error %}<p class="error" role="alert">Ostatnie sprawdzenie nie powiodło się. {{ status.last_error }}</p>{% endif %}
-{% if status.operations_unknown %}<p class="error">{{ status.operations_unknown }} operacji wymaga sprawdzenia wyniku w kalendarzu. Nie zostaną powtórzone automatycznie.</p>{% endif %}
-{% if section in ('sources', 'preview') %}{% include 'sources.html' %}{% elif section == 'messages' %}
-<div class="inbox-layout"><section class="message-list" aria-label="Lista wiadomości"><div class="section-title"><h2>Skrzynka odbiorcza</h2><span>{{ messages|length }} wiadomości</span></div>{% for m in messages %}<a href="/messages/{{ m.id|urlencode }}" class="message-row {{ 'selected' if selected and selected.id == m.id }}"><div class="row-top"><strong>{{ m.sender or 'Nauczyciel' }}</strong><time>{{ m.sent_at|human_date }}</time></div><h3>{{ m.subject or 'Bez tematu' }}</h3><p>{{ m.text[:125] }}{{ '…' if m.text|length > 125 }}</p><span class="status-tag">{{ {'pending':'Czeka na analizę','analyzed':'Przeanalizowano','processed':'Przeanalizowano','failed':'Do ponowienia','error':'Do ponowienia'}.get(m.status, 'Pobrano') }}</span>{% if m.attachment_count %}<span class="attachment">Załączniki: {{ m.attachment_count }} — załącznik nieanalizowany</span>{% endif %}</a>{% else %}<div class="empty"><h3>Tu pojawią się wiadomości</h3><p>Po pierwszym sprawdzeniu zobaczysz treść wiadomości oraz rozpoznane terminy.</p></div>{% endfor %}</section><section class="message-detail" aria-label="Treść wiadomości">{% if selected %}<p class="detail-meta">{{ selected.sender }}<br>{{ selected.sent_at|human_date }}</p><h2>{{ selected.subject or 'Bez tematu' }}</h2><div class="message-body">{{ selected.text }}</div>{% for group in selected_groups %}{{ offer_card(group, "message") }}{% endfor %}{% if selected_proposals %}<section class="recognized" aria-label="Rozpoznane terminy"><h3>Rozpoznane terminy</h3>{% for p in selected_proposals %}<article><strong>{{ p.title }}</strong>{% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}<p>{{ p.start|human_date }} <span class="status-tag">{{ {'review':'Do sprawdzenia','applied':'W kalendarzu','pending':'Czeka na zapis','ignored':'Pominięto','superseded':'Zastąpiono'}.get(p.status, p.status) }}</span></p>{% if p.source_quote %}<blockquote>{{ p.source_quote }}</blockquote>{% endif %}</article>{% endfor %}</section>{% endif %}{% if selected.attachment_count %}<p class="notice">Załącznik nieanalizowany. Treść załączników sprawdź bezpośrednio w Librusie.</p>{% endif %}{% if selected.last_error %}<p class="error">{{ selected.last_error }}</p>{% endif %}{% else %}<div class="empty detail-empty"><div class="paper-icon" aria-hidden="true">▤</div><h2>Wybierz wiadomość</h2><p>Przeczytaj treść i sprawdź szczegóły.<br>Jednoznaczne terminy trafią do kalendarza.</p></div>{% endif %}</section></div>
-{% elif section == 'events' %}<section class="full-panel"><div class="section-title"><h2>Zapisane w Twoim kalendarzu</h2><span>{{ events|length }} wpisów</span></div>{% for event in events %}{% set snapshot = event.snapshot or {} %}<article class="event-row"><div class="event-date">{{ snapshot|event_date }}</div><div><h3>{{ snapshot.summary or snapshot.title or 'Wydarzenie szkolne' }}</h3>{% if snapshot.location %}<p>{{ snapshot.location }}</p>{% endif %}<p class="muted">Ze źródeł Librusa</p></div>{% if event.message_id %}<a href="/messages/{{ event.message_id|urlencode }}">Wiadomość źródłowa</a>{% endif %}</article>{% else %}<div class="empty"><h3>Jeszcze bez zapisanych terminów</h3><p>Przyszłe wydarzenia rozpoznane w wiadomościach pojawią się tutaj.</p></div>{% endfor %}</section>
-{% else %}<section class="full-panel"><div class="section-title"><h2>Twoja decyzja</h2><span>Niejasności i odwołania</span></div>{% for group in proposal_groups %}{{ offer_card(group, "review") }}{% endfor %}{% for p in proposals if p.status == 'review' %}<article class="proposal"><div class="proposal-heading"><div><span class="status-tag">{{ 'Wybrany termin wymaga sprawdzenia' if p.selected_for_offer else ('Odwołanie wydarzenia' if p.kind == 'cancel' else 'Do sprawdzenia') }}</span><h2>{{ p.title }}</h2>{% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}</div><a href="/messages/{{ p.message_id|urlencode }}">Otwórz wiadomość</a></div><p>{{ p.review_reason or 'Potwierdź szczegóły przed zapisaniem w kalendarzu.' }}</p><blockquote>{{ p.source_quote }}</blockquote>{% if p.agenda_context %}{% set agenda = p.agenda_context %}<section aria-label="Źródła i proponowana zmiana działania">{% if agenda.existing %}<p><a href="/actions/{{ agenda.existing.id|urlencode }}">Wspólne działanie i zachowane decyzje</a></p>{% endif %}<h3>Wszystkie źródła działania</h3>{% for source in agenda.sources if source %}<p><a href="/sources/{{ source.id|urlencode }}">{{ source_kinds.get(source.kind, 'Źródło') }}: {{ source.title }}</a></p>{% else %}<p>Brak dostępnych źródeł do wyświetlenia.</p>{% endfor %}{% if p.kind in ('update', 'cancel') %}<h3>{{ 'Obecny zapis → po potwierdzeniu odwołania' if p.kind == 'cancel' else 'Obecny zapis → proponowane wartości' }}</h3><p class="muted">Porównanie z ostatnim zapisanym odczytem kalendarza. Synchronizacja sprawdzi wpis przed wykonaniem decyzji.</p>{% if agenda.has_baseline %}{% for change in agenda.changes %}<p>{{ change.label }}: {{ change.before }} → {{ change.after }}</p>{% else %}<p>Brak różnic w porównywanych polach.</p>{% endfor %}{% else %}<p>Brak zapisanego stanu wpisu do porównania.</p>{% endif %}{% endif %}</section>{% endif %}<form method="post" action="/proposals/{{ p.id|urlencode }}"><input type="hidden" name="csrf" value="{{ csrf }}">{% if p.blocked_offer %}<p>Ta opcja zmienia skład istniejącej oferty i wymaga sprawdzenia całej oferty. Nie można zatwierdzić jej osobno.</p><p><a href="/messages/{{ p.blocked_offer_message_id|urlencode }}">Otwórz pełną ofertę i wiadomość źródłową</a></p>{% elif p.blocked_by_group_decision %}<p>Ta propozycja wymaga ręcznego sprawdzenia po wcześniejszej decyzji o ofercie. Sprawdź wiadomość źródłową; możesz odrzucić tę nową propozycję.</p><p>{{ p.start|human_date }}{% if p.end %} – {{ p.end|human_date }}{% endif %}</p>{% if p.description %}<p>{{ p.description }}</p>{% endif %}{% elif p.kind != 'cancel' %}
-<input type="hidden" name="edit_dates" value="true">
-{% if p.temporal_kind == 'deadline' %}
-{% set due_time = p.due_at|deadline_form_time %}
-<input type="hidden" name="all_day" value="true">
-<div class="form-grid">
-<label>Tytuł<input name="title" value="{{ p.title|deadline_base_title if due_time else p.title }}" required maxlength="300"></label>
-<label>Dzień terminu<input type="date" name="start" value="{{ p.start or '' }}" required></label>
-<label>Godzina terminu (opcjonalna)<input name="due_time" value="{{ due_time }}" placeholder="GG:MM"></label>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172c4b">
+  <title>{{ {'agenda':'Agenda', 'case':'Szczegóły terminu', 'review':'Decyzje', 'sources':'Źródła', 'messages':'Wiadomości', 'activity':'Aktywność', 'preview':'Podgląd', 'evaluation':'Ewaluacja'}.get(section) }} | Szkolny terminarz</title>
+  <link rel="stylesheet" href="/static/style.css">
+  {% if position_integrity %}
+  <script src="/static/review-position.js" integrity="{{ position_integrity }}"
+          {% if request.method == 'POST' %}data-review-offset="{{ review_offset }}" data-validation='{{ validation|tojson }}'{% endif %}></script>
+  {% endif %}
+  <script src="/static/agenda.js" defer integrity="{{ agenda_integrity }}"></script>
+</head>
+<body data-section="{{ section }}">
+<a id="skip-to-content" class="skip" href="#main">Przejdź do treści</a>
+<header class="masthead" id="top" tabindex="-1">
+  <div class="wrap mast">
+    <a id="site-home" href="/" class="brand" aria-label="Szkolny terminarz, strona główna">
+      <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+        <path fill="#cce1ff" d="M4 8h32v22l-7 7H4z"/>
+        <path fill="#fff" d="M4 15h32v15h-7v7H4z"/>
+        <path fill="none" stroke="#649afe" stroke-width="3.7" stroke-linecap="round" d="M12 4v6m16-6v6"/>
+        <path fill="none" stroke="#234ab5" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.1" d="m13 25 4 4 9-9"/>
+      </svg>
+      Szkolny terminarz
+    </a>
+    {% if dev_mode %}<strong class="environment">DEV</strong>{% endif %}
+    <nav class="tabs" aria-label="Menu główne">
+    {% for key, path, title in [('agenda','/','Agenda'),('review','/review','Decyzje'),('activity','/activity','Aktywność'),
+                               ('messages','/messages','Wiadomości'),('sources','/sources','Źródła'),('preview','/preview','Podgląd')] %}
+      <a id="menu-{{ key }}" href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
+    {% endfor %}
+    {% if has_evaluation %}<a id="menu-evaluation" href="/evaluation" {% if section == 'evaluation' %}aria-current="page"{% endif %}>Ewaluacja</a>{% endif %}
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+  {% if demo_mode %}<p class="demo-banner">{{ demo_banner }}</p>{% endif %}
+  <div class="service">
+    {% include 'summary.html' %}
+    <details id="settings" class="settings" {% if google_calendar and (google_calendar.status in ('choose','preview') or notice in ('google_connected','google_failed','google_busy')) %}open{% endif %}>
+      <summary>Połączenie i diagnostyka</summary>
+      <div class="service-panel">
+        {% if section != 'preview' %}
+        <div class="controls">
+          <section id="sync-control">
+            <h2>Sprawdzanie danych</h2>
+            <p>{{ 'Co pełną godzinę' if sync_minute == 0 else 'Co godzinę o :' ~ ('%02d'|format(sync_minute)) }}</p>
+            <p>Planowana próba <strong>{{ live.next_planned|human_date }}</strong></p>
+            <p>Pobieranie danych <strong>{{ {'disabled':'wyłączone', 'enabled':'włączone', 'unknown':'brak potwierdzenia ustawienia'}[live.freshness.fetch] }}</strong></p>
+            <form action="/sync" method="post">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <p id="sync-effect">{{ sync_effect }}</p>
+              <button type="submit" aria-describedby="sync-effect">Sprawdź teraz</button>
+            </form>
+          </section>
+          <section id="write-control" data-initial-pause="{{ 'true' if status.writes_paused else 'false' }}">
+            <h2>Zapis do kalendarza</h2>
+            <p><strong id="write-mode">{{ write_mode }}</strong></p>
+            <p>{{ calendar_label }}</p>
+            <p id="write-changed" role="status" hidden>Ustawienie zmieniło się od otwarcia strony. Odśwież stronę, aby ponownie zmienić tryb zapisu.</p>
+            {% if allow_write_resume or not status.writes_paused %}
+              <form action="/writes" method="post">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="paused" value="{{ 'false' if status.writes_paused else 'true' }}">
+                <button class="subtle" type="submit">{{ 'Wznów zapisy' if status.writes_paused else 'Wstrzymaj zapisy' }}</button>
+              </form>
+            {% else %}<p id="resume-unavailable">Wznowienie zapisu jest niedostępne w tej konfiguracji.</p>{% endif %}
+          </section>
+        </div>
+        {% if google_calendar %}{% include 'google_calendar_panel.html' %}{% endif %}
+        {% endif %}
+        <div class="technical">
+          <section class="service-data" aria-label="Stan synchronizacji">
+            <h2>Stan synchronizacji</h2>
+            <p>Ostatni pełny sukces <strong>{{ live.last_ok|human_date }}</strong></p>
+            <p>Ostatnia próba <strong>{{ (attempt.started_at if attempt else none)|human_date }}</strong></p>
+            {% if attempt %}<p>{{ result_labels.get(attempt.result, 'Brak wyniku') }}
+              {% if attempt.duration_seconds is number %} <span>Czas: {{ attempt.duration_seconds|round|int }} s</span>{% endif %}</p>{% endif %}
+            <p>W kolejce {{ status.messages_pending|default(0) }} wiadomości, {{ status.operations_pending|default(0) }} zapisów</p>
+            <p><a id="settings-history" href="/activity">Historia i pokrycie danych</a></p>
+            {% if attempt and attempt.error_code %}<p class="error">{{ attempt.error_code }}</p>{% endif %}
+          </section>
+          {% include 'diagnostics.html' %}
+        </div>
+      </div>
+    </details>
+  </div>
+  {% if notice in ('sync', 'writes', 'resolved') %}
+    <p class="notice" role="status">{{ {'sync':'Zlecono sprawdzenie nowych danych. Poczekaj na wynik w aktywności.',
+       'writes':'Zmieniono ustawienie zapisu do kalendarza.', 'resolved':'Zapisano Twoją decyzję. Ewentualne zmiany w kalendarzu wykona synchronizacja.'}[notice] }}</p>
+  {% endif %}
+  <main id="main" tabindex="-1">
+    {% if section == 'agenda' %}{% include 'agenda.html' %}
+    {% elif section == 'case' %}{% include 'case.html' %}
+    {% elif section == 'review' %}{% include 'decisions.html' %}
+    {% elif section == 'activity' %}{% include 'activity.html' %}
+    {% elif section == 'evaluation' %}{% include 'evaluation.html' %}
+    {% elif section == 'preview' %}{% include 'source_preview.html' %}
+    {% else %}{% include 'sources.html' %}{% endif %}
+  </main>
+  <footer>
+      <p>{{ 'Dane i terminy są fikcyjne. Decyzje dotyczą wyłącznie tej demonstracji.' if demo_mode else 'Prywatny dostęp przez Tailscale.' }}</p>
+    <p>Godziny według czasu w Polsce. <a id="back-to-top" href="#top">Wróć na górę</a></p>
+  </footer>
 </div>
-{% else %}
-<label class="checkbox"><input type="checkbox" name="all_day" value="true" {{ 'checked' if p.all_day }}> Termin całodniowy</label>
-<div class="form-grid">
-<label>Tytuł<input name="title" value="{{ p.title }}" required maxlength="300"></label>
-<label>Początek<input name="start" value="{{ p.start }}" required placeholder="2026-10-23 lub 2026-10-23T07:45:00+02:00"></label>
-<label>Koniec<input name="end" value="{{ p.end or '' }}" placeholder="Opcjonalnie"></label>
-</div>
-{% endif %}{% endif %}<div class="actions">{% if not p.blocked_by_group_decision and not p.blocked_offer %}<button class="primary" name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">{{ 'Potwierdź odwołanie' if p.kind == 'cancel' else 'Zatwierdź termin' }}</button>{% endif %}<button class="subtle" name="action" value="reject" formnovalidate>Odrzuć propozycję</button></div></form></article>{% endfor %}
-{% if review_previous is not none or review_next is not none %}
-<div class="actions" aria-label="Strony do sprawdzenia">
-{% if review_previous is not none %}<a href="/review?offset={{ review_previous }}">Poprzednia strona</a>{% endif %}
-{% if review_next is not none %}<a href="/review?offset={{ review_next }}">Następna strona</a>{% endif %}
-</div>
-{% endif %}
-{% if not review_count %}<div class="empty"><h3>Wszystko sprawdzone</h3><p>Gdy termin będzie niejasny lub nauczyciel odwoła wydarzenie, poprosimy tutaj o decyzję.</p></div>{% endif %}</section>{% endif %}
-<footer>{% if demo_mode %}Dane i terminy są fikcyjne. Decyzje dotyczą wyłącznie lokalnej demonstracji. / Fictional data; no external synchronization.{% else %}Wiadomości sprawdzane co godzinę. Zapisujemy wyłącznie wydarzenia dodane przez Szkolny terminarz.{% endif %}</footer></main></body></html>
+</body>
+</html>

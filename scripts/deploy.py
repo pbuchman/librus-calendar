@@ -29,7 +29,12 @@ UNITS = ('librus-web.service', 'librus-sync.service', 'librus-sync.timer',
 BACKUP_UNITS = ('librus-backup.service', 'librus-backup.timer')
 MARKER = '# Managed by librus-calendar deployment v1\n'
 RESOURCES = ('templates/inbox.html', 'static/style.css', 'schemas/agenda_plan.json', 'schemas/agenda_plan.md',
-             'templates/sources.html', 'templates/source_preview.html', 'templates/google_calendar_panel.html')
+             'schemas/agenda_internal.json',
+             'templates/sources.html', 'templates/source_preview.html', 'templates/google_calendar_panel.html',
+             'templates/agenda.html', 'templates/case.html',
+             'templates/activity.html', 'templates/activity_macros.html',
+             'templates/review.html', 'templates/offer_group.html', 'templates/decisions.html', 'templates/summary.html',
+             'templates/evaluation.html', 'templates/decline.html', 'templates/source_health.html', 'templates/diagnostics.html', 'static/agenda.js', 'static/review-position.js')
 
 
 class DeploymentError(RuntimeError):

@@ -10,14 +10,13 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from datetime import datetime
 from contextlib import nullcontext
 
-from .agenda import CATALOG_COLUMNS, assemble_agenda_snapshot, agenda_prompt, reject_stale_agenda
+from .agenda import AGENDA_VERSION, CATALOG_COLUMNS, assemble_agenda_snapshot, agenda_prompt, model_snapshot, reject_stale_agenda
 from .core import digest
 from .source_store import available_source_text
 
-INCREMENTAL_VERSION = 'simple-agenda-v10-partial-collection'
+INCREMENTAL_VERSION = AGENDA_VERSION
 COMPATIBLE_FULL_VERSIONS = frozenset({'simple-agenda-v4-shared-learner'})
 LEDGER_TABLE = 'agenda_processed_sources'
 LEDGER_SCHEMA = '''CREATE TABLE IF NOT EXISTS agenda_processed_sources(
@@ -71,7 +70,8 @@ def _bootstrap_versions(db, sources, analyzed):
             and not source_version(source)['retained'] and not source['deleted'] and analyzed.get(source['id']) in compatible}
 
 
-def assemble_incremental_snapshot(database, calendar_events, *, current=None, owner_email='', enforce_budget=True):
+def assemble_incremental_snapshot(database, calendar_events, *, current=None, owner_email='', enforce_budget=True,
+                                  compact_protection=False):
     """Return (model_snapshot, contract), with no writes and one coherent read.
 
     A normal sqlite3 read-only connection works even before the additive ledger
@@ -97,48 +97,32 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
             source_rows = _rows(db, 'SELECT id,upstream_id,analyzed_at FROM sources')
             analyzed = {row['id']: row['analyzed_at'] for row in source_rows}
             bootstrap = _bootstrap_versions(db, full['sources'], analyzed)
-            operations = _rows(db, "SELECT id,proposal_id,status,attempts,payload,result FROM operations WHERE status IN ('pending','review','unknown','inflight') ORDER BY id")
+            operations = _rows(db, """SELECT o.id,o.proposal_id,o.status,o.attempts,o.payload,o.result,
+                json_extract(p.payload,'$.canonical_action_id') AS canonical_action_id
+                FROM operations o LEFT JOIN proposals p ON p.id=o.proposal_id
+                WHERE COALESCE(json_extract(p.payload,'$.local_origin'),'')!='alarm_summary' AND (o.status IN ('pending','review','unknown','inflight'))
+                ORDER BY o.id""")
+            decision_stamps = {table: [tuple(row) for row in db.execute(f"SELECT {key},updated_at FROM {table} ORDER BY 1")]
+                               for table, key in (('canonical_decisions', 'action_id'), ('decision_intents', 'id'))}
             versions = {source['id']: source_version(source) for source in full['sources']}
             # Ledger changes are included in the local CAS, never in byte-budgeted
             # input. A concurrent checkpoint invalidates this selected request.
             local_state = {'snapshot': {key: value for key, value in full.items()
                                         if key not in ('observation', 'snapshot_hash')},
-                           'ledger': ledger, 'bootstrap': bootstrap, 'operations': operations,
+                           'ledger': ledger, 'bootstrap': bootstrap, 'operations': operations, 'decision_stamps': decision_stamps,
                            'incremental_version': INCREMENTAL_VERSION, 'authority_baseline': authority_baseline,
                            'deferred_versions': deferred_versions}
             local_hash = digest(local_state)
             selected, reasons, restorations = [], {}, {}
             affected, authority_versions = set(), {}
-            compatible_times = [row['created_at'] for row in _rows(db, "SELECT metadata,created_at FROM agenda_plans WHERE status='applied'")
-                if _compatible_full_plan(json.loads(row['metadata']))]
-            def instant(value):
-                try:
-                    return datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
-                except (ValueError, TypeError, AttributeError):
-                    return float('inf')
-            cutoff = max((instant(value) for value in compatible_times), default=float('-inf'))
-            decision_times = {row['action_id']: row['updated_at'] for row in _rows(db, 'SELECT action_id,updated_at FROM canonical_decisions')}
-            intent_times = {row['id']: row['updated_at'] for row in _rows(db, 'SELECT id,updated_at FROM decision_intents')}
-            proposal_times = {row['id']: row['updated_at'] for row in _rows(db, 'SELECT id,updated_at FROM proposals')}
             for entry in full['agenda']:
-                controlled = any(entry['action'].get(flag) for flag in ('user_approved', 'user_edited', 'user_rejected', 'deletion_approved'))
-                # Keep the authority fingerprint compatible with v8. Current decision
-                # is a projection of these saved decisions, not new human activity.
-                authority = {'decisions': entry['decisions'],
-                    'human_action': entry['action'] if controlled else {}, 'calendar': entry['calendar']}
-                authority_versions[entry['id']] = digest(authority)
-                if entry['id'] in authority_baseline:
-                    changed = authority_baseline[entry['id']] != authority_versions[entry['id']]
-                else:
-                    # The preceding full-plan transaction already saw older
-                    # decisions. New decisions/edits and fresh external state
-                    # need their linked available bodies on the first delta.
-                    stamps = [value for value in (decision_times.get(entry['id']), intent_times.get(entry['proposal_id'])) if value]
-                    if controlled and proposal_times.get(entry['proposal_id']):
-                        stamps.append(proposal_times[entry['proposal_id']])
-                    changed = (any(instant(value) > cutoff for value in stamps)
-                               or bool(entry['decisions'] or controlled) and not stamps
-                               or any(event['externally_changed'] for event in entry['calendar']))
+                calendar = digest(entry['calendar'])
+                authority_versions[entry['id']] = {'calendar': calendar}
+                before = authority_baseline.get(entry['id'])
+                # Old baselines hashed human and Calendar state together.
+                # Only a current external edit can select their linked bodies.
+                changed = (before.get('calendar') != calendar if isinstance(before, dict)
+                           else any(event['externally_changed'] for event in entry['calendar']))
                 if changed:
                     affected.update(link['source_id'] for link in entry['links'])
                     if entry.get('origin', {}).get('message_id'):
@@ -151,7 +135,7 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
                 available = not source.get('observation_unavailable')
                 if last_complete and last_complete['version'] == version and available:
                     # A transient partial observation does not revoke exact prior
-                    # processing. New human/Calendar context can still select it.
+                    # processing. New Calendar context can still select it.
                     restorations[sid], prior_version = last_complete, version
                 elif (prior and prior_version == version and available and version['body_available']
                       and source['status'] in ('pending', 'failed')):
@@ -162,7 +146,7 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
                 if prior_version != version:
                     why.append('new_or_changed')
                 if sid in affected and version['body_available']:
-                    why.append('human_or_calendar_context')
+                    why.append('calendar_context')
                 if why and not source.get('observation_unavailable'):
                     selected.append({**copy.deepcopy(source), 'body_available': version['body_available'],
                                      'source_role': 'changed' if 'new_or_changed' in why else 'context'})
@@ -180,7 +164,7 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
                     if source['id'] in unavailable:
                         source['body_available'] = False
             # request_hash hashes the ACTUAL serialized request, not local bodies.
-            prompt = agenda_prompt(projected) if enforce_budget else None
+            prompt = agenda_prompt(model_snapshot(projected)) if enforce_budget else None
             contract = {'local_state_hash': local_hash, 'full_snapshot_hash': content_baseline_hash(full),
                 'agenda_context_hash': agenda_context_hash(full),
                 'request_hash': hashlib.sha256(prompt.encode('utf-8')).hexdigest() if prompt else None,
@@ -190,6 +174,10 @@ def assemble_incremental_snapshot(database, calendar_events, *, current=None, ow
                 'message_versions': {row['id']: row['upstream_id'] for row in source_rows},
                 'catalog_count': len(versions), 'source_count': len(selected),
                 'input_bytes': len(prompt.encode('utf-8')) if prompt else None}
+            if compact_protection:
+                from .agenda_compact import local_protected_ids
+
+                contract['compact_protected_ids'] = sorted(local_protected_ids(projected, db))
             return projected, contract
         finally:
             if own_transaction:
@@ -234,6 +222,11 @@ def commit_processed_sources(store, snapshot, contract, plan_id, stamp, *, defer
         if not source or source_version(source) != record['version']:
             reject_stale_agenda('ledger_source_version' if source else 'ledger_source_present', source_position=position)
         version = record['version']
+        if (sid in versions and sid not in contract['restorations']
+                and 'new_or_changed' in contract['selection_reasons'].get(sid, ())
+                and not version['deleted'] and not version['retained']):
+            from .activity import source_fact
+            source_fact(store.db, source, kind='processed', version=version, plan_id=plan_id, stamp=stamp)
         saved = version
         if version.get('partial_fields') and not version['deleted'] and not version['retained']:
             prior = store.db.execute('SELECT plan_id,version FROM agenda_processed_sources WHERE source_id=?', (sid,)).fetchone()

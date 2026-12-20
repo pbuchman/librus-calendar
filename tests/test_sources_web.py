@@ -70,6 +70,8 @@ class SourcesWebTests(unittest.TestCase):
         self.assertIn('Obecny odczyt nie potwierdził tych godzin', page)
 
     def test_partial_coverage_and_scoped_recovery_are_visible(self):
+        from test_agenda_web import Markup
+
         status = self.store.status()
         status['collection'] = {'open': 1, 'coverage': {'school_event': {
             'complete': 9, 'partial': 1, 'skipped': 0, 'list_complete': False}}}
@@ -83,6 +85,10 @@ class SourcesWebTests(unittest.TestCase):
         for visible in ('Pełne: 9', 'Częściowe: 1', 'Liczba pozostałych pozycji nieznana',
                         'Liczba prób: 5', 'Otwórz źródło', 'Ostatnio odzyskane', 'calendar_detail_markup_invalid'):
             self.assertIn(visible, page)
+        links = [a.get('id') for a in Markup(page).attrs('href') if a['href'] == '/sources/s0']
+        self.assertEqual(len(links), 2)
+        self.assertTrue(all(links))
+        self.assertNotEqual(links[0], links[1])
 
     def test_source_pagination_and_filters_are_bounded(self):
         result = self.client.get('/api/sources?limit=100').json()
@@ -174,7 +180,8 @@ class SourcesWebTests(unittest.TestCase):
         proposal=self.store.list_proposals()[0]
         proposal.update(kind='create',blocked_by_offer_group='original-group',alternative_group='new-option')
         self.store.list_proposals=lambda **kwargs:[proposal]
-        self.store.get_proposal_group=lambda key,**kw:{'message_id':'original-offer-message'}
+        self.store.list_proposal_groups=lambda **kw:[dict(id='original-group', status='rejected',
+            message_id='original-offer-message', members=[], selected_proposal_id=None, stale=False)]
         page=self.client.get('/review')
         self.assertEqual(page.status_code,200)
         self.assertIn('Nie można zatwierdzić jej osobno',page.text)
@@ -221,8 +228,11 @@ class SourcesWebTests(unittest.TestCase):
         self.assertNotIn('value="approve"',cancel)
         self.store.list_events=lambda:[]
         missing=self.client.get('/review').text
-        self.assertIn('Brak zapisanego stanu wpisu do porównania',missing)
-        self.assertNotIn('Zatwierdzony tytuł →',missing)
+        self.assertNotIn('value="confirm_cancel"',missing)
+        self.assertIn('id="issues"',missing)
+        detail=self.client.get('/actions/a1').text
+        self.assertIn('Brak zapisanego stanu wpisu do porównania',detail)
+        self.assertNotIn('Zatwierdzony tytuł →',detail)
 
     def test_new_endpoints_require_owner(self):
         self.client.headers.pop('Tailscale-User-Login')

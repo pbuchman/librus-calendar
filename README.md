@@ -13,9 +13,9 @@ It reads messages **directly from Librus**. Gmail notifications are not the inge
 ## What it does
 
 - Keeps message bodies, recognized actions, analysis provenance and calendar snapshots in a local SQLite database.
-- Groups explicitly alternative dates for one optional offer into one card. Choose one date with no default selection, or reject the whole offer. Past options stay visible and disabled; choosing a date closes the other options. Recurring meetings and separate obligations keep independent decisions.
-- Automatically queues clear future school events, reminders and deadlines when calendar writes are enabled. Optional extracurricular activities require participation approval; ambiguity, conflicts and cancellations require review.
-- Adds one `[Librus]` title prefix. Descriptions include the source quote, an ownership marker and a **synchronization-start timestamp** in Europe/Warsaw. That timestamp means preparation of the durable operation, not confirmation of a completed calendar write.
+- Shows dated plans, preparations and requests for a reply in Calendar. A choice between dates creates one reminder listing the alternatives. Existing offers retain their human choice.
+- Updates the same managed entry when the school clarifies or cancels an event. Explicit cancellations retain history and silence reminders. Human edits and unsafe changes still require review.
+- Uses Polish titles with category icons and practical descriptions. Timed entries with no known end reserve a clearly marked estimated hour. Preparation reminders belong to the day of use and notify at 18:00 in Poland on the preceding day.
 - Modifies only app-owned entries on the configured calendar, sends no invitations, and reconciles possible writes before retrying.
 - Provides a private Tailscale inbox, an hourly systemd sync and optional Netdata health checks.
 - Shows the latest calendar access check and any recovery after its bounded read-only retry; Netdata charts retries and recoveries over the last 24 hours.
@@ -85,4 +85,4 @@ Changed sources, Calendar edits, decisions or planner policy invalidate reuse. U
 
 `multi_source_mode` is a legacy compatibility setting with no effect on the active engine. `/sources` shows supporting sources and one shared action; `/preview` shows the latest whole-agenda preview, its stored-source collection time and proposed changes. Preview creates no active proposals, decisions, operations or Calendar writes. It reads fresh Calendar state but does not refresh Librus sources. A saved preview is not proof of current freshness. See [operation and upgrade](docs/setup.md#single-agenda-operation).
 
-Optional future-choice learning uses the same planner and existing database. It is disabled until an administrator enables a protected cutoff/exclusion receipt. Only subsequent human decisions on new proposals become examples; old decisions retain authority for their exact actions. The explicit latest50 example window can authorize automatic acceptance or decline of closely similar standalone offers after two independent consistent choices. Conflicts and insufficient evidence require review; alternative-date offers, cancellations and human edits keep their existing safeguards. This is contextual model inference, with cited provenance, rather than training or a guarantee of semantic correctness. See [setup](docs/setup.md#future-human-choice-examples).
+Decisions protect their own entries. The planner does not learn preferences or assume consent for new activities.

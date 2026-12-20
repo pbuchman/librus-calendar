@@ -20,6 +20,10 @@ from .responses_planner import ResponsesPlanner, SQLiteBudget, approved_fingerpr
 from .runtime_contract import RuntimeFailure, SCHEMAS
 
 DEFAULT_DIRECTORY = '.config/librus-calendar'
+DEV_DIRECTORY = '.config/librus-calendar-dev'
+FINANCIAL = frozenset({'input_microusd_per_million', 'output_microusd_per_million',
+                       'day_limit_microusd', 'month_limit_microusd', 'credit_ceiling_microusd', 'credits_only'})
+PROVIDER_FINANCIAL_MODE = 'provider-enforced-v1'
 PLAN_FIELDS = {
     'provider', 'model', 'project', 'effort', 'prompt_version', 'api_key', 'approved_fingerprint',
     'calendar_binding_sha256', 'projection_key', 'additional_redaction_terms', 'egress_class',
@@ -81,6 +85,14 @@ class Instance:
     def __post_init__(self):
         if self.mode != 'production':
             raise ConfigurationError('invalid_instance_mode')
+
+    @property
+    def is_dev(self):
+        # A request, host name or optional account pin alone cannot select this policy.
+        expected = Path.home() / DEV_DIRECTORY
+        return bool(self.directory == expected and self.directory.resolve() == expected
+                    and self.require_calendar_pin and self.expected_account_email and self.allowed_calendar_id
+                    and not self.config.allow_local and self.config.tailscale_owner)
 
     def binding_state(self, store):
         from .google_oauth import GoogleBinding
@@ -239,37 +251,75 @@ def _planner_activation_key(doc, pin):
 
 
 def _planner(instance, store, binding):
+    from .agenda_compact import CALENDAR_WIRE_VERSION
+
     path = instance.directory / 'responses.json'
     try:
         doc = _private_doc(path)
     except ConfigurationError:
         raise ConfigurationError('planner_configuration_required') from None
-    if (set(doc) != PLAN_FIELDS or not _sha(doc['projection_key']) or not _sha(doc['calendar_binding_sha256'])
+    dev = instance.is_dev
+    provider_enforced = not dev and 'financial_policy' in doc
+    actual = set(doc) - FINANCIAL if dev else set(doc)
+    required = PLAN_FIELDS - FINANCIAL if dev else PLAN_FIELDS
+    if provider_enforced:
+        required = (PLAN_FIELDS - FINANCIAL) | {'financial_policy'}
+    if (actual != required or not _sha(doc['projection_key']) or not _sha(doc['calendar_binding_sha256'])
             or doc['provider'] != 'openai-responses' or doc['model'] != 'gpt-6.1-sol' or doc['effort'] != 'high'):
         raise ConfigurationError('planner_configuration_required')
     if (doc['egress_class'] != 'approved-private-projection-v1'
-            or doc['credits_only'] is not True or doc['owner_data_and_retention_approved'] is not True
+            or doc['owner_data_and_retention_approved'] is not True
             or not hmac.compare_digest(doc['calendar_binding_sha256'], calendar_binding_digest(binding))):
         raise ConfigurationError('planner_egress_unapproved')
-    day = doc['day_limit_microusd']
-    month = doc['month_limit_microusd']
-    ceiling = doc['credit_ceiling_microusd']
-    if (any(type(value) is not int for value in (day, month, ceiling))
-            or not 0 < day <= min(month, 20_000_000) or not month <= ceiling <= 40_000_000):
-        raise ConfigurationError('planner_budget_configuration_required')
+    if dev:
+        instance.check_account_profile()
+        if (binding.calendar_id != instance.allowed_calendar_id or binding.access_role != 'owner'
+                or binding.owner_email.casefold() != instance.expected_account_email.casefold()
+                or not binding.data_owner or binding.data_owner.casefold() != binding.owner_email.casefold()):
+            raise ConfigurationError('planner_egress_unapproved')
+    elif provider_enforced:
+        policy = doc['financial_policy']
+        confirmations = {'funding_verified', 'hard_limit_verified', 'credits_only'}
+        if (not isinstance(policy, dict) or set(policy) != confirmations | {'mode'}
+                or policy['mode'] != PROVIDER_FINANCIAL_MODE
+                or any(policy[key] is not True for key in confirmations)):
+            raise ConfigurationError('planner_budget_configuration_required')
+    else:
+        if doc['credits_only'] is not True:
+            raise ConfigurationError('planner_egress_unapproved')
+        day = doc['day_limit_microusd']
+        month = doc['month_limit_microusd']
+        ceiling = doc['credit_ceiling_microusd']
+        if (any(type(value) is not int for value in (day, month, ceiling))
+                or not 0 < day <= min(month, 20_000_000) or not month <= ceiling <= 40_000_000):
+            raise ConfigurationError('planner_budget_configuration_required')
     projection = PlannerProjection(bytes.fromhex(doc['projection_key']), additional_terms=doc['additional_redaction_terms'])
     identity = PlannerIdentity(doc['provider'], doc['project'], doc['model'], doc['effort'], doc['prompt_version'],
-                               REDACTION_VERSION + '.' + projection.policy_fingerprint, 'agenda-wire-v1')
+                               REDACTION_VERSION + '.' + projection.policy_fingerprint, CALENDAR_WIRE_VERSION)
     instructions = (SCHEMAS / 'agenda_plan.md').read_text(encoding='utf-8')
     schema = strict_json((SCHEMAS / 'agenda_plan.json').read_bytes())
     pin = approved_fingerprint(identity, instructions, schema)
     if not _sha(doc['approved_fingerprint']) or not hmac.compare_digest(doc['approved_fingerprint'], pin):
         raise ConfigurationError('planner_egress_unapproved')
 
-    # The ceiling is an owner-approved local spending limit, independent of
-    # provider balance. Rotation or a change to prices cannot reset this ledger.
-    budget = SQLiteBudget(store.db, day_limit=day, month_limit=month, total_limit=ceiling,
-                          budget_scope=digest(['openai-project', doc['project']]))
+    reserve = None
+    options = {}
+    scope = PROVIDER_FINANCIAL_MODE if provider_enforced else 'dev-projection-v1'
+    activation = digest([scope, pin, doc['calendar_binding_sha256'], doc['egress_class'],
+                         doc['context_tokens'], doc['max_output_tokens']])
+    # Existing direct-DEV baselines already include these fields in the hash.
+    # Preserve the old identity on upgrade without applying any financial gate.
+    if dev and {'input_microusd_per_million', 'output_microusd_per_million'} <= set(doc):
+        activation = _planner_activation_key(doc, pin)
+    if not dev and not provider_enforced:
+        # Keep the existing production policy, ledger and activation hash unchanged.
+        budget = SQLiteBudget(store.db, day_limit=day, month_limit=month, total_limit=ceiling,
+                              budget_scope=digest(['openai-project', doc['project']]))
+        def reserve(amount):
+            with store.lock:
+                budget.reserve(amount)
+        options = {k: doc[k] for k in ('input_microusd_per_million', 'output_microusd_per_million')}
+        activation = _planner_activation_key(doc, pin)
     configuration_hash = digest(doc)
 
     def authorize():
@@ -281,21 +331,17 @@ def _planner(instance, store, binding):
             pass
         raise RuntimeFailure('planner_egress_unapproved')
 
-    def reserve(amount):
-        with store.lock:
-            budget.reserve(amount)
-
     planner = ResponsesPlanner(identity, api_key=doc['api_key'], approved=pin, reserve=reserve,
         context_tokens=doc['context_tokens'], max_output_tokens=doc['max_output_tokens'], timeout=store.config.timeout,
-        input_microusd_per_million=doc['input_microusd_per_million'],
-        output_microusd_per_million=doc['output_microusd_per_million'], authorize=authorize,
-        activation_key=_planner_activation_key(doc, pin))
+        authorize=authorize, activation_key=activation, development=dev, provider_enforced=provider_enforced, **options)
     return planner, projection
 
 
 def build_runtime(instance, store, *, read_only=False, needs_planner=False, record_probe=False, oauth=None):
     from .google_calendar import GoogleCalendarReader, GoogleCalendarWriter
 
+    if getattr(store, 'simulation', None):
+        raise ConfigurationError('simulation_runtime_forbidden')
     oauth = oauth or instance.google(store)
     binding = oauth.load_active_grant()
     calendar_pin = instance.allowed_calendar_id
@@ -308,6 +354,10 @@ def build_runtime(instance, store, *, read_only=False, needs_planner=False, reco
     if store.calendar_id != binding.calendar_id or store.config.calendar_owner != binding.owner_email:
         raise ConfigurationError('calendar_state_mismatch')
 
+    if not read_only and instance.is_dev is True and store.evaluation_workspace is None:
+        from .evaluation_history import attach_capture
+        from .evaluation_state import Workspace
+        attach_capture(store, Workspace(instance.directory/'evaluation', instance.config.state_path))
     args = binding.calendar_id, binding.owner_email, oauth.token_supplier(binding)
     planner = projection = failure = None
     if needs_planner:
@@ -329,6 +379,8 @@ def build_runtime(instance, store, *, read_only=False, needs_planner=False, reco
             if planner is not None:
                 planner.check_admission()
             with store.lock:
+                if store._setting('migration_until') and writer.before_mutation is None:
+                    raise RuntimeFailure('calendar_read_only')
                 if store._setting('writes_paused', 'true') == 'true':
                     raise RuntimeFailure('calendar_read_only')
 
@@ -421,7 +473,18 @@ def create_instance_web():
                 return request.client is not None and request.client.host in {'127.0.0.1', '::1'}
 
         resume = (lambda: instance.resume_writes(store, oauth=google)) if google is not None else None
+        evaluation = None
+        if instance.is_dev is True and socket and google is not None:
+            from .evaluation_history import attach_capture
+            from .evaluation_state import Workspace
+            from .panel import EvaluationPanel
+            workspace = Workspace(instance.directory/'evaluation', instance.config.state_path)
+            restricted = EvaluationPanel(instance, workspace)
+            if restricted.available():
+                attach_capture(store, workspace)
+                evaluation = restricted
         return create_app(store=store, config=store.config, google_integration=google, allow_write_resume=google is not None,
+                          evaluation=evaluation,
                           resume_writes=resume, dev_unix_transport=bool(socket), trusted_serve=trusted_serve,
                           sync_request=_sync_request(socket, os.environ.get('LIBRUS_SYNC_REQUEST_FILE')),
                           sentrybox=load_reporter(instance.directory))

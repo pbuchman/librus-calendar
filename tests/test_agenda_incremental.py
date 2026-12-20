@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import timedelta
 import sqlite3
 
-from app.agenda import agenda_prompt, validate_agenda_plan, MAX_INPUT_BYTES
+from app.agenda import model_snapshot, agenda_prompt, validate_agenda_plan, MAX_INPUT_BYTES
 from app.agenda_incremental import assemble_incremental_snapshot, LEDGER_SCHEMA, source_version
 from legacy_codex_runtime import RuntimeFailure
 from app.core import digest
@@ -41,7 +41,7 @@ class IncrementalSelectionTests(AgendaTests):
         self.assertEqual((snapshot, contract), (other, other_contract))
         self.assertEqual(len(snapshot['sources']), 3)
         self.assertEqual(len(validate_agenda_plan(plan(snapshot, [item(snapshot)]), snapshot)['items']), 1)
-        self.assertEqual(contract['request_hash'], hashlib.sha256(agenda_prompt(snapshot).encode()).hexdigest())
+        self.assertEqual(contract['request_hash'], hashlib.sha256(agenda_prompt(model_snapshot(snapshot)).encode()).hexdigest())
         self.assertNotEqual(contract['request_hash'], contract['local_state_hash'])
         self.assertEqual(before, self.store.db.total_changes)
 
@@ -78,7 +78,7 @@ class IncrementalSelectionTests(AgendaTests):
         with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as db:
             self.assertEqual(assemble_incremental_snapshot(db, {}, current=NOW)[0]['sources'], [])
 
-    def test_changed_source_and_external_decision_include_available_linked_bodies(self):
+    def test_external_calendar_edit_selects_available_linked_bodies(self):
         self.bootstrap()
         event = self.inventory()
         sid = self.store.db.execute("SELECT id,content_hash FROM sources WHERE kind='announcement'").fetchone()
@@ -89,7 +89,7 @@ class IncrementalSelectionTests(AgendaTests):
                 ('existing-action', '{"user_approved":true}', NOW.isoformat()))
         snapshot, contract = self.incremental({event['id']: event})
         self.assertEqual([source['id'] for source in snapshot['sources']], [sid['id']])
-        self.assertEqual(contract['selection_reasons'][sid['id']], ['human_or_calendar_context'])
+        self.assertEqual(contract['selection_reasons'][sid['id']], ['calendar_context'])
         with self.store.db:
             self.store.db.execute('DELETE FROM canonical_decisions')
         # inventory's saved fingerprint differs, making this an external edit.
@@ -142,7 +142,7 @@ class IncrementalSelectionTests(AgendaTests):
         with self.assertRaisesRegex(RuntimeFailure, 'agenda_context_overflow'):
             self.incremental()
 
-    def test_old_decisions_do_not_select_bodies_new_decision_does_then_checkpoint_quiets(self):
+    def test_parent_decisions_do_not_select_bodies_and_still_change_local_cas(self):
         from legacy_codex_runtime import event_fingerprint
         event = self.inventory()
         sid = self.store.db.execute("SELECT id,content_hash FROM sources WHERE kind='announcement'").fetchone()
@@ -153,18 +153,13 @@ class IncrementalSelectionTests(AgendaTests):
             self.store.db.execute('INSERT INTO canonical_decisions VALUES (?,?,?)',
                 ('existing-action', '{"user_approved":true}', NOW.isoformat()))
         self.bootstrap()
-        self.assertEqual(self.incremental({event['id']: event})[0]['sources'], [])
+        before, _ = self.incremental({event['id']: event})
+        self.assertEqual(before['sources'], [])
         with self.store.db:
             self.store.db.execute("UPDATE canonical_decisions SET updated_at='2030-03-01T13:00:00+01:00'")
-        snapshot, contract = self.incremental({event['id']: event})
-        self.assertEqual(len(snapshot['sources']), 1)
-        self.assertEqual(snapshot['sources'][0]['source_role'], 'context')
-        with self.assertRaisesRegex(RuntimeFailure, 'agenda_source_body_required'):
-            validate_agenda_plan(plan(snapshot, [item(snapshot)]), snapshot)
-        with self.store.db:
-            self.store.db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',
-                ('agenda_authority_baseline', json.dumps(contract['authority_versions'])))
-        self.assertEqual(self.incremental({event['id']: event})[0]['sources'], [])
+        snapshot, _ = self.incremental({event['id']: event})
+        self.assertEqual(snapshot['sources'], [])
+        self.assertNotEqual(snapshot['snapshot_hash'], before['snapshot_hash'])
 
     def test_retention_after_compatible_full_plan_cannot_bootstrap_old_timestamp(self):
         self.bootstrap()

@@ -73,6 +73,25 @@ class DeploymentTests(unittest.TestCase):
         (release / 'release.json').write_text(json.dumps(manifest))
         return release, app, manifest
 
+    def test_release_includes_agenda_assets(self):
+        required_files = {'static/agenda.js', 'static/review-position.js', 'static/style.css',
+                          'schemas/agenda_plan.json', 'schemas/agenda_internal.json'}
+        required_files.update('templates/' + p.name for p in (ROOT / 'app/templates').glob('*.html'))
+        release, app, manifest = self.packaged_release(SHA, deploy.RESOURCES, declared=True)
+        self.assertTrue(required_files <= set(manifest['resources']), required_files - set(manifest['resources']))
+        self.assertEqual(deploy.validate_release(self.home, SHA), release)
+        for missing in ('static/agenda.js', 'static/review-position.js',
+                        'templates/offer_group.html', 'templates/summary.html', 'schemas/agenda_internal.json'):
+            with self.subTest(missing=missing):
+                path = app / missing
+                content = path.read_bytes()
+                path.unlink()
+                try:
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.validate_release(self.home, SHA)
+                finally:
+                    path.write_bytes(content)
+
     def test_packaged_fixture_ignores_bytecode_under_group_writable_umask(self):
         checkout = self.home / 'checkout'
         shutil.copytree(ROOT / 'deploy', checkout / 'deploy')

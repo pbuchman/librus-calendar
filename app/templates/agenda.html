@@ -1,0 +1,89 @@
+{% from 'activity_macros.html' import stat, timeline with context %}
+{% macro row(case, show_day=true) %}
+  <li class="entry {{ 'continued' if not show_day }}" id="{{ case.id|row_id }}" data-action-id="{{ case.id }}" tabindex="-1">
+    {% if case.day and show_day %}
+      {% set date = day_heading(case.day, now) %}
+      <div class="date-rail">
+        <time datetime="{{ case.day }}"><b>{{ date.number }}</b> {{ date.month }} <span>{{ date.year }}</span></time>
+      </div>
+    {% endif %}
+    <div class="entry-content">
+      <div class="entry-time">
+        {% if case.day %}
+          {% set date = day_heading(case.day, now) %}
+          {% if show_day %}<strong>{{ date.relative or date.weekday }}{% if date.relative %}, {{ date.weekday|lower }}{% endif %}</strong>{% endif %}
+          <time datetime="{{ case.start }}" aria-label="{{ case.start|human_date }}">{{ case|when(false) }}</time>
+          {% if case.ongoing %}<span class="ongoing">W trakcie</span>{% endif %}
+        {% else %}<span>Brak daty rozpoczęcia</span>{% endif %}
+      </div>
+      <h3><a id="open-{{ case.id|row_id }}" data-open-action="{{ case.id }}" href="{{ link('/actions', case.id, anchor='detail') }}"
+          {% if case.source_hint %}aria-label="{{ case.title|title_text(case.due_at) }}, {{ case.source_hint }}"{% endif %}>{{ case.title|title_text(case.due_at) }}</a></h3>
+      {% if case.source_hint %}<p class="hint">{{ case.source_hint }}</p>{% endif %}
+      {% if case.current and case.current.alarm_issue == 'no_window' %}
+        <p class="hint">Brak dostępnej pory na przypomnienie przed terminem.</p>
+      {% elif case.current and case.current.alarm_issue == 'calendar_zone_unverified' %}
+        <p class="hint">Przypomnienie wymaga potwierdzenia strefy czasowej kalendarza.</p>
+      {% endif %}
+      {% if case.current and case.proposed %}
+        <p class="difference">{% if case.kind == 'cancel' %}Prośba o odwołanie. Wpis nadal istnieje.
+           {% else %}Propozycja zmiany <strong>{{ case.proposed|when }}</strong>
+           {% if 'title' in case.changes %}{{ case.proposed.title|title_text(case.proposed.due_at) }}{% endif %}{% endif %}</p>
+      {% endif %}
+      <div class="entry-footer">
+        <span class="state {{ case.delivery }}">{{ case|delivery }}</span>
+        {% if case.decision_url %}
+          {% set decision_text = 'Wybierz termin' if case.delivery == 'offer' else 'Otwórz decyzję' %}
+          <a id="decide-{{ case.id|row_id }}" class="decision-link" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
+             aria-label="{{ decision_text }}, {{ case.title|title_text(case.due_at) }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">{{ decision_text }}</a>
+        {% endif %}
+      </div>
+    </div>
+  </li>
+{% endmacro %}
+<div class="workspace">
+  <section aria-labelledby="agenda-title">
+    <header class="page-heading">
+      <h1 id="agenda-title">{{ 'Historia terminów' if history else 'Najbliższe terminy' }}</h1>
+      <a id="agenda-switch" class="switch" href="{{ '/' if history else '/?history=1' }}">{{ 'Nadchodzące' if history else 'Historia terminów' }}</a>
+    </header>
+    {% if view.undated and not history %}
+      <a id="jump-undated" class="undated-link" href="#undated">Do ustalenia ({{ view.undated|length }})</a>
+    {% endif %}
+    {% set entries = view.past if history else view.upcoming %}
+    {% if entries %}
+      <ol class="planner">
+        {% for case in entries %}{{ row(case, loop.changed(case.day, case.ongoing)) }}{% endfor %}
+      </ol>
+    {% else %}
+      <section class="empty">
+        <h2>{{ 'Brak wcześniejszych terminów' if history else 'Brak nadchodzących terminów' }}</h2>
+        <p>{% if not history %}Zajrzyj do <a id="empty-history" href="/?history=1">historii terminów</a> lub
+          {% endif %} <a id="empty-activity" href="/activity">sprawdź ostatnią synchronizację</a>.</p>
+      </section>
+    {% endif %}
+    {% if view.undated and not history %}
+      <section id="undated" tabindex="-1">
+        <h2>Do ustalenia</h2>
+        <p>Te sprawy nie mają jeszcze daty rozpoczęcia.</p>
+        <ol class="planner undated">{% for case in view.undated %}{{ row(case) }}{% endfor %}</ol>
+      </section>
+    {% endif %}
+  </section>
+  <aside class="digest" aria-label="Podsumowanie">
+    <a id="digest-decisions" class="review-count" href="/review"><span>Decyzje do podjęcia</span><strong>{{ review_count }}</strong></a>
+    {% if view.issues %}<p class="warning">Nie można teraz rozstrzygnąć części spraw. <a id="digest-issues" href="/review#issues">Sprawdź powiązania</a>.</p>{% endif %}
+    <h2>Ostatnie 24 godziny</h2>
+    <p class="muted">Stan na {{ live.at|human_date }}</p>
+    {{ timeline(live) }}
+    <div class="stats compact">
+      {{ stat(live, 'ok', 'Udane próby') }}
+      {{ stat(live, 'message_new', 'Nowe wiadomości') }}
+      {{ stat(live, 'message_processed', 'Przetworzone wiadomości') }}
+      {{ stat(live, 'create', 'Utworzone wpisy') }}
+      {{ stat(live, 'update', 'Zmienione wpisy') }}
+      {{ stat(live, 'cancel', 'Odwołane wpisy') }}
+    </div>
+    {% if live.coverage != 'full' %}<p class="hint">Niepełna historia. Przy każdym wyniku sprawdzisz dostępny zakres.</p>{% endif %}
+    <a id="digest-activity" class="more" href="{{ link('/activity', period='24h', at=live.at) }}">Cała aktywność</a>
+  </aside>
+</div>

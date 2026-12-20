@@ -112,6 +112,18 @@ class SyncTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
+    def test_invalid_rollout_does_not_fence_normal_sync_and_valid_fence_survives_resume(self):
+        controller = SyncController(self.store, FakeClient(count=0), FakeRuntime(propose=False))
+        controller.collect_through = NOW.date()
+        with self.assertRaises(ValueError):
+            controller.run(current=NOW)
+        self.assertIsNone(self.store._setting('migration_until'))
+        self.store.set_setting('migration_until', '2031-08-31')
+        self.store.set_writes_paused(False)
+        controller.collect_through = None
+        with self.assertRaisesRegex(ValueError, 'guarded migration'):
+            controller.run(current=NOW, scheduled=True)
+
     def test_pagination_bounded_and_resumes_without_losing_tail(self):
         client, runtime = FakeClient(count=125), FakeRuntime(propose=False)
         result = SyncController(self.store, client, runtime).run(current=NOW)

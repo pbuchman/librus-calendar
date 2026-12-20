@@ -1,13 +1,53 @@
 """Service entrypoint; emits sanitized counts, never credentials/bodies."""
 import argparse
+from datetime import date, datetime
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
-from .core import AppStore
+from .core import AppStore, WARSAW
 from .config import ConfigurationError, load_config
+
+
+def sync_trigger(scheduled, unit):
+    """Attribute only a proven trigger, never an approximate wall-clock slot."""
+    if not scheduled:
+        return 'unknown'
+    if unit == 'librus-sync.timer':
+        return 'timer'
+    base = 'librus-calendar-dev-sync'
+    origins = {base + '.timer': 'timer', base + '.path': 'manual'}
+    if unit not in origins:
+        return 'unknown'
+
+    # systemd can retain a previous activation's TRIGGER_UNIT on the shared
+    # oneshot. While its start job runs, check which trigger is actually running.
+    # Missing or simultaneous signals cannot establish the origin of this run.
+    try:
+        output = subprocess.check_output(
+            ['/usr/bin/systemctl', '--system', '--no-pager', '--no-ask-password', 'show',
+             '--property=Id,Unit,LoadState,ActiveState,SubState', *origins],
+            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=2,
+            env={'LANG': 'C', 'PATH': '/usr/bin:/bin'})
+        running = []
+        for block in output.strip().split('\n\n'):
+            lines = block.splitlines()
+            row = dict(line.split('=', 1) for line in lines)
+            if (len(row) != len(lines) or row['LoadState'] != 'loaded'
+                    or row['Unit'] != base + '.service'):
+                return 'unknown'
+            origin = origins.pop(row['Id'])
+            state = (row['ActiveState'], row['SubState'])
+            if state == ('active', 'running'):
+                running.append(origin)
+            elif state not in {('active', 'waiting'), ('inactive', 'dead')}:
+                return 'unknown'
+        return running[0] if not origins and len(running) == 1 else 'unknown'
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        return 'unknown'
 
 
 def main(argv=None, *, config=None):
@@ -16,13 +56,12 @@ def main(argv=None, *, config=None):
     parser.add_argument('--state', type=Path)
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('status')
+    from . import evaluation_cli
+    evaluation_cli.commands(sub.add_parser('evaluation',help='Owner-only isolated DEV history evaluation.'))
     diagnostic = sub.add_parser('sync-diagnostics', help='Read a sanitized incident report from local sync history.')
     selection = diagnostic.add_mutually_exclusive_group()
     selection.add_argument('--run', help='Exact sync run ID.')
     selection.add_argument('--at', help='Last incident at or before this ISO timestamp with UTC offset.')
-    sub.add_parser('preferences-status', help='Report opt-in learning status and example counts only.')
-    preference = sub.add_parser('preferences-enable', help='Enable future human-choice examples using an explicit protected administrative boundary receipt; no Calendar access.')
-    preference.add_argument('--receipt-file', type=Path, required=True)
     sub.add_parser('agenda-preview', help='Plan the complete stored successful collection with fresh read-only Calendar state; does not refresh Librus sources or apply decisions.')
     backup = sub.add_parser('backup')
     backup.add_argument('--destination', type=Path)
@@ -36,6 +75,12 @@ def main(argv=None, *, config=None):
     prune.add_argument('--days', type=int, default=30, choices=range(1, 31))
     prune.add_argument('--apply', action='store_true')
     run = sub.add_parser('sync')
+    migration = run.add_mutually_exclusive_group()
+    migration.add_argument('--collect-through', type=date.fromisoformat, help='Extend collection once with writes paused.')
+    migration.add_argument('--migration-apply', type=Path, help='Restrict this run to a private future-only preview.')
+    inventory = sub.add_parser('migration-preview')
+    inventory.add_argument('--through', required=True, type=date.fromisoformat)
+    inventory.add_argument('--plan-file', required=True, type=Path)
     run.add_argument('--dry-run', action='store_true')
     run.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
     run.add_argument('--limit', type=int, default=100, choices=range(1, 101))
@@ -61,6 +106,8 @@ def main(argv=None, *, config=None):
     pause.add_argument('--resume', action='store_true')
     args = parser.parse_args(argv)
     os.umask(0o077)
+    if args.command=='evaluation':
+        return evaluation_cli.main(args,config=config)
     store = None
     startup_stage = 'configuration'
     sentrybox = controller = None
@@ -93,6 +140,12 @@ def main(argv=None, *, config=None):
             sentrybox = load_reporter(instance_directory(args.config))
         instance = load_instance(args.config, config=config)
         config = instance.config
+        if args.command == 'migration-preview' or (args.command == 'sync' and
+                (args.collect_through or args.migration_apply)):
+            if (instance.is_dev or args.state or getattr(args, 'dry_run', False)
+                    or getattr(args, 'scheduled', False) or getattr(args, 'credentials', None)
+                    or getattr(args, 'limit', 100) != 100):
+                raise ValueError('Migration requires the configured production instance.')
         if args.command in ('reanalyze', 'metadata-refresh'):
             state_path = args.state or config.state_path
             if args.command == 'reanalyze':
@@ -109,14 +162,6 @@ def main(argv=None, *, config=None):
         startup_stage = 'worker'
         if args.command == 'status':
             result = store.status()
-        elif args.command in ('preferences-enable', 'preferences-status'):
-            from .preferences import enable_preferences, preference_status
-            from .sync import sync_lock
-            with sync_lock(store.path) as acquired:
-                if not acquired:
-                    result = {'status': 'already_running', 'calendar_writes': 0}
-                else:
-                    result = enable_preferences(store, args.receipt_file) if args.command == 'preferences-enable' else preference_status(store.db)
         elif args.command == 'backup':
             result = {'status': 'backed_up', 'path': store.backup(args.destination)}
         elif args.command == 'pause-writes':
@@ -124,12 +169,18 @@ def main(argv=None, *, config=None):
                 result = instance.resume_writes(store)
             else:
                 result = store.set_writes_paused(True)
-        elif args.command in ('migrate-decisions', 'prune', 'group-existing','source-activate','cleanup-existing'):
+        elif args.command in ('migration-preview', 'migrate-decisions', 'prune', 'group-existing','source-activate','cleanup-existing'):
             from .data_admin import migrate_decisions, prune_state
             from .sync import sync_lock
             with sync_lock(store.path) as acquired:
                 if not acquired:
                     result = {'status': 'already_running', 'calendar_writes': 0}
+                elif args.command == 'migration-preview':
+                    from .future_migration import inventory
+                    from .source_admin import write_private_json
+                    plan = inventory(store, build_runtime(instance, store, read_only=True), datetime.now(WARSAW), args.through)
+                    write_private_json(args.plan_file, plan)
+                    result = {'status': 'ok', 'operations': len(plan['rows']), 'calendar_writes': 0}
                 elif args.command in ('source-activate','cleanup-existing'):
                     from .source_admin import activate_sources, cleanup_existing, read_private_json
                     if args.command=='source-activate':
@@ -190,13 +241,18 @@ def main(argv=None, *, config=None):
                 result = RebuildController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                            days=args.days).run()
             else:
-                scheduled = getattr(args, 'scheduled', False) and os.environ.get('TRIGGER_UNIT') in {
-                    'librus-sync.timer', 'librus-calendar-dev-sync.timer',
-                }
+                trigger = sync_trigger(getattr(args, 'scheduled', False), os.environ.get('TRIGGER_UNIT'))
                 controller = SyncController(store, client_factory=initialize_client, runtime_factory=initialize_runtime,
                                             max_messages=getattr(args, 'limit', 100),
                                             failure_observer=sentrybox.observe_sync_failure if sentrybox is not None else None)
-                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run, scheduled=scheduled)
+                if args.command == 'sync':
+                    controller.collect_through = args.collect_through
+                    if args.migration_apply:
+                        from .source_admin import read_private_json
+                        controller.migration_plan = read_private_json(args.migration_apply)
+                        controller.collect_through = date.fromisoformat(controller.migration_plan['through'])
+                result = controller.run(dry_run=args.command == 'agenda-preview' or args.dry_run,
+                                        scheduled=trigger == 'timer', trigger=trigger)
                 sync_completed = True
                 if sentrybox is not None:
                     sentrybox.capture_sync(result, stage=getattr(controller, 'stage', None),

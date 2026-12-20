@@ -7,14 +7,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from app.agenda_compact import CALENDAR_WIRE_VERSION
 from app.config import AppConfig, ConfigurationError
 from app.core import AppStore
 from app.google_oauth import GoogleBinding
 from app.instance import BoundRuntime, _planner, _sync_request, calendar_binding_digest, load_instance
-from app.planner import PlannerIdentity
+from app.planner import PlannerIdentity, PlannerInput
 from app.planner_projection import PlannerProjection, REDACTION_VERSION
 from app.responses_planner import approved_fingerprint
 from app.runtime_contract import RuntimeFailure, SCHEMAS
+from test_responses_planner import valid_reply
 
 
 def private_json(path, value):
@@ -22,11 +24,11 @@ def private_json(path, value):
     path.chmod(0o600)
 
 
-def approved_profile(binding):
+def approved_profile(binding, *, wire_version=CALENDAR_WIRE_VERSION):
     key = bytes(32)
     projection = PlannerProjection(key)
     identity = PlannerIdentity('openai-responses', 'proj_example', 'gpt-6.1-sol', 'high', 'example-v1',
-                               REDACTION_VERSION + '.' + projection.policy_fingerprint, 'agenda-wire-v1')
+                               REDACTION_VERSION + '.' + projection.policy_fingerprint, wire_version)
     instructions = (SCHEMAS / 'agenda_plan.md').read_text(encoding='utf-8')
     schema = json.loads((SCHEMAS / 'agenda_plan.json').read_text(encoding='utf-8'))
     return {
@@ -39,6 +41,15 @@ def approved_profile(binding):
         'output_microusd_per_million': 1_000_000, 'day_limit_microusd': 1_000_000, 'month_limit_microusd': 2_000_000,
         'credit_ceiling_microusd': 3_000_000, 'credits_only': True, 'owner_data_and_retention_approved': True,
     }
+
+
+def provider_financial_profile(binding):
+    profile = approved_profile(binding)
+    for key in ('input_microusd_per_million', 'output_microusd_per_million', 'day_limit_microusd',
+                'month_limit_microusd', 'credit_ceiling_microusd', 'credits_only'):
+        del profile[key]
+    return profile | {'financial_policy': {'mode': 'provider-enforced-v1', 'funding_verified': True,
+                                           'hard_limit_verified': True, 'credits_only': True}}
 
 
 class InstanceTests(unittest.TestCase):
@@ -107,7 +118,17 @@ class InstanceTests(unittest.TestCase):
         self.addCleanup(store.close)
         profile = approved_profile(self.binding)
         path = self.root / 'responses.json'
+        projection = PlannerProjection(bytes(32))
+        identity = PlannerIdentity(profile['provider'], profile['project'], profile['model'], profile['effort'],
+                                   profile['prompt_version'], REDACTION_VERSION + '.' + projection.policy_fingerprint,
+                                   CALENDAR_WIRE_VERSION)
+        policy = (SCHEMAS / 'agenda_plan.md').read_text(encoding='utf-8')
+        previous_shape = json.loads((SCHEMAS / 'agenda_plan.json').read_text(encoding='utf-8'))
+        previous_shape['properties']['snapshot_hash'] = {'type': 'string', 'minLength': 64, 'maxLength': 64}
+        previous_shape['required'].append('snapshot_hash')
+        wrong_schema_pin = approved_fingerprint(identity, policy, previous_shape)
         for change, code in (
+                ({'approved_fingerprint': wrong_schema_pin}, 'planner_egress_unapproved'),
                 ({'additional_redaction_terms': ['new term']}, 'planner_egress_unapproved'),
                 ({'calendar_binding_sha256': 'c' * 64}, 'planner_egress_unapproved'),
                 ({'project': 'proj_other'}, 'planner_egress_unapproved'),
@@ -119,6 +140,18 @@ class InstanceTests(unittest.TestCase):
             with self.subTest(code=code, fields=tuple(change)), self.assertRaisesRegex(ConfigurationError, code):
                 private_json(path, profile | change)
                 _planner(instance, store, self.binding)
+
+    def test_planner_requires_fresh_approval_for_compact_wire(self):
+        instance = self.instance()
+        store = AppStore(config=instance.config)
+        self.addCleanup(store.close)
+        path = self.root / 'responses.json'
+        private_json(path, approved_profile(self.binding, wire_version='agenda-wire-v1'))
+        with self.assertRaisesRegex(ConfigurationError, '^planner_egress_unapproved$'):
+            _planner(instance, store, self.binding)
+        private_json(path, approved_profile(self.binding))
+        planner, _ = _planner(instance, store, self.binding)
+        planner.check_admission()
 
     def test_increased_credits_only_profile_preserves_budget_guards(self):
         instance = self.instance()
@@ -167,6 +200,70 @@ class InstanceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeFailure, 'planner_budget_exhausted'):
             rotated._reserve(41)
         rotated._reserve(40)
+
+    def test_provider_financial_policy_preserves_ledger_and_production_boundaries(self):
+        instance = self.instance()
+        store = AppStore(config=instance.config)
+        self.addCleanup(store.close)
+        path = self.root / 'responses.json'
+        legacy = approved_profile(self.binding) | {'day_limit_microusd': 100, 'month_limit_microusd': 100,
+                                                   'credit_ceiling_microusd': 100}
+        private_json(path, legacy)
+        original, _ = _planner(instance, store, self.binding)
+        original._reserve(100)
+        ledger_sql = "SELECT key,value FROM settings WHERE key LIKE 'responses_budget_%' ORDER BY key"
+        ledger = [tuple(row) for row in store.db.execute(ledger_sql)]
+        self.assertEqual(len(ledger), 2)
+
+        profile = provider_financial_profile(self.binding)
+        private_json(path, profile)
+        planner, _ = _planner(instance, store, self.binding)
+        self.assertNotEqual(planner.activation_key, original.activation_key)
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_egress_unapproved$'):
+            original.check_admission()
+        request = PlannerInput('Fictional school snapshot.',
+                               (SCHEMAS / 'agenda_plan.md').read_text(encoding='utf-8'),
+                               json.loads((SCHEMAS / 'agenda_plan.json').read_text(encoding='utf-8')))
+        reply = valid_reply(profile['model'])
+        planner._post = lambda *_: (200, json.dumps(reply).encode())
+        result = planner.plan(request)
+        self.assertEqual((result.plan['items'], result.input_tokens, result.output_tokens), ([], 100, 25))
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_egress_unapproved$'):
+            planner.plan_recorded(request, lambda *_: None)
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_egress_unapproved$'):
+            planner.recover_response(request, json.dumps(reply).encode(), 0)
+        reply['usage']['input_tokens'] = 300_000
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_usage_outside_reservation$'):
+            planner.plan(request)
+        planner._post = lambda *_: (429, b'{"error":{"code":"billing_hard_limit_reached","message":"private"}}')
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_billing_hard_limit_reached$'):
+            planner.plan(request)
+        self.assertEqual([tuple(row) for row in store.db.execute(ledger_sql)], ledger)
+        private_json(path, legacy)
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_egress_unapproved$'):
+            planner.check_admission()
+        restored, _ = _planner(instance, store, self.binding)
+        self.assertEqual(restored.activation_key, original.activation_key)
+        with self.assertRaisesRegex(RuntimeFailure, '^planner_budget_exhausted$'):
+            restored.plan(request)
+
+    def test_provider_financial_policy_requires_explicit_verified_funding_and_hard_limit(self):
+        instance = self.instance()
+        store = AppStore(config=instance.config)
+        self.addCleanup(store.close)
+        profile = provider_financial_profile(self.binding)
+        policy = profile['financial_policy']
+        path = self.root / 'responses.json'
+        for invalid in (None, {}, policy | {'mode': 'automatic'}, policy | {'funding_verified': 1},
+                        policy | {'hard_limit_verified': False}, policy | {'credits_only': False},
+                        {k: v for k, v in policy.items() if k != 'funding_verified'}):
+            with self.subTest(policy=invalid):
+                private_json(path, profile | {'financial_policy': invalid})
+                with self.assertRaisesRegex(ConfigurationError, '^planner_budget_configuration_required$'):
+                    _planner(instance, store, self.binding)
+        private_json(path, profile | {'day_limit_microusd': 1_000_000})
+        with self.assertRaisesRegex(ConfigurationError, '^planner_configuration_required$'):
+            _planner(instance, store, self.binding)
 
     def test_manual_sync_request_triggers_local_service_or_touches_private_request(self):
         sock = self.root / 'web.sock'

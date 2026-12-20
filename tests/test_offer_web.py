@@ -4,13 +4,14 @@ from copy import deepcopy
 from fastapi.testclient import TestClient
 from test_support import TEST_CONFIG
 from test_web import FakeStore
+from test_review_forms import ProposalInputs
 from app.web import create_app
 
 
 class OfferStore(FakeStore):
     def __init__(self):
         super().__init__()
-        self.group = dict(id='offer1', message_id='m1', status='open', revision=1, stale=False,
+        self.group = dict(id='offer1', message_id='m1', status='open', revision=1, stale=False, created_at='2026-10-08T08:00:00+00:00',
                           selected_proposal_id=None, source_evidence='Wybierz jeden termin', members=[
             dict(id=f'option{index}', message_id='m1', title='Szkolenie demo', status='review',
                  start=f'2030-03-{day}T10:00:00+01:00', end=f'2030-03-{day}T12:00:00+01:00',
@@ -55,22 +56,26 @@ class OfferWebTests(unittest.TestCase):
                                 data={'csrf': self.client.cookies['librus_csrf'], 'expected_revision': '1', **data},
                                 headers={'origin': 'http://testserver'}, follow_redirects=False, **kwargs)
     def test_groups_are_complete_independent_of_legacy_proposal_limit_and_no_default(self):
-        self.store.list_proposals = lambda **kwargs: [dict(id=f'noise{i}', message_id='m1', title='Other', status='ignored') for i in range(100)]
+        noise = [dict(id=f'noise{i}', message_id='m1', title='Other', status='ignored') for i in range(100)]
+        standalone = self.store.list_proposals()
+        self.store.list_proposals = lambda limit=100, **kwargs: (noise + standalone)[:limit]
         page = self.client.get('/review').text
         self.assertEqual(page.count('data-offer-id='), 1)
-        self.assertEqual(page.count('type="radio"'), 3)
-        self.assertNotIn('checked', page)
-        self.assertIn('value="option0" required disabled', page)
-        self.assertIn('Termin minął', page)
+        self.assertEqual(page.count('type="radio"'), 2)
+        self.assertNotRegex(page, r'type="radio"[^>]+checked')
+        self.assertNotIn('value="option0"', page)
+        self.assertNotIn('Termin minął', page)
         self.assertIn('Sala 2', page)
-        self.assertIn('Do sprawdzenia <span>2</span>', page)
+        self.assertIn('Decyzje <span class="count">2</span>', page)
+        self.assertIn('action="/proposals/p1"', page)
         self.assertEqual(len(self.client.get('/api/proposals').json()), 100)
         self.assertEqual(len(self.client.get('/api/proposal-groups').json()[0]['members']), 3)
         self.assertIn('data-offer-id=', self.client.get('/messages/m1').text)
     def test_selection_is_required_past_is_rejected_and_selection_closes_other_options(self):
         self.assertEqual(self.submit({'decision':'select'}).status_code, 400)
-        self.assertEqual(self.submit({'decision':'select','proposal_id':'option0'}).status_code, 400)
+        self.assertEqual(self.submit({'decision':'select','proposal_id':'option0'}).status_code, 409)
         self.assertEqual(self.submit({'decision':'select','proposal_id':'option1'}).status_code, 303)
+        self.assertEqual(self.submit({'decision':'select','proposal_id':'option1'}).status_code, 409)
         self.assertNotIn('data-offer-id=', self.client.get('/review').text)
         page = self.client.get('/messages/m1').text
         self.assertIn('Wybrano termin', page)
@@ -85,18 +90,21 @@ class OfferWebTests(unittest.TestCase):
         status = self.store.status()
         self.store.status = lambda: {**status, 'proposals_review': 1}
         page = self.client.get('/review').text
-        self.assertIn('Do sprawdzenia <span>1</span>', page)
+        self.assertIn('Decyzje <span class="count">1</span>', page)
         self.assertIn('Wybrany termin wymaga sprawdzenia', page)
         self.assertIn('action="/proposals/option1"', page)
         self.assertNotIn('action="/proposals/option0"', page)
         self.assertNotIn('action="/proposals/option2"', page)
-        self.assertNotIn('Wszystko sprawdzone', page)
+        self.assertNotIn('Brak otwartych decyzji', page)
         self.assertNotIn('type="radio"', page)
         token = self.client.cookies['librus_csrf']
-        result = self.client.post('/proposals/option1', data={'csrf':token, 'action':'approve'},
+        fields = ProposalInputs('/proposals/option1', page).fields
+        result = self.client.post('/proposals/option1', data={**fields, 'csrf':token, 'action':'approve'},
                                   headers={'origin':'http://testserver'}, follow_redirects=False)
         self.assertEqual(result.status_code, 303)
-        self.assertEqual(self.store.decisions, [('option1', 'approve', {})])
+        key, action, changes = self.store.decisions[0]
+        self.assertEqual((key, action), ('option1', 'approve'))
+        self.assertEqual(changes['start'], self.store.group['members'][1]['start'])
 
     def test_selected_pending_term_remains_closed_and_absent_from_review(self):
         self.assertEqual(self.submit({'decision':'select','proposal_id':'option1'}).status_code, 303)
@@ -104,8 +112,8 @@ class OfferWebTests(unittest.TestCase):
         status = self.store.status()
         self.store.status = lambda: {**status, 'proposals_review': 0}
         page = self.client.get('/review').text
-        self.assertIn('Do sprawdzenia <span>0</span>', page)
-        self.assertIn('Wszystko sprawdzone', page)
+        self.assertIn('Decyzje <span class="count">0</span>', page)
+        self.assertIn('Brak otwartych decyzji', page)
         self.assertNotIn('action="/proposals/option1"', page)
         self.assertNotIn('Wybrany termin wymaga sprawdzenia', page)
 
@@ -122,9 +130,10 @@ class OfferWebTests(unittest.TestCase):
         self.assertIn('09.03.2030, 10:00', page)
         self.assertNotIn('value="approve"', page)
         self.assertNotIn('name="edit_dates"', page)
-        self.assertIn('>Odrzuć propozycję</button>', page)
+        self.assertIn('>Nie, pomiń</button>', page)
         token = self.client.cookies['librus_csrf']
-        result = self.client.post('/proposals/replacement', data={'csrf':token, 'action':'reject'},
+        fields = ProposalInputs('/proposals/replacement', page).fields
+        result = self.client.post('/proposals/replacement', data={**fields, 'csrf':token, 'action':'reject'},
                                   headers={'origin':'http://testserver'}, follow_redirects=False)
         self.assertEqual(result.status_code, 303)
         self.assertEqual(self.store.decisions, [('replacement', 'ignore', {})])
@@ -142,17 +151,41 @@ class OfferWebTests(unittest.TestCase):
         self.client.get('/')
         data = {'decision':'reject', 'csrf':self.client.cookies['librus_csrf'], 'expected_revision':'1'}
         self.assertEqual(self.client.post(endpoint,data=data,headers={'origin':'http://evil.test'}).status_code, 403)
-        self.assertEqual(self.submit({'decision':'reject','expected_revision':'0'}).status_code, 400)
+        self.assertEqual(self.submit({'decision':'reject','expected_revision':'0'}).status_code, 409)
+        self.assertEqual(self.submit({'decision':['select', 'reject']}).status_code, 400)
+        self.assertEqual(self.submit({'decision':'select','proposal_id':['option1','option2']}).status_code, 400)
         self.assertEqual(self.submit({'decision':'reject','expected_revision':'bad'}).status_code, 400)
         self.assertEqual(self.store.group['status'], 'open')
-    def test_no_eligible_dates_disables_add_but_keeps_whole_offer_rejection(self):
+    def test_no_eligible_dates_preserves_source_history_without_offer_card(self):
         for member in self.store.group['members']:
             member.update(eligible=False, ineligible_reason='past')
         page = self.client.get('/review').text
-        self.assertIn('value="select" disabled', page)
-        self.assertIn('Brak dostępnych terminów', page)
-        self.assertIn('>Odrzuć całą ofertę</button>', page)
+        self.assertNotIn('data-offer-id=', page)
+        self.assertNotIn('>Odrzuć całą ofertę</button>', page)
+        self.assertIn('Termin minął', self.client.get('/messages/m1').text)
+        self.assertEqual(self.submit({'decision':'reject'}).status_code, 409)
+
+    def test_stale_group_form_shows_saved_selection_and_link_to_complete_offer(self):
+        self.assertEqual(self.submit({'decision':'select', 'proposal_id':'option1'}).status_code, 303)
+        retry = self.submit({'decision':'select', 'proposal_id':'option2'})
+        self.assertEqual(retry.status_code, 409)
+        self.assertIn('Wybrano termin', retry.text)
+        self.assertIn('09.03.2030, 10:00', retry.text)
+        self.assertIn('href="/messages/m1#detail">Sprawdź aktualny stan oferty', retry.text)
+        self.assertEqual(self.store.group['selected_proposal_id'], 'option1')
+
+    def test_stale_rejected_offer_does_not_invite_a_second_choice(self):
         self.assertEqual(self.submit({'decision':'reject'}).status_code, 303)
+        retry = self.submit({'decision':'select', 'proposal_id':'option1'})
+        self.assertEqual(retry.status_code, 409)
+        self.assertIn('Odrzucono całą ofertę', retry.text)
+        self.assertNotIn('type="radio"', retry.text)
+        self.assertIsNone(self.store.group['selected_proposal_id'])
+
+    def test_offer_buttons_are_named_for_their_specific_card(self):
+        review = self.client.get('/review').text
+        self.assertIn('aria-label="Dodaj wybrany termin, Szkolenie demo, pozycja ', review)
+        self.assertIn('aria-label="Odrzuć całą ofertę, Szkolenie demo, pozycja ', review)
 
     def test_stale_offer_has_no_decision_controls(self):
         self.store.group['stale'] = True

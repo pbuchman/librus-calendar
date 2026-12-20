@@ -205,14 +205,21 @@ class ProposalGroupsMixin:
     def _group_view(self, row, current=None):
         if row is None:
             return None
-        from .core import normalize_proposal
+        from .core import as_datetime, decision_open, normalize_proposal, utcnow
+        current = current if current is not None else as_datetime(utcnow())
         result = dict(row)
         message = self.db.execute('SELECT payload_hash,status FROM messages WHERE id=?', (row['message_id'],)).fetchone()
         result['stale'] = not message or message['payload_hash'] != row['source_hash'] or message['status'] == 'retained'
         result['members'] = []
-        for member in self.db.execute('''SELECT p.* FROM proposals p JOIN proposal_group_members m ON m.proposal_id=p.id
-                                       WHERE m.group_id=? ORDER BY m.position,p.id''', (row['id'],)):
-            item = self._proposal(member)
+        members = [self._proposal(member) for member in self.db.execute(
+            '''SELECT p.* FROM proposals p JOIN proposal_group_members m ON m.proposal_id=p.id
+                WHERE m.group_id=? ORDER BY m.position,p.id''', (row['id'],))]
+        # An agenda offer may have several sources behind its primary message.
+        # This is also checked under BEGIN IMMEDIATE when a parent chooses.
+        if row['status'] == 'open' and any(item.get('agenda_sources') and self._source_write_reason(item)
+                                           for item in members):
+            result['stale'] = True
+        for item in members:
             reason = ''
             if result['stale']:
                 reason = 'stale'
@@ -221,7 +228,7 @@ class ProposalGroupsMixin:
             else:
                 try:
                     checked = normalize_proposal({**item, 'user_approved': True, 'confidence': 'high', 'needs_review': False}, current)
-                    if checked['status'] == 'ignored':
+                    if not decision_open(checked, current):
                         reason = 'past'
                     elif item['status'] not in ('review', 'pending'):
                         reason = 'unavailable'
@@ -231,7 +238,6 @@ class ProposalGroupsMixin:
                     reason = 'invalid'
             item.update(eligible=not bool(reason), ineligible_reason=reason)
             result['members'].append(item)
-        from .core import as_datetime
         def chronology(item):
             try:
                 return (0, as_datetime(item['start']).timestamp(), item['id'])
@@ -262,8 +268,8 @@ class ProposalGroupsMixin:
                                      WHERE m.proposal_id=?''', (str(proposal_id),)).fetchone()
             return self._group_view(row, current)
 
-    def resolve_proposal_group(self, group_id, decision, proposal_id=None, expected_revision=None, current=None):
-        from .core import normalize_proposal, utcnow
+    def resolve_proposal_group(self, group_id, decision, proposal_id=None, expected_revision=None, current=None, *, reason=None):
+        from .core import as_datetime, normalize_proposal, utcnow
         from .data_admin import remember_decision
         if decision not in ('select', 'reject') or (decision == 'reject' and proposal_id is not None):
             raise ValueError('Group decision must select one member or reject all.')
@@ -279,6 +285,7 @@ class ProposalGroupsMixin:
                 raise ValueError('This group already has a conflicting decision.')
             if type(expected_revision) is not int or expected_revision != row['revision']:
                 raise ValueError('Offer revision changed; reload the complete group.')
+            current = current if current is not None else as_datetime(utcnow())
             view = self._group_view(row, current)
             if view['stale']:
                 raise ValueError('Alternative source changed or is unavailable.')
@@ -295,6 +302,8 @@ class ProposalGroupsMixin:
             selected = next((item for item in view['members'] if item['id'] == proposal_id), None)
             if decision == 'select' and (not selected or not selected['eligible']):
                 raise ValueError('Select an eligible future member of this group.')
+            if decision == 'reject' and not any(member['eligible'] for member in view['members']):
+                raise ValueError('The offer has no eligible future member.')
             stamp = utcnow()
             for member in members:
                 original = self._proposal(member)
@@ -316,8 +325,11 @@ class ProposalGroupsMixin:
                 remember_decision(self, member, item, original=original)
             self.db.execute('UPDATE proposal_groups SET status=?,selected_proposal_id=?,revision=revision+1,updated_at=? WHERE id=?',
                 (wanted,proposal_id,stamp,row['id']))
-            from .preferences import remember_group_choice
-            remember_group_choice(self, row, members, decision, proposal_id)
+            from . import activity
+            if self.evaluation_choices is not None:
+                chosen = self.get_proposal(proposal_id or members[0]['id'])
+                self.evaluation_choices.record(row, chosen, decision, stamp, reason, members=members)
+            activity.decision(self.db, row, decision, stamp, group=True)
             return self.get_proposal_group(row['id'], current)
 
 

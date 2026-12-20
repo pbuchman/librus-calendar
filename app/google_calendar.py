@@ -22,6 +22,7 @@ _MARKER = re.compile(r"librus-calendar:[A-Za-z0-9_-]{8,128}\Z")
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
 _WRITABLE = {"summary", "description", "location", "start", "end", "reminders"}
 _REQUIRED = _WRITABLE - {"location"}
+from .reminder_schedule import SUMMARY_ORIGIN, owned_reminder_change, stale_alarm, valid_summary
 
 
 @dataclass(frozen=True)
@@ -191,7 +192,8 @@ class GoogleCalendarReader:
                 or self._required_role is not None and row.get("accessRole") != self._required_role
                 or self._required_owner is not None and row.get("dataOwner", "") != self._required_owner):
             raise RuntimeFailure("calendar_binding_unverified")
-        return {"calendar_id": self.calendar_id, "access_role": row["accessRole"]}
+        return {"calendar_id": self.calendar_id, "access_role": row["accessRole"],
+                "time_zone": row.get("timeZone")}
 
     def _lookup(self, event_id, token):
         if not _id(event_id):
@@ -208,7 +210,8 @@ class GoogleCalendarReader:
             return row
         try:
             if ("error" in row or "errors" in row or row.get("status") not in ("confirmed", "tentative")
-                    or any(key in row and not isinstance(row[key], str) for key in ("summary","description","location"))):
+                    or any(key in row and not isinstance(row[key], str) for key in ("summary","description","location"))
+                    or row.get("transparency", "opaque") not in ("opaque", "transparent")):
                 raise ValueError()
             _event_times(row)
             _reminders(row["reminders"])
@@ -359,7 +362,10 @@ class GoogleCalendarReader:
             raise RuntimeFailure("invalid_operation_marker")
         desired = operation.get("event")
         try:
-            if not isinstance(desired,dict) or set(desired) - _WRITABLE or _REQUIRED - set(desired):
+            technical = operation.get("local_origin") == SUMMARY_ORIGIN
+            allowed = _WRITABLE | {"transparency"} if technical else _WRITABLE
+            if (not isinstance(desired,dict) or set(desired) - allowed or _REQUIRED - set(desired)
+                    or technical and not valid_summary(operation)):
                 raise ValueError()
             if any(not isinstance(desired[key], str) for key in set(desired) & {"summary", "description", "location"}):
                 raise ValueError()
@@ -367,11 +373,16 @@ class GoogleCalendarReader:
             if action == "update" and "reviewed_create" in operation and not reviewed:
                 raise RuntimeFailure("reviewed_create_evidence_invalid")
             if not marker_present(desired["description"], operation["marker"]) or not (
-                desired["summary"].startswith(("[Librus]","[Szkoła]")) or reviewed
+                desired["summary"].startswith(("[Librus]","[Szkoła]")) or reviewed or technical
             ):
                 raise RuntimeFailure("event_ownership_missing")
             _event_times(desired)
             _reminders(desired["reminders"])
+            if "school_cancelled" in operation and (
+                    operation["school_cancelled"] is not True or action != "update"
+                    or not desired["summary"].startswith(("[Librus] [ODWOŁANE] ", "[Szkoła] [ODWOŁANE] "))
+                    or normalize_event(desired, self.owner_email)["reminders"] != {"useDefault": False, "overrides": []}):
+                raise ValueError()
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             raise RuntimeFailure("unsafe_event_fields") from None
         event_id = operation.get("event_id")
@@ -488,6 +499,7 @@ class GoogleCalendarWriter(GoogleCalendarReader):
     def __init__(self, *args, authorize_mutation=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._authorize_mutation = authorize_mutation
+        self.before_mutation = None
 
     def _mutate(self, method, event_id, token, *, data=None, etag=None):
         if not ((method == "POST" and event_id is None and etag is None) or
@@ -560,6 +572,22 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                     return self._result("review", event_id=observed, error="event_not_owned")
                 if self._fingerprint(current) != operation["expected_fingerprint"]:
                     return self._edit_conflict(operation, current)
+                if action == "update":
+                    before = normalize_event(current, self.owner_email)
+                    after = normalize_event(desired, self.owner_email)
+                    if operation.get("school_cancelled"):
+                        if any(before[field] != after[field] for field in ("start", "end")):
+                            return self._edit_conflict(operation, current)
+                    elif before["reminders"] != after["reminders"] and not owned_reminder_change(operation, before):
+                        # Older frozen intents may contain defaults instead of the user's settings.
+                        return self._edit_conflict(operation, current)
+                if (action == "update" and operation.get("reviewed_create")
+                        and current["description"] != desired["description"]):
+                    from .core import calendar_description
+                    prepared = operation["reviewed_create"]["event"]["description"]
+                    content = calendar_description(current, operation["marker"], prepared)
+                    if not content.allows_replacement(desired, operation["marker"]):
+                        return self._edit_conflict(operation, current)
                 if action == "update" and self._fingerprint(current) == self._fingerprint(desired):
                     return self._reconciled(current)
                 if action == "cancel" and not self._cancel_tombstone(operation, None):
@@ -571,9 +599,19 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                     return self._result("review", event_id=observed, error="calendar_etag_missing")
                 method, dispatch_id = ("DELETE" if action == "cancel" else "PATCH"), observed
                 data = None if action == "cancel" else desired
-            self._verify_target(token)
+            target_calendar = self._verify_target(token)
+            if operation.get("alarm_mode") == "native" and target_calendar["time_zone"] != "Europe/Warsaw":
+                return self._result("review", error="calendar_binding_unverified", event_id=observed)
+            from .core import as_datetime, utcnow
+            if stale_alarm(operation, as_datetime(utcnow())):
+                return self._result("review", error="alarm_time_elapsed", event_id=observed)
             if self._authorize_mutation is not None:
                 self._authorize_mutation()
+            if self.before_mutation is not None:
+                try:
+                    self.before_mutation(operation, current if observed else None)
+                except ValueError:
+                    return self._result("review", event_id=observed, error="manual_edit_conflict")
             response = self._mutate(method, dispatch_id, token, data=data, etag=etag)
             if response.status == 412 and observed:
                 try:

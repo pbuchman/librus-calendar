@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 from .core import AppStore, WARSAW, analysis_metadata, as_datetime, digest, utcnow
-from . import incidents
+from . import activity, incidents
 from .health_state import ERROR_CODES, error_code, collection_attempt
 
 DISCOVERY_CURSOR_VERSION = '3'
@@ -89,6 +89,7 @@ class SyncController:
         self.failure_observer = failure_observer
         self.timeout_seconds = min(max(float(timeout_seconds), 0.01), 45*60)
         self.max_messages = min(max(int(max_messages), 1), 100)
+        self.collect_through = self.migration_plan = None
         self.history_days = min(max(int(history_days), 1), 30)
 
     def _stage(self, stage):
@@ -291,7 +292,11 @@ class SyncController:
             from .calendar_form_diagnostics import PrivateFormCapture
             self.client.private_form_diagnostic_sink = PrivateFormCapture(self.store.path)
             self.client.collection_diagnostic_sink = self._record_attempt if getattr(self, 'run_id', None) else previous_sink
-            batch = self.client.collect_sources(current=current, past_days=30, future_days=60)
+            if self.collect_through:
+                from .future_migration import collect
+                batch = collect(self.client, current, self.collect_through)
+            else:
+                batch = self.client.collect_sources(current=current, past_days=30, future_days=60)
             return self.store.ingest_sources(batch, current)
         except Exception as error:
             stamp = utcnow()
@@ -328,7 +333,7 @@ class SyncController:
                 'messages': [{'message_id': str(mid), 'status': 'refused',
                               'reason': 'Use the complete agenda preview; cached subset analysis is retired.'} for mid in message_ids]}
 
-    def run(self, dry_run=False, current=None, *, scheduled=False):
+    def run(self, dry_run=False, current=None, *, scheduled=False, trigger='unknown'):
         current = current or datetime.now(WARSAW)
         lock_path = self.store.path.parent/'sync.lock'
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -338,11 +343,24 @@ class SyncController:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'status': 'already_running'}
-            self.run_id = self.store.start_sync_run()
+            if self.collect_through and (dry_run or scheduled or
+                    bool(self.store.status()['writes_paused']) != (self.migration_plan is None)):
+                raise ValueError('Invalid write state for migration')
+            if self.collect_through:
+                from .future_migration import validate_horizon
+                validate_horizon(current, self.collect_through)
+                if self.migration_plan is None:
+                    self.store.set_setting('migration_until', self.collect_through.isoformat())
+                elif self.store._setting('migration_until') != self.collect_through.isoformat():
+                    raise ValueError('Missing paused migration collection')
+            elif not dry_run and self.store._setting('migration_until'):
+                raise ValueError('Complete the guarded migration before ordinary sync')
+            self.run_id = self.store.start_sync_run(trigger=trigger, preview=dry_run)
             self.stage = 'starting'
             started = time.monotonic()
             self._run_deadline = started + self.timeout_seconds
-            with incidents.recording(self.store, self.run_id, lambda: self.stage):
+            with (incidents.recording(self.store, self.run_id, lambda: self.stage),
+                  activity.run_context(self.run_id, preview=dry_run)):
                 return self._run_locked(dry_run, current, started, scheduled)
         finally:
             os.close(fd)
@@ -377,11 +395,18 @@ class SyncController:
                 probe = self.runtime.probe()
                 if not isinstance(probe, dict) or probe.get('calendar_id') != self.store.calendar_id or probe.get('access_role') not in ('owner', 'writer'):
                     raise ValueError('Calendar write access was not verified.')
+                self.calendar_zone = probe.get('time_zone')
                 self._run(dry_run, current, result)
                 from .data_admin import prune_state
                 if not dry_run:
                     incidents.checkpoint('sync', 'retention')
+                    if getattr(self.store, 'evaluation_workspace', None) is not None:
+                        from .evaluation_history import capture_before_retention
+                        result['archive'] = capture_before_retention(self.store, current)
                     result['retention'] = prune_state(self.store, days=self.history_days, apply=True, current=current)
+                    if self.migration_plan is not None and result['status'] == 'ok':
+                        from .future_migration import complete
+                        complete(self.store, self.migration_plan)
         except SyncInterrupted as error:
             if self.failure_observer is not None:
                 self.failure_observer(error)
@@ -546,7 +571,12 @@ class SyncController:
 
         def record(operation, outcome, position, **kwargs):
             try:
-                return self.store.record_result(operation['operation_id'], outcome, incident_position=position, **kwargs)
+                status = self.store.record_result(operation['operation_id'], outcome, incident_position=position, **kwargs)
+                if status == 'applied' and operation.get('alarm_mode') == 'no_window':
+                    issue = operation.get('alarm_issue', 'no_window')
+                    alarms = result.setdefault('alarm_issues', {})
+                    alarms[issue] = alarms.get(issue, 0) + 1
+                return status
             except Exception as error:
                 incidents.emit('planner', 'journal', 'commit_failed', 'failed', action=operation_action(operation),
                                position=position, error_code=incident_error_code(error))
@@ -602,8 +632,10 @@ class SyncController:
         self._stage('queue')
         incidents.checkpoint('planner', 'queue')
         try:
-            queued = (self.store.queue_operations(current, direct_calendar=True)
-                      if getattr(self.runtime, 'direct_calendar', False) else self.store.queue_operations(current))
+            direct = getattr(self.runtime, 'direct_calendar', False)
+            queued = (self.store.queue_operations(as_datetime(utcnow()), direct_calendar=True,
+                                                  synchronization_id=self.run_id, calendar_zone=self.calendar_zone)
+                      if direct else self.store.queue_operations(current))
         except Exception as error:
             incidents.emit('planner', 'queue', 'queue_failed', 'failed', error_code=incident_error_code(error))
             raise
@@ -611,10 +643,28 @@ class SyncController:
         if not dry_run:
             if not self.store.status()['writes_paused']:
                 self._stage('write')
-                pending = self.store.pending_operations(self.max_messages)
+                pending = self.store.pending_operations(self.max_messages, summaries=False)
                 incidents.observe('planner', 'queue', 'pending_selected', 'selected',
                                   operation_count=len(pending), limit=self.max_messages)
-                for position, operation in enumerate(pending, 1):
+
+                if self.migration_plan is not None:
+                    from .future_migration import verify, observed_targets
+                    def validate(operation, prior):
+                        verify(self.migration_plan, [operation], self.store.calendar_id,
+                               {operation.get('event_id'): prior}, datetime.now(WARSAW),
+                               self.collect_through, self.store.config.calendar_owner)
+
+                    verify(self.migration_plan, pending, self.store.calendar_id, observed_targets(self.runtime, pending),
+                           datetime.now(WARSAW), self.collect_through, self.store.config.calendar_owner)
+                    self.runtime.writer.before_mutation = validate
+
+                def eligible_operations():
+                    yield from pending
+                    if direct and self.migration_plan is None:
+                        self.store.queue_alarm_summary(as_datetime(utcnow()), observed=planner.calendar)
+                        yield from self.store.pending_operations(self.max_messages, summaries=True)
+
+                for position, operation in enumerate(eligible_operations(), 1):
                     action_name = operation.get('action')
                     prior = operation.get('prior_snapshot') or {}
                     direct = getattr(self.runtime, 'direct_calendar', False)
@@ -649,6 +699,10 @@ class SyncController:
                             continue
                         incidents.observe('planner', 'cancel_preflight', 'baseline_hydrated', 'ready',
                                           action=action_name, position=position)
+                    if self.migration_plan is not None:
+                        verify(self.migration_plan, [operation], self.store.calendar_id,
+                               observed_targets(self.runtime, [operation]), datetime.now(WARSAW),
+                               self.collect_through, self.store.config.calendar_owner)
                     if not self.store.claim_operation(operation['operation_id'], expected_operation=operation,
                                                       incident_position=position):
                         continue

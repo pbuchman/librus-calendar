@@ -91,6 +91,51 @@ class WriteReviewTests(unittest.TestCase):
         self.assertEqual(row['attempts'], 2)
         self.assertEqual(json.loads(row['payload'])['reviewed_create']['result'], initial)
 
+    def test_corrected_description_becomes_the_next_edit_baseline(self):
+        initial = self.run_write(self.original)
+        self.assertEqual(initial['status'], 'review')
+        self.store.resolve_proposal(self.proposal['id'], 'approve', {'description': 'Opis po korekcie'})
+        correction, = self.store.pending_operations()
+        self.assertEqual(self.run_write(correction)['status'], 'applied')
+        self.restart()
+        event, = self.store.list_events()
+        self.assertEqual(self.store._calendar_description(event).text, 'Opis po korekcie')
+        self.store.save_message(message('2'))
+        self.store.save_proposals('2', [proposal(kind='update', event_id=event['id'],
+            start='2030-03-12', all_day=True, description='Następny opis')], NOW)
+        change, = self.store.list_proposals('review')
+        self.store.resolve_proposal(change['id'], 'approve', current=NOW)
+        update, = self.store.queue_operations(NOW)
+        self.assertIn('Następny opis', update['event']['description'])
+        self.assertNotIn('Opis po korekcie', update['event']['description'])
+
+    def test_failed_legacy_attempt_cannot_resend_a_private_footer(self):
+        operation = self.original
+        oid = operation['operation_id']
+        operation['event']['description'] = 'Źródło: Librus, wiadomość 1\n' + operation['event']['description']
+        self.store.db.execute('UPDATE operations SET payload=? WHERE id=?', (json.dumps(operation), oid))
+        self.assertTrue(self.store.claim_operation(oid))
+        self.store.record_result(oid, {'status': 'failed', 'error': 'unwritten'})
+        self.store.queue_operations(NOW)
+        self.assertFalse(self.store.claim_operation(oid))
+        self.assertEqual(self.operation_row()['status'], 'review')
+        self.assertEqual(json.loads(self.operation_row()['payload']), operation)
+        self.store.resolve_proposal(self.proposal['id'], 'approve', current=NOW)
+        clean, = self.store.queue_operations(NOW)
+        self.assertNotIn('Źródło: Librus', clean['event']['description'])
+
+    def test_definitely_failed_attempt_cannot_be_retried_after_the_event(self):
+        self.store.queue_operations(NOW, direct_calendar=True)
+        operation, = self.store.pending_operations()
+        oid = operation['operation_id']
+        self.assertTrue(self.store.claim_operation(oid))
+        self.store.record_result(oid, {'status': 'failed', 'error': 'unwritten'})
+        self.store.queue_operations(NOW.replace(year=2030, month=3, day=13), direct_calendar=True)
+        self.assertFalse(self.store.claim_operation(oid))
+        self.assertEqual(self.operation_row()['status'], 'review')
+        self.assertEqual(json.loads(self.operation_row()['payload']), operation)
+        self.assertEqual(self.store.get_proposal(self.proposal['id'])['status'], 'ignored')
+
     def test_change_after_approval_requires_fresh_review_without_another_create(self):
         initial = self.run_write(self.original)
         correction = self.approve_move()

@@ -162,6 +162,16 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
             self.assertEqual(self.writer.apply(invalid)["status"], "failed")
         self.assertEqual(self.wire.calls, [])
 
+    def test_rollout_checks_last_read_before_mutating(self):
+        intended = change(self.wire)
+        def guard(op, current):
+            self.assertEqual(op, intended)
+            self.assertEqual(current["etag"], '"fixture-v1"')
+            raise ValueError("unapproved version")
+        self.writer.before_mutation = guard
+        self.assertEqual(self.writer.execute(intended)["status"], "review")
+        self.assertFalse(self.wire.writes)
+
     def test_update_uses_exact_fresh_etag_and_never_resends_on_conflict(self):
         intended = change(self.wire)
         def write(method, path, query, data):
@@ -236,6 +246,28 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
                             "status":"review", "error":"existing_event_changed", "event_id":TARGET,
                             "snapshot":copy.deepcopy(existing), "fingerprint":fp}},
                          event={**BODY, "summary":existing["summary"], **edits})
+
+    def test_old_reviewed_create_correction_cannot_drop_the_receipt_note(self):
+        from app.core import synchronization_description
+
+        marker = 'librus-calendar:' + OP
+        stamp = '2026-10-08T10:00:00+02:00'
+        prepared = synchronization_description('Start\n\nŹródło: Librus, wiadomość 1', stamp, marker)
+        note = 'Zabrać bidon.'
+        existing = resource(TARGET, description=prepared.replace('\nSynchronizacja', '\n' + note + '\nSynchronizacja'))
+        self.wire.events[TARGET] = existing
+        update = self.reviewed(existing, description=prepared.replace('Start', 'Zbiórka'))
+        update['reviewed_create']['event']['description'] = prepared
+
+        def write(method, path, query, data):
+            self.wire.events[TARGET].update(data)
+            return 200, {'id': TARGET}
+
+        self.wire.on_write = write
+        result = self.writer.apply(update)
+        self.assertEqual((result['status'], result['error']), ('review', 'manual_edit_conflict'))
+        self.assertFalse(self.wire.writes)
+        self.assertIn(note, self.reader.read_event(TARGET)['description'])
 
     def test_reviewed_create_corrects_explicit_summary_only(self):
         existing = resource(TARGET, summary="Manual original")
@@ -325,6 +357,23 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
         result = self.writer.apply(intended)
         self.assertEqual((result["status"], result["error"]), ("review","write_verification_mismatch"))
         self.assertEqual(len(self.wire.writes),1)
+
+    def test_older_queued_update_cannot_reset_manual_reminders(self):
+        # An update prepared before reminder preservation can still have
+        # the exact preimage fingerprint but a stale set of default alerts.
+        manual = {"useDefault": False, "overrides": [{"method": "popup", "minutes": 15}]}
+        intended = change(self.wire, reminders=manual)
+
+        def patch_existing(method, path, query, data):
+            self.wire.events[TARGET].update(data)
+            return 200, {"id": TARGET}
+
+        self.wire.on_write = patch_existing
+        result = self.writer.apply(intended)
+        self.assertEqual((result["status"], result["error"]), ("review", "manual_edit_conflict"))
+        self.assertEqual(result["snapshot"]["reminders"], manual)
+        self.assertFalse(self.wire.writes)
+        self.assertEqual(self.reader.read_event(TARGET)["reminders"], manual)
 
     def test_active_update_preserves_owned_marker_that_differs_from_new_operation_id(self):
         intended = change(self.wire)

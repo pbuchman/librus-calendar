@@ -1,0 +1,53 @@
+{% from 'offer_group.html' import offer_card with context %}
+{% from 'case.html' import comparison, reason, offer_scope with context %}
+<header class="page-heading">
+  <h1>Decyzje <span class="muted">{{ review_count }}</span></h1>
+  <a id="decisions-agenda" class="switch" href="/">Wróć do agendy</a>
+</header>
+{% if conflict %}
+  <section role="alert" class="error" tabindex="-1">
+    <h2>Nie zapisano ponownie decyzji</h2>
+    <p>Aktualny stan mógł się zmienić. Sprawdź najnowszą propozycję i jej źródła.</p>
+    {% set current = view.by_action.get(view.by_proposal.get(proposal_id)) %}
+    {% set offer = view.groups|selectattr('id', 'equalto', group_id)|first if group_id else none %}
+    {% if current %}
+      <p><strong>{{ current.title|title_text }}</strong> {{ current|delivery }}</p>
+      <a id="current-{{ current.id|row_id }}" href="{{ link('/actions', current.id, anchor='detail') }}">Sprawdź aktualny stan</a>
+    {% elif offer %}
+      {% set selected = offer.members|selectattr('id', 'equalto', offer.selected_proposal_id)|first %}
+      {% if selected %}<p>{{ 'Odrzucono wybrany termin' if offer.selected_rejected else 'Wybrano termin' }} <strong>{{ selected.title|title_text }}</strong> {{ selected|when }}.</p>
+      {% elif offer.status == 'rejected' %}<p>Odrzucono całą ofertę.</p>
+      {% elif offer.stale or offer.status != 'open' %}<p>Ta wersja oferty jest nieaktualna.</p>
+      {% elif not offer.members|selectattr('eligible')|list %}<p>Oferta nie ma dostępnych terminów.</p>
+      {% else %}<p>Oferta nadal czeka na decyzję. Sprawdź aktualne terminy.</p>{% endif %}
+      {% if offer.message_id in view.by_message %}
+        <a id="current-offer-{{ offer.id|row_id }}" href="{{ link('/messages', offer.message_id, anchor='detail') }}">Sprawdź aktualny stan oferty</a>
+      {% endif %}
+    {% else %}<p>Brak aktualnego powiązania z tą propozycją.</p>{% endif %}
+  </section>
+{% endif %}
+<div class="decisions" data-review-issues='{{ review_issues|tojson }}'>
+  {% for card in cards %}
+    {% set position = loop.index + review_offset %}
+    {% if card.type == 'group' %}{{ offer_card(card.group, 'review', card.anchor, position) }}
+    {% else %}{% set p = card.proposal %}{% include 'review.html' %}{% endif %}
+  {% else %}
+    <div class="empty">
+      <h2>{{ ('Brak kart na tej stronie' if review_count else 'Brak otwartych decyzji') }}</h2>
+      <a id="empty-{{ 'decisions' if review_count else 'agenda' }}" href="{{ '/review' if review_count else '/' }}">{{ 'Pierwsza strona decyzji' if review_count else 'Zobacz nadchodzące terminy' }}</a>
+    </div>
+  {% endfor %}
+</div>
+{% if review_previous is not none or review_next is not none %}
+<nav class="pagination" aria-label="Strony do sprawdzenia">
+  {% if review_previous is not none %}<a id="decisions-previous" href="/review?offset={{ review_previous }}">Poprzednia strona</a>{% endif %}
+  {% if review_next is not none %}<a id="decisions-next" href="/review?offset={{ review_next }}">Następna strona</a>{% endif %}
+</nav>
+{% endif %}
+{% if view.issues or view.groups|selectattr('stale')|list %}
+<section id="issues" class="paper" tabindex="-1">
+  <h2>Sprawy wymagające wyjaśnienia</h2>
+  {% for group in view.groups if group.stale and group.status == 'open' %}<p>Treść oferty zmieniła się i wymaga ponownej analizy.</p>{% endfor %}
+  {% for case in view.issues %}<p><a id="issue-{{ case.id|row_id }}" href="{{ link('/actions', case.id, anchor='detail') }}">{{ case.title|title_text }}</a> {{ case|delivery }}</p>{% endfor %}
+</section>
+{% endif %}

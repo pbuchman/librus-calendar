@@ -98,7 +98,7 @@ class SentryBoxTests(unittest.TestCase):
 
     def test_panel_and_api_send_one_event_without_request_data_and_keep_default_response(self):
         store = FakeStore()
-        store.get_message = Mock(side_effect=RuntimeError(PRIVATE))
+        store.list_messages = Mock(side_effect=RuntimeError(PRIVATE))
         store.get_action = Mock(side_effect=RuntimeError(PRIVATE))
         client = self.web(store, sentrybox=self.enable())
         with patch('app.sentrybox._release', return_value='1' * 40):

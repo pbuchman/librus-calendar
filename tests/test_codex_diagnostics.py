@@ -392,7 +392,17 @@ class PrivateTraceTests(unittest.TestCase):
     def test_resource_samples_keep_numeric_history_when_later_unavailable(self):
         from app.codex_diagnostics import ProcessObservation
         observation = ProcessObservation()
-        observation.process_started(os.getpid())
+        if sys.platform == 'darwin':
+            # Exercise the same Linux /proc parser on hosts without procfs.
+            # Spaces and a ')' in comm must not shift CPU or RSS positions.
+            fields = ['0'] * 22
+            fields[11], fields[12], fields[21] = '21', '4', '8'
+            with patch.object(Path, 'read_text', return_value='123 (test ) name) ' + ' '.join(fields)):
+                observation.process_started(os.getpid())
+            self.assertEqual(observation.cpu_seconds, 25 / os.sysconf('SC_CLK_TCK'))
+            self.assertEqual(observation.rss_bytes, 8 * os.sysconf('SC_PAGE_SIZE'))
+        else:
+            observation.process_started(os.getpid())
         samples = [entry for entry in observation.artifact()['timeline'] if entry['stage']=='resource_sample']
         self.assertIsInstance(samples[-1]['rss_bytes'], int)
         self.assertGreaterEqual(samples[-1]['cpu_seconds'], 0)

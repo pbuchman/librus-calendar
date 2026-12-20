@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app.core import AppStore, digest
+from app.core import AppStore, digest, synchronization_description
 from legacy_codex_runtime import CodexRuntime, RuntimeFailure, event_fingerprint
 from app.data_admin import migrate_decisions, prune_state, RebuildController
 from app.health_state import read_monitoring_state
@@ -35,6 +35,17 @@ class ReadRuntime(FakeRuntime):
         if not found:
             raise RuntimeFailure('calendar_event_not_found')
         return found
+
+
+class RebuildFixtureRuntime(FakeRuntime):
+    def plan_agenda(self, snapshot):
+        from test_agenda import item, plan
+
+        return plan(snapshot, [item(snapshot)])
+
+    def execute(self, operation):
+        result = super().execute(operation)
+        return dict(result, fingerprint=event_fingerprint(result['snapshot'], TEST_CONFIG.calendar_owner))
 
 
 class ProjectionRuntime(CodexRuntime):
@@ -228,38 +239,49 @@ class DataAdminTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute('SELECT pending_since FROM proposals').fetchone()[0], baseline)
         self.assertEqual(read_monitoring_state(self.store.path)['oldest_pending_at'], baseline)
 
-    def test_fresh_rebuild_recovers_all_emitted_source_types(self):
+    def emitted_calendar_event(self, kind, current):
         from app.source_store import source_identity
         from app.sync import SyncController
-        from test_agenda import NOW as AGENDA_NOW, item, plan
 
-        for kind in ('message', 'announcement', 'school_event'):
+        client = FakeClient(count=int(kind == 'message'))
+        batch = client.collect_sources()
+        learner_id = batch['learner']['id']
+        if kind != 'message':
+            batch['sources'] = [{'kind': kind, 'upstream_id': 'example', 'learner_id': learner_id,
+                                 'title': 'Materiały', 'text': 'Klasa 1x przynosi papier do 12 marca.',
+                                 'published_at': current.isoformat(), 'metadata': {}}]
+            client.collect_sources = lambda **kwargs: batch
+        else:
+            snippets, total = client.messages()
+            snippets[0]['sendDate'] = current.isoformat()
+            client.messages = lambda **kwargs: (snippets, total)
+            body = client.message('0')
+            client.message = lambda mid: dict(body, sent_at=current.isoformat())
+        runtime = RebuildFixtureRuntime()
+        path = Path(self.tmp.name) / kind / 'original' / 'state.sqlite3'
+        with closing(AppStore(path, config=TEST_CONFIG)) as original:
+            original.set_setting('librus_account_hash', digest('synthetic-account'))
+            original.set_writes_paused(False)
+            sync = SyncController(original, client, runtime).run(current=current)
+            self.assertEqual(sync['calendar_writes'], 1)
+            saved, = original.list_events()
+            snapshot = runtime.read_event(saved['id'])
+        expected_source = '0' if kind == 'message' else source_identity(kind, 'example', learner_id)
+        self.assertEqual(saved['message_id'], expected_source)
+        return client, path, saved, snapshot
+
+    def test_fresh_rebuild_recovers_all_legacy_emitted_source_types(self):
+        from test_agenda import NOW as AGENDA_NOW
+
+        labels = {'message': 'wiadomość', 'announcement': 'ogłoszenie', 'school_event': 'terminarz szkolny'}
+        for kind, label in labels.items():
             with self.subTest(kind=kind):
-                client = FakeClient(count=int(kind == 'message'))
-                batch = client.collect_sources()
-                learner_id = batch['learner']['id']
-                if kind != 'message':
-                    batch['sources'] = [{'kind': kind, 'upstream_id': 'example', 'learner_id': learner_id,
-                                         'title': 'Materiały', 'text': 'Klasa 1x przynosi papier do 12 marca.',
-                                         'published_at': AGENDA_NOW.isoformat(), 'metadata': {}}]
-                    client.collect_sources = lambda **kwargs: batch
-                else:
-                    snippets, total = client.messages()
-                    snippets[0]['sendDate'] = AGENDA_NOW.isoformat()
-                    client.messages = lambda **kwargs: (snippets, total)
-                    body = client.message('0')
-                    client.message = lambda mid: dict(body, sent_at=AGENDA_NOW.isoformat())
-                runtime = FakeRuntime()
-                runtime.plan_agenda = lambda snapshot: plan(snapshot, [item(snapshot)])
+                _, _, saved, snapshot = self.emitted_calendar_event(kind, AGENDA_NOW)
+                expected_source = saved['message_id']
+                snapshot['description'] = synchronization_description(
+                    f'Źródło: Librus, {label} {expected_source}\nMateriały\nNadawca: Fikcyjna szkoła',
+                    AGENDA_NOW.isoformat(), saved['marker'])
                 path = Path(self.tmp.name) / kind
-                with closing(AppStore(path / 'original' / 'state.sqlite3', config=TEST_CONFIG)) as original:
-                    original.set_writes_paused(False)
-                    sync = SyncController(original, client, runtime).run(current=AGENDA_NOW)
-                    self.assertEqual(sync['calendar_writes'], 1)
-                    saved, = original.list_events()
-                    snapshot = runtime.read_event(saved['id'])
-                expected_source = '0' if kind == 'message' else source_identity(kind, 'example', learner_id)
-                self.assertEqual(saved['message_id'], expected_source)
                 with closing(AppStore(path / 'rebuilt' / 'state.sqlite3', config=TEST_CONFIG)) as fresh:
                     result = RebuildController(fresh, FakeClient(count=0), ReadRuntime([snapshot])).run(current=AGENDA_NOW)
                     self.assertEqual((result['status'], result['events'], result['calendar_blocking_ambiguities']),
@@ -267,6 +289,62 @@ class DataAdminTests(unittest.TestCase):
                     event, = fresh.list_events()
                     self.assertEqual((event['id'], event['message_id'], event['marker']),
                                      (saved['id'], expected_source, saved['marker']))
+
+    def test_fresh_rebuild_blocks_unproven_modern_source_ownership(self):
+        from app.sync import SyncController
+        from test_agenda import NOW as AGENDA_NOW
+
+        for kind in ('message', 'announcement', 'school_event'):
+            with self.subTest(kind=kind):
+                client, _, saved, snapshot = self.emitted_calendar_event(kind, AGENDA_NOW)
+                self.assertNotIn('Źródło: Librus,', snapshot['description'])
+                self.assertTrue(snapshot['description'].endswith(saved['marker']))
+                path = Path(self.tmp.name) / kind / 'rebuilt' / 'state.sqlite3'
+                reader = ReadRuntime([snapshot])
+                with closing(AppStore(path, config=TEST_CONFIG)) as fresh:
+                    result = RebuildController(fresh, FakeClient(count=0), reader).run(current=AGENDA_NOW)
+                    self.assertEqual((result['status'], result['events'], result['calendar_blocking_ambiguities']),
+                                     ('review', 0, 1))
+                    self.assertEqual(result['calendar_writes'], 0)
+                    self.assertEqual(reader.reads, ['discover', saved['id']])
+                    self.assertEqual(reader.executed, [])
+                    self.assertEqual(fresh.list_events(), [])
+                    review, = fresh.db.execute('SELECT reason,blocking FROM calendar_discovery_review')
+                    self.assertEqual(review['blocking'], 1)
+                    self.assertIn('Ambiguous application ownership or source identifiers', review['reason'])
+
+                    fresh.set_writes_paused(False)
+                    writer = RebuildFixtureRuntime()
+                    sync = SyncController(fresh, client, writer).run(current=AGENDA_NOW)
+                    self.assertEqual(sync['calendar_writes'], 0)
+                    self.assertEqual(writer.executed, [])
+                    self.assertEqual(fresh.pending_operations(), [])
+                    candidate, = fresh.list_proposals()
+                    self.assertEqual((candidate['status'], candidate['message_id']), ('review', saved['message_id']))
+
+    def test_rebuild_uses_transferred_private_ownership_for_all_modern_source_types(self):
+        from test_agenda import NOW as AGENDA_NOW
+
+        for kind in ('message', 'announcement', 'school_event'):
+            with self.subTest(kind=kind):
+                _, original_path, saved, snapshot = self.emitted_calendar_event(kind, AGENDA_NOW)
+                self.assertNotIn('Źródło: Librus,', snapshot['description'])
+                self.assertTrue(snapshot['description'].endswith(saved['marker']))
+                reader = ReadRuntime([snapshot])
+                path = Path(self.tmp.name) / kind / 'rebuilt' / 'state.sqlite3'
+                with closing(AppStore(path, config=TEST_CONFIG)) as target:
+                    transfer = migrate_decisions(target, original_path)
+                    self.assertEqual((transfer['status'], transfer['events'], transfer['message_bodies_copied']),
+                                     ('migrated', 1, 0))
+                    result = RebuildController(target, FakeClient(count=0), reader).run(current=AGENDA_NOW)
+                    self.assertEqual((result['status'], result['events'], result['calendar_blocking_ambiguities']),
+                                     ('rebuilt', 1, 0))
+                    self.assertEqual(result['calendar_writes'], 0)
+                    self.assertEqual(reader.reads, ['discover', saved['id']])
+                    self.assertEqual(reader.executed, [])
+                    event, = target.list_events()
+                    for field in ('id', 'message_id', 'marker', 'proposal_id', 'fingerprint'):
+                        self.assertEqual(event[field], saved[field])
 
     def test_rebuild_complete_over_100_preserves_calendar_edits_and_repeated_ids(self):
         self.store.set_writes_paused(False)
