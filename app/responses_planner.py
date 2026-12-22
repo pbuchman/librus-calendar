@@ -12,6 +12,7 @@ import time
 import jsonschema
 import requests
 
+from . import incidents
 from .planner import PlannerInput, PlannerOutput
 from .planner_incidents import SCHEMA_PATH_FIELDS, SCHEMA_VALIDATORS
 from .runtime_contract import RuntimeFailure, budget_facts
@@ -20,6 +21,16 @@ RESPONSES_ENDPOINT = 'https://api.openai.com/v1/responses'
 MAX_REPLY = 2_000_000
 WIRE_VERSION = 'responses-structured-v1'
 _TRANSIENT = {500, 502, 503, 504}
+_MAX_PROVIDER_ERROR = 8192
+_PROVIDER_AUTH_CATEGORIES = {
+    'invalid_api_key': 'invalid_api_key',
+    'invalid_project': 'invalid_project',
+    'invalid_organization': 'invalid_organization',
+    'deactivated_workspace': 'deactivated_workspace',
+    'organization_membership_required': 'organization_membership_required',
+    'revoked_api_key': 'revoked_api_key',
+    'api_key_revoked': 'revoked_api_key',
+}
 # Only these closed codes from a bounded provider error are safe to store and show.
 PROVIDER_DENIALS = frozenset({
     'planner_insufficient_quota', 'planner_billing_hard_limit_reached', 'planner_rate_limit_exceeded',
@@ -281,7 +292,7 @@ def approved_fingerprint(identity, instructions, schema):
 
 
 def provider_error_code(status, raw):
-    if status in {402, 429} and isinstance(raw, bytes) and len(raw) <= 8192:
+    if status in {402, 429} and isinstance(raw, bytes) and len(raw) <= _MAX_PROVIDER_ERROR:
         try:
             code = strict_json(raw)['error']['code']
             if isinstance(code, str) and 'planner_' + code in PROVIDER_DENIALS:
@@ -290,6 +301,30 @@ def provider_error_code(status, raw):
             pass
     return ('planner_http_' + str(status) if status in {400, 401, 402, 403, 429, *_TRANSIENT}
             else 'planner_response_invalid')
+
+
+def _read_provider_error(response, deadline):
+    data = bytearray()
+    for block in response.iter_content(chunk_size=4096):
+        if len(data) + len(block) > _MAX_PROVIDER_ERROR or time.monotonic() > deadline:
+            return None
+        data.extend(block)
+    return bytes(data) if time.monotonic() <= deadline else None
+
+
+def _auth_category(response, deadline):
+    try:
+        raw = _read_provider_error(response, deadline)
+        if raw:
+            error = strict_json(raw)['error']
+            for field in ('code', 'type'):
+                value = error.get(field)
+                if isinstance(value, str) and value in _PROVIDER_AUTH_CATEGORIES:
+                    return _PROVIDER_AUTH_CATEGORIES[value]
+    except (OSError, *_INVALID_STRUCTURE):
+        # A failed diagnostic read cannot change a confirmed HTTP 401.
+        pass
+    return 'unknown'
 
 
 def post_responses(url, body, headers, timeout, *, classify=False):
@@ -301,18 +336,16 @@ def post_responses(url, body, headers, timeout, *, classify=False):
         session.trust_env = False
         with session.post(url, data=body, headers=headers, allow_redirects=False, stream=True,
                           timeout=(min(10, timeout), timeout)) as response:
-            # Read bounded quota metadata when requested and return only closed codes.
+            if response.status_code == 401 and incidents.active():
+                incidents.observe('planner', 'provider_response', 'planner_http_401', 'blocked',
+                                  auth_category=_auth_category(response, deadline))
             if response.status_code != 200:
                 raw = b''
                 if classify and response.status_code in {402, 429}:
-                    data = bytearray()
-                    for block in response.iter_content(chunk_size=4096):
-                        if len(data) + len(block) > 8192 or time.monotonic() > deadline:
-                            # Never classify a parseable prefix of an incomplete response.
-                            return response.status_code, b''
-                        data.extend(block)
-                    code = provider_error_code(response.status_code, bytes(data))
-                    raw = canonical({'error': {'code': code.removeprefix('planner_')}})
+                    data = _read_provider_error(response, deadline)
+                    if data is not None:
+                        code = provider_error_code(response.status_code, data)
+                        raw = canonical({'error': {'code': code.removeprefix('planner_')}})
                 return response.status_code, raw
             chunks = bytearray()
             for chunk in response.iter_content(chunk_size=16384):
@@ -499,7 +532,7 @@ class ResponsesPlanner:
             elapsed = time.monotonic() - started
             if receive is not None:
                 receive(status, raw, elapsed)
-            if time.monotonic() > deadline:
+            if status != 401 and time.monotonic() > deadline:
                 raise RuntimeFailure('planner_timeout', sentry_facts=facts)
             if retry and status in _TRANSIENT and attempt == 1:
                 continue

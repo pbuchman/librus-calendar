@@ -1,4 +1,5 @@
 """Fictional bounded diagnostics at collection and process boundaries."""
+from contextlib import closing
 import json
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ import requests
 from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 from app.core import AppStore
 from app.health_state import failure_diagnostic, sync_diagnostics
-from app.incidents import capture
+from app.incidents import capture, emit, read_incident
 from app.librus_client import LibrusClient
 from app.source_collectors import Document, SourceCollectionError, _calendar_form, collect_sources
 from app.sync import SyncController, SyncInterrupted
@@ -407,6 +408,61 @@ class ProcessDiagnosticsTests(unittest.TestCase):
 
 
 class DiagnosticStorageTests(unittest.TestCase):
+    def test_historical_planner_budget_is_readable_without_allowing_new_legacy_events(self):
+        sections = dict(sources=120, source_catalog=96, agenda=80, offer_groups=4, preferences=30,
+                        unsettled_operations=4, envelope=180)
+        evidence = dict(input_bytes=514, limit_bytes=1024, section_bytes=sections, source_count=2, catalog_count=2,
+                        agenda_count=1, changed_body_count=1, context_body_count=1, unavailable_count=0,
+                        offer_count=0, preference_example_count=1, unsettled_operation_count=0)
+        stamp = NOW.isoformat()
+        event = dict(domain='planner', operation='input_budget', reason='fits', decision='accepted', evidence=evidence,
+                     kind='observation', count=1, stage='analysis', step=None, at=stamp, last_at=stamp)
+        report = dict(version=1, release='development', checkpoint=None, events=[event], omitted=0)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            closing(AppStore(Path(directory) / 'state.sqlite3', config=TEST_CONFIG)) as store,
+        ):
+            run = store.start_sync_run()
+
+            def save_event(saved):
+                with store.db:
+                    store.db.execute('INSERT OR REPLACE INTO sync_incidents(run_id,report) VALUES (?,?)',
+                                     (run, json.dumps(dict(report, events=[saved]))))
+
+            overflow = dict(event, reason='overflow', decision='blocked', kind='incident',
+                            evidence=dict(evidence, limit_bytes=128))
+            for historical in (event, overflow):
+                with self.subTest(reason=historical['reason']):
+                    save_event(historical)
+                    result = read_incident(store.path, run=run)
+                    self.assertEqual(result['detail_status'], 'available')
+                    self.assertEqual(result['report']['events'], [historical])
+
+            no_count = {key: value for key, value in evidence.items() if key != 'preference_example_count'}
+            no_preferences = {key: value for key, value in sections.items() if key != 'preferences'}
+            modern = dict(event, evidence=dict(no_count, section_bytes=no_preferences))
+            save_event(modern)
+            self.assertEqual(read_incident(store.path, run=run)['report']['events'], [modern])
+
+            bad = [no_count, dict(evidence, section_bytes=no_preferences), dict(evidence, section_bytes=[]),
+                   dict(evidence, unexpected=1), dict(evidence, section_bytes=dict(sections, unexpected=1)),
+                   dict(evidence, source_count=-1)]
+            for value in (True, -1, 2**63, 1.5, 'private'):
+                bad.extend((dict(evidence, preference_example_count=value),
+                            dict(evidence, section_bytes=dict(sections, preferences=value))))
+            for invalid in [dict(event, evidence=item) for item in bad] + [
+                dict(event, reason='unknown'), dict(event, decision='blocked'),
+            ]:
+                with self.subTest(invalid=invalid):
+                    save_event(invalid)
+                    with self.assertRaises(ValueError):
+                        read_incident(store.path, run=run)
+
+            emitted = []
+            with capture(emitted.append), self.assertLogs('app.incidents', level='WARNING'):
+                emit('planner', 'input_budget', 'fits', 'accepted', **evidence)
+            self.assertEqual(emitted, [])
+
     def test_form_evidence_sanitizer_checks_nested_enums_counts_and_consistency(self):
         form = dict(position=1, identity_category='expected_calendar_id', action_category='calendar',
                     method='post', tag_path=['html', 'body', 'form'], control_count=3,

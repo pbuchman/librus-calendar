@@ -216,6 +216,22 @@ def recording(store, run, stage):
                     recorder.writer.close()
 
 
+def _check_recorded_event(event):
+    evidence = event['evidence']
+    if (event['domain'] == 'planner' and event['operation'] == 'input_budget'
+            and event['reason'] in ('fits', 'overflow')
+            and isinstance(evidence, dict) and 'preference_example_count' in evidence):
+        # Validate historic records against today's schema without changing the report or writer.
+        sections = evidence.get('section_bytes')
+        _require(isinstance(sections, dict) and 'preferences' in sections)
+        retired_counts = (evidence['preference_example_count'], sections['preferences'])
+        _require(all(type(count) is int and 0 <= count <= 2**63 - 1 for count in retired_counts))
+        evidence = dict(evidence, section_bytes=dict(sections))
+        del evidence['preference_example_count'], evidence['section_bytes']['preferences']
+        event = dict(event, evidence=evidence)
+    _check_event(event)
+
+
 def _validated_report(raw):
     _require(isinstance(raw, str) and len(raw.encode()) <= LIMIT)
     report = json.loads(raw)
@@ -238,7 +254,7 @@ def _validated_report(raw):
         if step is not None:
             _require(set(step) == {'domain', 'operation'})
             _check_operation(step['domain'], step['operation'])
-        _check_event(event)
+        _check_recorded_event(event)
     return report
 
 

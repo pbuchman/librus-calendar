@@ -5,12 +5,18 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
+from requests import ConnectionError
+
+from app import incidents
+from app.core import AppStore
 from app.planner import PlannerInput, PlannerIdentity
 from app.responses_planner import (
     RESPONSES_ENDPOINT, ResponsesPlanner, SQLiteBudget, approved_fingerprint, provider_schema,
 )
 from app.runtime_contract import RuntimeFailure, SCHEMAS
+from test_support import TEST_CONFIG
 
 
 def identity(**changes):
@@ -176,6 +182,80 @@ class ResponsesPlannerTests(unittest.TestCase):
                 adapter.plan(data)
             self.assertNotIn('private detail', str(error.exception))
             self.assertEqual((len(calls), len(reserves)), (1, 1))
+
+    def test_http_401_saves_only_a_closed_auth_category_without_retries(self):
+        private_detail = b'PRIVATE-canary'
+        key_error = b'{"error":{"code":"invalid_api_key","message":"PRIVATE-canary"}}'
+        cases = (
+            (False, [key_error], 'invalid_api_key'),
+            (True, [b'{"error":{"code":null,"type":"invalid_project"}}'], 'invalid_project'),
+            (False, [b'{"error":{"code":"PRIVATE-canary","message":"invalid_api_key"}}'], 'unknown'),
+            (True, [b'{"error":{"code":"invalid_api_key","code":"invalid_project"}}'], 'unknown'),
+            (False, [key_error.ljust(4096, b' '), b' ' * 4096, b' '], 'unknown'),
+            (True, ConnectionError(private_detail), 'unknown'),
+        )
+        request = planner_input()
+        chosen = identity()
+        approved = approved_fingerprint(chosen, request.instructions, request.schema)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'auth.sqlite3'
+            store = AppStore(path, config=TEST_CONFIG)
+            self.addCleanup(store.close)
+            for development, body, expected in cases:
+                with self.subTest(development=development, expected=expected):
+                    run = store.start_sync_run()
+                    adapter = ResponsesPlanner(chosen, api_key='synthetic-key', approved=approved,
+                        reserve=None if development else lambda _amount: None,
+                        development=development, authorize=lambda: None)
+                    with patch('app.responses_planner.requests.Session') as factory:
+                        session = factory.return_value.__enter__.return_value
+                        response = session.post.return_value.__enter__.return_value
+                        response.status_code = 401
+                        if isinstance(body, Exception):
+                            response.iter_content.side_effect = body
+                        else:
+                            response.iter_content.return_value = iter(body)
+                        with incidents.recording(store, run, lambda: 'analysis'):
+                            with self.assertRaisesRegex(RuntimeFailure, '^planner_http_401$'):
+                                adapter.plan(request)
+                        session.post.assert_called_once()
+                        response.iter_content.assert_called_once()
+                    store.finish_sync_run(run, 'partial', 'planner_http_401')
+                    saved = incidents.read_incident(path, run=run)
+                    self.assertNotIn(private_detail.decode(), json.dumps(saved))
+                    self.assertEqual(saved['run']['error_code'], 'planner_http_401')
+                    event, = saved['report']['events']
+                    self.assertEqual((event['kind'], event['domain'], event['operation'], event['reason']),
+                                     ('observation', 'planner', 'provider_response', 'planner_http_401'))
+                    self.assertEqual(event['evidence'], {'auth_category': expected})
+
+    def test_http_401_diagnostic_deadline_preserves_the_recorded_reply(self):
+        request = planner_input()
+        chosen = identity()
+        adapter = ResponsesPlanner(chosen, api_key='synthetic-key', reserve=None, development=True,
+            authorize=lambda: None, timeout=1,
+            approved=approved_fingerprint(chosen, request.instructions, request.schema))
+        events, replies = [], []
+        clock = 0.0
+
+        def late_blocks():
+            nonlocal clock
+            clock = 2.0
+            yield b'{"error":{"code":"invalid_api_key"}}'
+
+        with (patch('app.responses_planner.requests.Session') as factory,
+              patch('app.responses_planner.time.monotonic', side_effect=lambda: clock),
+              incidents.capture(events.append)):
+            session = factory.return_value.__enter__.return_value
+            response = session.post.return_value.__enter__.return_value
+            response.status_code = 401
+            response.iter_content.return_value = late_blocks()
+            with self.assertRaisesRegex(RuntimeFailure, '^planner_http_401$'):
+                adapter.plan_recorded(request, lambda *reply: replies.append(reply))
+            session.post.assert_called_once()
+        self.assertEqual(replies, [(401, b'', 2.0)])
+        event, = events
+        self.assertEqual(event['evidence'], {'auth_category': 'unknown'})
 
     def test_durable_budget_rejects_retry_that_exceeds_day_or_month_cap(self):
         with tempfile.TemporaryDirectory() as temp:

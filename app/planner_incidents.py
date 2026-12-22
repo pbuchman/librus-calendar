@@ -16,6 +16,8 @@ SCHEMA_PATH_FIELDS = frozenset((
 SCHEMA_VALIDATORS = frozenset(('type', 'required', 'additionalProperties', 'maxLength', 'minLength',
                                'pattern', 'maxItems', 'minItems', 'enum', 'other'))
 JSON_TYPES = frozenset(('array', 'object', 'string', 'boolean', 'number', 'null', 'other'))
+AUTH_CATEGORIES = frozenset(('invalid_api_key', 'invalid_project', 'invalid_organization', 'deactivated_workspace',
+                             'organization_membership_required', 'revoked_api_key', 'unknown'))
 CAS_FIELDS = ('checkpoint_present', 'local_state_hash', 'processed_versions', 'bootstrap_versions',
               'authority_versions', 'message_versions', 'catalog_count', 'source_count', 'snapshot_hash',
               'ledger_contract_versions', 'ledger_contract_hash', 'ledger_source_present', 'ledger_source_version',
@@ -82,6 +84,7 @@ SPECS = {
     },
     'model': {'preview_reused': ('skipped', 'item_count'), 'empty_agenda': ('skipped', ''),
               'input_unchanged': ('skipped', 'catalog_count agenda_count'), 'plan_returned': ('returned', 'item_count')},
+    'provider_response': {'planner_http_401': ('blocked', 'auth_category')},
     'materialization_cas': {'stale_snapshot': ('blocked', 'failed_checks changed_sections source_position')},
     'materialize': {
         'target_not_canonical': ('blocked', ITEM),
@@ -135,6 +138,7 @@ OPERATIONS = frozenset(SPECS)
 
 ENUMS = {
     'action': WRITE_ACTIONS, 'item_operation': PLAN_OPERATIONS, 'received_type': JSON_TYPES,
+    'auth_category': AUTH_CATEGORIES,
     'validator': SCHEMA_VALIDATORS, 'table': SNAPSHOT_TABLES, 'error_code': ERROR_CODES,
     'phase': OPERATIONS, 'mode': frozenset(('preview', 'apply')),
     'dispatch_mode': frozenset(('write_intent', 'read_only')),
