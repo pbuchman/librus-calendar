@@ -46,6 +46,10 @@ def calendar_page(year=2028, month=5, *, events=None, key='synthetic-form-key', 
     return page(form + '<table class="kalendarz decorated center">' + days + '</table>')
 
 
+GRADE_FORM = ('<form id="exampleGrades" action="/przegladaj_oceny/uczen" method="post"><div>'
+              '<input type="hidden" name="example_grade_field" value="synthetic-grade-value"></div></form>')
+
+
 def calendar_cell(title='Synthetic science lesson', route='/terminarz/szczegoly/87001', tooltip='Data dodania: 2028-05-01 10:20:30'):
     onclick = f' onclick="location.href=\'{route}\'"' if route else ''
     return '<tr><td' + onclick + ' title="' + escape(tooltip, quote=True) + '">' + escape(title) + '</td></tr>'
@@ -205,6 +209,62 @@ class CalendarParserTests(unittest.TestCase):
         self.assertEqual(entries[2]['kind'], 'substitution')
         self.assertEqual(entries[0]['event_start'], '2028-05-16')
         self.assertEqual(entries[0]['published_at'], '2028-05-01T10:20:30+02:00')
+
+    def test_calendar_rejects_unknown_or_ambiguous_forms_and_controls(self):
+        baseline = calendar_page()
+        action = '/przegladaj_oceny/uczen'
+        for label, extra in {
+            'unknown path': GRADE_FORM.replace(action, '/example/other'),
+            'external host': GRADE_FORM.replace(action, 'https://external.example' + action),
+            'different port': GRADE_FORM.replace(action, ORIGIN + ':444' + action),
+            'userinfo': GRADE_FORM.replace(action, password_only_userinfo_url().replace('/terminarz', action)),
+            'query or fragment': GRADE_FORM.replace(action, action + '?view=example#extra'),
+            'unexpected method': GRADE_FORM.replace('method="post"', 'method="get"'),
+            'malformed action': GRADE_FORM.replace(action, 'https://[example'),
+            'nonhidden input': GRADE_FORM.replace('type="hidden"', 'type="text"'),
+            'additional input': GRADE_FORM.replace('</div>', '<input type="hidden" name="extra"></div>'),
+            'embedded output': GRADE_FORM.replace('</div>', '<output name="extra"></output></div>'),
+            'grade input bound to schedule': GRADE_FORM.replace('<input', '<input form="scheduleForm"'),
+            'external language bound to grade form': GRADE_FORM
+                + '<select id="language" name="Język" form="exampleGrades"><option>Polski</option></select>',
+            'duplicate schedule ID': GRADE_FORM.replace('exampleGrades', 'scheduleForm'),
+            'multiple grade forms': GRADE_FORM * 2,
+            'learner switch': GRADE_FORM.replace('<div>', '<div onclick="switchStudent()">'),
+        }.items():
+            with self.subTest(label=label), self.assertRaises(SourceCollectionError):
+                self.parse(baseline.replace('<body>', '<body>' + extra))
+
+        html = baseline.replace('<body>', '<body>' + GRADE_FORM)
+        for nested in (
+            baseline.replace('<body>', '<body>' + GRADE_FORM.removesuffix('</form>')).replace(
+                '</form>', '</form></form>', 1),
+            baseline.replace('</form>', GRADE_FORM + '</form>', 1),
+        ):
+            with self.assertRaises(SourceCollectionError) as caught:
+                self.parse(nested)
+            self.assertEqual(caught.exception.diagnostic_code, 'calendar_form_count')
+        for field in ('<input type="hidden" name="requestkey"', '<select name="miesiac"'):
+            with self.subTest(field=field):
+                with self.assertRaises(SourceCollectionError) as caught:
+                    self.parse(html.replace(field, field + ' form="exampleGrades"'))
+                self.assertEqual(caught.exception.diagnostic_code, 'calendar_form_external_control')
+        with self.assertRaises(SourceCollectionError) as caught:
+            self.parse(html.replace('name="requestkey"', 'name="unexpected"'))
+        self.assertEqual(caught.exception.diagnostic_code, 'calendar_form_hidden_field')
+
+    def test_calendar_rejects_grade_form_overlapping_the_calendar_table(self):
+        baseline = calendar_page()
+        calendar_table = '<table class="kalendarz decorated center">'
+        for label, html in (
+            ('inside a day table', baseline.replace('<table>', '<table>' + GRADE_FORM, 1)),
+            ('wrapping the calendar table', baseline.replace(
+                calendar_table, GRADE_FORM.removesuffix('</form>') + calendar_table, 1
+            ).replace('</body>', '</form></body>')),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaises(SourceCollectionError) as caught:
+                    self.parse(html)
+                self.assertEqual(caught.exception.diagnostic_code, 'calendar_form_count')
 
     def test_observed_cancellation_row_retains_full_informational_notice(self):
         for row in (cancellation_row(), '<tbody>' + cancellation_row() + '</tbody>', cancellation_row().replace(' style="color: gray"', '')):
@@ -536,6 +596,20 @@ class SourceCollectionTests(unittest.TestCase):
         self.assertEqual({url.removeprefix(ORIGIN) for method, url in client.calls},
                          {'/rodzic/index', '/informacja', '/ogloszenia', '/terminarz', '/terminarz/szczegoly/87001'})
         self.assertTrue(all('requestkey' not in str(item) for item in result['sources']))
+
+    def test_calendar_collects_and_restores_with_an_unrelated_grade_form(self):
+        client = FakeClient()
+        original = client.calendar
+        client.calendar = lambda: original().replace('<body>', '<body>' + GRADE_FORM)
+
+        result = collect_sources(client, current=CURRENT)
+
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual(result['complete_kinds'], ['announcement', 'school_event', 'substitution'])
+        self.assertEqual((client.year, client.month), (2028, 5))
+        self.assertEqual([int(post['miesiac']) for post in client.posts], [4, 5, 6, 7, 5])
+        self.assertTrue(all(set(post) == {'miesiac', 'rok', 'requestkey'} for post in client.posts))
+        self.assertFalse(any('/przegladaj_oceny' in url for unused, url in client.calls))
 
     def test_failed_navigation_restores_view_and_preserves_other_kind(self):
         client = FakeClient()

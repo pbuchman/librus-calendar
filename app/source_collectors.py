@@ -30,6 +30,7 @@ MAX_ANNOUNCEMENTS = 500
 MAX_CALENDAR_ITEMS = 1000
 MAX_MONTHS = 5
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
+FORM_ASSOCIATED_TAGS = {'button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea'}
 PUBLICATION_STAMP = re.compile(r'Data dodania:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)', re.I)
 
 
@@ -405,14 +406,41 @@ def _calendar_form(doc, private_form_sink=None):
         raise
 
 
+def _grade_form_input(form, doc):
+    """Recognize the grade-view form solely to ignore its hidden input."""
+    if form.ancestor('form') is not None or (form.attrs.get('method') or '').lower() != 'post':
+        return None
+    try:
+        target = urljoin(ORIGIN + '/terminarz', form.attrs.get('action') or '')
+    except ValueError:
+        return None
+    if not _trusted_view_url(target, '/przegladaj_oceny/uczen'):
+        return None
+    for table in doc.root.walk('table'):
+        if table.has_class('kalendarz') and (table.ancestor('form') is form or form in table.walk('form')):
+            return None
+    controls = [node for node in form.walk() if node.tag in FORM_ASSOCIATED_TAGS]
+    if len(controls) != 1:
+        return None
+    control, = controls
+    if control.tag == 'input' and (control.attrs.get('type') or '').casefold() == 'hidden':
+        return control
+    return None
+
+
 def _validated_calendar_form(doc):
     forms = list(doc.root.walk('form'))
-    if len(forms) != 1:
+    form = next((candidate for candidate in forms if candidate.attrs.get('id') == 'scheduleForm'), None)
+    grade_input = None
+    if len(forms) == 2 and form is not None and form.ancestor('form') is None:
+        other = forms[0] if forms[1] is form else forms[1]
+        if other.attrs.get('id') != 'scheduleForm':
+            grade_input = _grade_form_input(other, doc)
+    if len(forms) != 1 and grade_input is None:
         raise SourceCollectionError('calendar_form_invalid', diagnostic_code='calendar_form_count',
                                     evidence=_calendar_forms_evidence(forms))
-    if forms[0].attrs.get('id')!='scheduleForm':
+    if form is None:
         raise SourceCollectionError('calendar_form_invalid', diagnostic_code='calendar_form_id')
-    form = forms[0]
     target = urlsplit(urljoin(ORIGIN + '/terminarz', form.attrs.get('action', '')))
     if not _trusted_view_url(target.geturl(),'/terminarz'):
         raise SourceCollectionError('calendar_form_invalid', diagnostic_code='calendar_form_target')
@@ -421,9 +449,11 @@ def _validated_calendar_form(doc):
     selected, choices = {}, {}
     external_languages=0
     for node in doc.root.walk():
+        if grade_input is not None and node.tag in FORM_ASSOCIATED_TAGS and 'form' in node.attrs:
+            raise SourceCollectionError('calendar_form_invalid', diagnostic_code='calendar_form_external_control')
         if node.tag in {'button','textarea'}:
             raise SourceCollectionError('calendar_form_invalid', diagnostic_code='calendar_form_' + node.tag)
-        if node.tag in {'input','select'}and node.ancestor('form')is not form:
+        if node.tag in {'input', 'select'} and node is not grade_input and node.ancestor('form') is not form:
             if node.tag!='select':
                 raise SourceCollectionError('calendar_form_invalid', diagnostic_code='calendar_form_external_control')
             if node.ancestor('form') is not None:
