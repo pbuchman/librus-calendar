@@ -2,11 +2,13 @@ name: Tests and source privacy
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -31,15 +33,33 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.lock
       - name: Scan source and history and verify new commit identities
         run: python scripts/check_public_tree.py --working-tree --all-history --check-commit-identity
-      - name: Test privacy guard without external services
-        run: python -m unittest discover -s tests -p test_public_tree.py -v
-      - name: Install pinned application dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.lock
-      - name: Run offline unit tests with synthetic fixtures
-        run: python -m unittest discover -s tests -v
       - name: Check installer syntax
         run: |
           bash -n scripts/install_linux.sh
           bash -n deploy/install-librus-monitor.sh
+      - name: Look for a tested PR wheel for this exact commit
+        if: github.event_name == 'push'
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci_artifact.py "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Install pinned application dependencies
+        if: steps.previous.outputs.reuse != 'true'
+        run: python -m pip install --disable-pip-version-check -r requirements.lock
+      - name: Run offline unit tests with synthetic fixtures
+        if: steps.previous.outputs.reuse != 'true'
+        run: python scripts/run_tests.py
+      - name: Build tested release
+        if: steps.previous.outputs.reuse != 'true'
+        run: |
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.previous.outputs.reuse != 'true'
+        with:
+          name: wheel-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wheels/*.whl
+          if-no-files-found: error

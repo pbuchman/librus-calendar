@@ -15,7 +15,35 @@ Production runs an installed wheel in `$HOME/.local/lib/librus-calendar/releases
 
 Backups are disabled intentionally (`backup_enabled=false`, `LIBRUS_BACKUP_ENABLED=0`). Neither prepare, installer, activation nor recovery creates a database backup. Do not copy/restore SQLite during deployment or code rollback: that would discard external-write evidence. Retain or delete old state only according to the explicitly authorized migration policy.
 
-## Prepare and test
+## Routine upgrades
+
+Use the requested targets only. An explicit deployment request covers delivery
+through verification without repeated confirmation. Use the existing Linux
+operator checkout, clean at the reviewed, freshly fetched origin/main SHA.
+Verify the repository, account and CI conclusion first. Preserve the reviewed
+commit when fast-forwarding is allowed. A new merge SHA needs its own full CI.
+The operations registry verifies each instance separately. It has no deploy
+adapter for this application.
+
+Run the matching command with `--dry-run` first to check artifact selection
+and digest, then without the flag. Dry run does not probe systemd or sudo.
+
+```sh
+.venv/bin/python scripts/release.py dev
+.venv/bin/python scripts/release.py prod
+.venv/bin/python scripts/release.py dev prod
+```
+
+The launcher downloads one wheel from a successful same-repository CI run for
+that commit. If expired, dispatch ci.yml on main and verify success. DEV uses
+the existing dedicated system services and requires existing noninteractive
+sudo authority. PROD uses the packaged user installation. Both targets must
+already be provisioned. Verify each selected installation independently with
+the operations registry and check sync health. Report partial success and
+inspect the selected release and timers after any failure before retrying.
+Use the separate migration procedure for initial setup or schema handoffs.
+
+## Manual prepare and test
 
 Use a clean Git checkout at the reviewed exact 40-character SHA, reachable from locally fetched `origin/main`. Fetch in the normal authorized source workflow before preparation; the script does not fetch or publish. Use a Python 3.12+ development environment with `requirements.txt` and the pinned build tools from `pyproject.toml` installed.
 

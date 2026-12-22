@@ -41,6 +41,10 @@ class DeploymentError(RuntimeError):
     """Diagnostics contain only technical states, never command output/secrets."""
 
 
+class WriterBusy(DeploymentError):
+    """Retryable stop before any release changes."""
+
+
 def command(args, *, cwd=None, env=None, capture=False):
     result = subprocess.run([str(arg) for arg in args], cwd=cwd, env=env,
                             capture_output=True, text=True, umask=0o077)
@@ -229,34 +233,38 @@ def prepare(root, home, sha, python=sys.executable):
                 env={**os.environ, 'SOURCE_DATE_EPOCH': command(
                     ['git', '-C', root, 'show', '-s', '--format=%ct', sha], capture=True)})
         wheel = next(wheels.glob('librus_calendar-*.whl'))
-        private_mkdir(destination)
-        try:
-            command([python, '-m', 'venv', destination / '.venv'])
-            command([destination / '.venv/bin/python', '-m', 'pip', 'install',
-                     '--disable-pip-version-check', '--constraint', source / 'requirements.lock', wheel], cwd=workspace)
-            shutil.copytree(source / 'deploy', destination / 'deploy')
-            (destination / 'artifacts').mkdir(mode=0o700)
-            shutil.copy2(wheel, destination / 'artifacts' / wheel.name)
-            shutil.copy2(source / 'requirements.lock', destination / 'artifacts/requirements.lock')
-            package_probe(destination)
-            artifacts = {p.relative_to(destination).as_posix(): digest(p)
-                         for folder in ('deploy', 'artifacts') for p in (destination / folder).rglob('*') if p.is_file()}
-            # Bind the installed application bytes to the release manifest as well as the wheel.
-            for site in (destination / '.venv/lib').glob('python*/site-packages'):
-                for package in (site / 'app', *site.glob('librus_calendar-*.dist-info')):
-                    for path in package.rglob('*'):
-                        if path.is_file() and '__pycache__' not in path.parts:
-                            artifacts[path.relative_to(destination).as_posix()] = digest(path)
-            manifest = {'sha': sha, 'checks': ['offline_tests', 'source_privacy', 'package_probe'],
-                        'artifacts': artifacts, 'backup_policy': 'disabled'}
-            _, resources = package_contract(destination, manifest)
-            manifest['resources'] = list(resources)
-            (destination / 'release.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
-        except BaseException:
-            shutil.rmtree(destination)
-            raise
+        install_wheel(source, destination, wheel, sha, python)
     source_sha(root, sha)
     return validate_release(home, sha)
+
+
+def install_wheel(source, destination, wheel, sha, python=sys.executable):
+    private_mkdir(destination)
+    try:
+        command([python, '-m', 'venv', destination / '.venv'])
+        command([destination / '.venv/bin/python', '-m', 'pip', 'install',
+                 '--disable-pip-version-check', '--constraint', source / 'requirements.lock', wheel], cwd=wheel.parent)
+        shutil.copytree(source / 'deploy', destination / 'deploy')
+        (destination / 'artifacts').mkdir(mode=0o700)
+        shutil.copy2(wheel, destination / 'artifacts' / wheel.name)
+        shutil.copy2(source / 'requirements.lock', destination / 'artifacts/requirements.lock')
+        package_probe(destination)
+        artifacts = {p.relative_to(destination).as_posix(): digest(p)
+                     for folder in ('deploy', 'artifacts') for p in (destination / folder).rglob('*') if p.is_file()}
+        # Bind the installed application bytes to the release manifest as well as the wheel.
+        for site in (destination / '.venv/lib').glob('python*/site-packages'):
+            for package in (site / 'app', *site.glob('librus_calendar-*.dist-info')):
+                for path in package.rglob('*'):
+                    if path.is_file() and '__pycache__' not in path.parts:
+                        artifacts[path.relative_to(destination).as_posix()] = digest(path)
+        manifest = {'sha': sha, 'checks': ['offline_tests', 'source_privacy', 'package_probe'],
+                    'artifacts': artifacts, 'backup_policy': 'disabled'}
+        _, resources = package_contract(destination, manifest)
+        manifest['resources'] = list(resources)
+        (destination / 'release.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
 
 
 def current_release(home):
@@ -490,12 +498,12 @@ def activate(home, sha, *, migrate=False, no_sync=False):
     stop_sync_timer()
     worker = service_state('librus-sync.service')
     if worker.get('ActiveState') in {'active', 'activating', 'deactivating', 'reloading'}:
-        raise DeploymentError('Sync timer stopped; worker still running. Retry activation after it finishes.')
+        raise WriterBusy('Sync timer stopped; worker still running. Retry activation after it finishes.')
     from app.sync import sync_lock
     lock = sync_lock(config.state_path) if config.state_path.parent.is_dir() else nullcontext(True)
     with lock as acquired:
         if not acquired:
-            raise DeploymentError('Calendar worker busy, cannot switch releases.')
+            raise WriterBusy('Calendar worker busy, cannot switch releases.')
         check_manager_environment(home)
         if preflight_runtime_config(home) != config:
             raise DeploymentError('Runtime configuration changed during switch.')

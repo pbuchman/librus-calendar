@@ -41,3 +41,19 @@ requires an explicit request. Report missing evidence separately from outcomes.
 
 Codex: On the first request of a new chat, use `set_thread_title` to set a concise Polish title.
 Format: `[Librus] Kontekst • Temat` (max 65 characters). Preserve manually assigned titles.
+
+## Deployment requests
+
+An explicit deployment request, including one made while fixing a bug, authorizes
+the normal delivery steps through review, PR, green CI, merge, activation and
+verification. Do not ask again for these steps or for routine fixes and retries
+within scope. Keep the requested targets throughout the task.
+
+- DEV means only DEV. PROD means only PROD, directly, without a DEV prerequisite.
+- For both, deploy the same reviewed SHA to DEV first. Verify DEV before touching
+  PROD. Stop promotion on failure. A merge alone never requests a deployment.
+- Follow the [deployment skill](.agents/skills/librus-deployment/SKILL.md).
+  Preserve separate accounts, calendars and state. Wait for active writers and
+  reconcile uncertain writes before retrying. Report verified SHA and health per
+  target, and any remaining blockers. Keep new costs, access changes, destructive
+  operations and security-sensitive settings outside routine authorization.
