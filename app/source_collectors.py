@@ -774,10 +774,22 @@ def _checked_response(response,path):
     return response.text
 
 
-def _read(client, path):
+def _get_source_response(client, path):
     note_http_request('GET')
     reader = getattr(client, 'read_source', None)
-    response = reader(path) if reader is not None else client.follow(ORIGIN + path)
+    return reader(path) if reader is not None else client.follow(ORIGIN + path)
+
+
+def _read(client, path):
+    try:
+        response = _get_source_response(client, path)
+    except Exception as error:
+        if path != '/informacja':
+            raise
+        from requests.exceptions import Timeout
+        if not isinstance(error, (TimeoutError, Timeout)):
+            raise
+        response = _get_source_response(client, path)
     note_http_response(response, 'GET')
     return _checked_response(response, path)
 

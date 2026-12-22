@@ -611,6 +611,63 @@ class SourceCollectionTests(unittest.TestCase):
         self.assertTrue(all(set(post) == {'miesiac', 'rok', 'requestkey'} for post in client.posts))
         self.assertFalse(any('/przegladaj_oceny' in url for unused, url in client.calls))
 
+    def test_calendar_profile_timeout_retries_one_get_without_replaying_posts(self):
+        from requests.exceptions import ReadTimeout
+
+        for timeout in (TimeoutError, ReadTimeout):
+            for persistent in (False, True):
+                with self.subTest(timeout=timeout.__name__, persistent=persistent):
+                    client = FakeClient()
+                    original = client.follow
+                    profile_reads = []
+
+                    def follow(url):
+                        if url == ORIGIN + '/informacja' and client.month == 6:
+                            profile_reads.append(url)
+                            if persistent or len(profile_reads) == 1:
+                                raise timeout('Fictional provider delay')
+                        return original(url)
+
+                    client.follow = follow
+                    result = collect_sources(client, current=CURRENT)
+
+                    self.assertEqual(len(profile_reads), 2)
+                    self.assertEqual((client.year, client.month), (2028, 5))
+                    posts = [int(post['miesiac']) for post in client.posts]
+                    if persistent:
+                        self.assertEqual(result['status'], 'partial')
+                        self.assertEqual(result['complete_kinds'], ['announcement'])
+                        self.assertIn('Synthetic science lesson', [source['title'] for source in result['sources']])
+                        self.assertEqual(result['errors'], ['school_event_collection_failed'])
+                        self.assertEqual(posts, [4, 5, 6, 5])
+                    else:
+                        self.assertEqual(result['status'], 'ok')
+                        self.assertEqual(result['complete_kinds'], ['announcement', 'school_event', 'substitution'])
+                        self.assertEqual(posts, [4, 5, 6, 7, 5])
+
+    def test_calendar_profile_timeout_still_requires_matching_learner(self):
+        client = FakeClient()
+        original = client.follow
+        profile_reads = []
+
+        def follow(url):
+            response = original(url)
+            if url == ORIGIN + '/informacja' and client.month == 6:
+                profile_reads.append(url)
+                if len(profile_reads) == 1:
+                    raise TimeoutError('Fictional provider delay')
+                response.text = profile(name='Different Learner')
+            return response
+
+        client.follow = follow
+        result = collect_sources(client, current=CURRENT)
+
+        self.assertEqual(len(profile_reads), 2)
+        self.assertIsNone(result['learner'])
+        self.assertEqual(result['sources'], [])
+        self.assertEqual(result['errors'], ['learner_context_changed'])
+        self.assertEqual([int(post['miesiac']) for post in client.posts], [4, 5, 6, 5])
+
     def test_failed_navigation_restores_view_and_preserves_other_kind(self):
         client = FakeClient()
         client.fail_month = 6
@@ -700,6 +757,23 @@ class SourceCollectionTests(unittest.TestCase):
                 _read(client, '/ogloszenia')
             self.assertEqual(_read(client, '/ogloszenia'), html)
         self.assertEqual([call.args for call in request.call_args_list], [('GET', expected), ('GET', expected)])
+
+    def test_source_retry_is_limited_to_profile_get_timeouts(self):
+        from requests.exceptions import ConnectionError
+
+        client = object.__new__(LibrusClient)
+        learner_url = ORIGIN + '/informacja'
+        accepted = SimpleNamespace(status_code=200, is_redirect=False, url=learner_url, headers={}, text=profile())
+        with patch.object(client, 'request', side_effect=[TimeoutError(), accepted]) as request:
+            self.assertEqual(_read(client, '/informacja'), accepted.text)
+        self.assertEqual([call.args for call in request.call_args_list], [('GET', learner_url)] * 2)
+
+        for path, error in (('/informacja', ConnectionError()), ('/ogloszenia', TimeoutError())):
+            with self.subTest(path=path, error=type(error).__name__):
+                with patch.object(client, 'request', side_effect=error) as request:
+                    with self.assertRaises(type(error)):
+                        _read(client, path)
+                self.assertEqual([call.args for call in request.call_args_list], [('GET', ORIGIN + path)])
 
     def test_client_entrypoint_delegates_without_new_login(self):
         client = object.__new__(LibrusClient)
