@@ -786,8 +786,13 @@ def _read(client, path):
     except Exception as error:
         if path != '/informacja':
             raise
-        from requests.exceptions import Timeout
-        if not isinstance(error, (TimeoutError, Timeout)):
+        from requests.exceptions import ConnectionError, Timeout
+        from urllib3.exceptions import ReadTimeoutError
+
+        # Requests wraps timeouts while consuming the response body.
+        body_timed_out = (type(error) is ConnectionError and len(error.args) == 1
+                          and isinstance(error.args[0], ReadTimeoutError))
+        if not isinstance(error, (TimeoutError, Timeout)) and not body_timed_out:
             raise
         response = _get_source_response(client, path)
     note_http_response(response, 'GET')

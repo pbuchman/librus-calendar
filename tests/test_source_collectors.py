@@ -775,6 +775,37 @@ class SourceCollectionTests(unittest.TestCase):
                         _read(client, path)
                 self.assertEqual([call.args for call in request.call_args_list], [('GET', ORIGIN + path)])
 
+    def test_only_profile_get_retries_a_timeout_reading_the_response_body(self):
+        from requests import Response
+        from requests.exceptions import ConnectionError
+        from urllib3.exceptions import ReadTimeoutError
+
+        for path, html in (('/informacja', profile()), ('/ogloszenia', page(announcement()))):
+            with self.subTest(path=path):
+                client = object.__new__(LibrusClient)
+                url = ORIGIN + path
+
+                def timed_out_stream(*args, **kwargs):
+                    yield b'<html>'
+                    raise ReadTimeoutError(None, url, 'Fictional provider delay')
+
+                failed, accepted = Response(), Response()
+                for response in (failed, accepted):
+                    response.status_code = 200
+                    response.url = url
+                failed.raw = SimpleNamespace(stream=timed_out_stream)
+                accepted.raw = SimpleNamespace(stream=lambda *args, **kwargs: iter([html.encode()]))
+
+                with patch.object(client, 'session', create=True) as session:
+                    session.request.side_effect = [failed, accepted]
+                    if path == '/informacja':
+                        self.assertEqual(_read(client, path), html)
+                        self.assertEqual([call.args for call in session.request.call_args_list], [('GET', url)] * 2)
+                    else:
+                        with self.assertRaises(ConnectionError):
+                            _read(client, path)
+                        self.assertEqual([call.args for call in session.request.call_args_list], [('GET', url)])
+
     def test_client_entrypoint_delegates_without_new_login(self):
         client = object.__new__(LibrusClient)
         with patch('app.source_collectors.collect_sources', return_value={'status': 'ok'}) as collect:
