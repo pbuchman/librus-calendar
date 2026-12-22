@@ -784,16 +784,23 @@ def _read(client, path):
     try:
         response = _get_source_response(client, path)
     except Exception as error:
-        if path != '/informacja':
+        if path not in {'/rodzic/index', '/informacja'}:
             raise
-        from requests.exceptions import ConnectionError, Timeout
-        from urllib3.exceptions import ReadTimeoutError
+        from requests.exceptions import ConnectionError
 
-        # Requests wraps timeouts while consuming the response body.
-        body_timed_out = (type(error) is ConnectionError and len(error.args) == 1
-                          and isinstance(error.args[0], ReadTimeoutError))
-        if not isinstance(error, (TimeoutError, Timeout)) and not body_timed_out:
-            raise
+        if path == '/rodzic/index':
+            # Requests uses ConnectionError subclasses for TLS and proxy failures.
+            if not isinstance(error, ConnectionResetError) and type(error) is not ConnectionError:
+                raise
+        else:
+            from requests.exceptions import Timeout
+            from urllib3.exceptions import ReadTimeoutError
+
+            # Requests wraps timeouts while consuming the response body.
+            body_timed_out = (type(error) is ConnectionError and len(error.args) == 1
+                              and isinstance(error.args[0], ReadTimeoutError))
+            if not isinstance(error, (TimeoutError, Timeout)) and not body_timed_out:
+                raise
         response = _get_source_response(client, path)
     note_http_response(response, 'GET')
     return _checked_response(response, path)

@@ -582,6 +582,61 @@ class SourceCollectionTests(unittest.TestCase):
         self.assertEqual(result['sources'],[]);self.assertEqual(result['complete_kinds'],[])
         self.assertIn('source_session_invalid',result['errors'])
 
+    def test_parent_view_connection_failure_retries_once_before_collecting(self):
+        from requests.exceptions import ConnectionError
+
+        for error in (ConnectionResetError, ConnectionError):
+            for persistent in (False, True):
+                with self.subTest(error=error.__name__, persistent=persistent):
+                    client = FakeClient()
+                    original = client.follow
+                    parent_reads = []
+
+                    def follow(url):
+                        if url == ORIGIN + '/rodzic/index':
+                            parent_reads.append(url)
+                            if persistent or len(parent_reads) == 1:
+                                raise error('Fictional provider connection reset')
+                        return original(url)
+
+                    client.follow = follow
+                    result = collect_sources(client, current=CURRENT)
+
+                    if persistent:
+                        self.assertEqual(len(parent_reads), 2)
+                        self.assertIsNone(result['learner'])
+                        self.assertEqual(result['sources'], [])
+                        self.assertEqual(result['errors'], ['learner_collection_failed'])
+                        self.assertEqual(client.calls, [])
+                    else:
+                        self.assertEqual(len(parent_reads), 3)  # Initial read, retry and final recheck.
+                        self.assertEqual(result['status'], 'ok')
+                        self.assertEqual(result['learner']['name'], 'Example Learner')
+                        self.assertEqual([int(post['miesiac']) for post in client.posts], [4, 5, 6, 7, 5])
+
+    def test_parent_view_retry_still_requires_matching_learner_at_recheck(self):
+        client = FakeClient()
+        original = client.follow
+        parent_reads = []
+
+        def follow(url):
+            if url == ORIGIN + '/rodzic/index':
+                parent_reads.append(url)
+                if len(parent_reads) == 2:
+                    raise ConnectionResetError('Fictional provider connection reset')
+                if len(parent_reads) == 3:
+                    client.profiles = [profile(name='Different Learner')]
+            return original(url)
+
+        client.follow = follow
+        result = collect_sources(client, current=CURRENT)
+
+        self.assertEqual(len(parent_reads), 3)
+        self.assertIsNone(result['learner'])
+        self.assertEqual(result['sources'], [])
+        self.assertEqual(result['errors'], ['learner_context_changed'])
+        self.assertEqual([int(post['miesiac']) for post in client.posts], [4, 5, 6, 7, 5])
+
     def test_reuses_session_fixed_window_restores_month_and_never_fetches_media(self):
         client = FakeClient()
         result = collect_sources(client, current=CURRENT)
@@ -758,8 +813,9 @@ class SourceCollectionTests(unittest.TestCase):
             self.assertEqual(_read(client, '/ogloszenia'), html)
         self.assertEqual([call.args for call in request.call_args_list], [('GET', expected), ('GET', expected)])
 
-    def test_source_retry_is_limited_to_profile_get_timeouts(self):
+    def test_source_retry_does_not_repeat_other_failures(self):
         from requests.exceptions import ConnectionError
+        from requests.exceptions import HTTPError, ProxyError, SSLError
 
         client = object.__new__(LibrusClient)
         learner_url = ORIGIN + '/informacja'
@@ -768,7 +824,14 @@ class SourceCollectionTests(unittest.TestCase):
             self.assertEqual(_read(client, '/informacja'), accepted.text)
         self.assertEqual([call.args for call in request.call_args_list], [('GET', learner_url)] * 2)
 
-        for path, error in (('/informacja', ConnectionError()), ('/ogloszenia', TimeoutError())):
+        for path, error in (
+            ('/informacja', ConnectionError()),
+            ('/ogloszenia', TimeoutError()),
+            ('/ogloszenia', ConnectionResetError()),
+            ('/rodzic/index', SSLError()),
+            ('/rodzic/index', ProxyError()),
+            ('/rodzic/index', HTTPError()),
+        ):
             with self.subTest(path=path, error=type(error).__name__):
                 with patch.object(client, 'request', side_effect=error) as request:
                     with self.assertRaises(type(error)):
