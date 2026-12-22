@@ -14,7 +14,7 @@ import json
 
 import jsonschema
 
-from .runtime_contract import SCHEMAS, RuntimeFailure, normalize_event, event_fingerprint, validate_analysis_time
+from .runtime_contract import SCHEMAS, RuntimeFailure, budget_facts, normalize_event, event_fingerprint, validate_analysis_time
 from .core import (REVIEWED_CREATE_WITH_TARGET, WARSAW, agenda_action_fingerprint, digest,
                    normalize_proposal, utcnow)
 from .incidents import active as incidents_active, checkpoint as incident_checkpoint, emit, observe
@@ -48,7 +48,8 @@ SOURCE_METADATA = ('identity_basis', 'identity_ambiguous', 'event_start', 'event
 
 class AgendaContextOverflow(RuntimeFailure):
     def __init__(self, input_bytes, wire):
-        super().__init__('agenda_context_overflow')
+        super().__init__('agenda_context_overflow', sentry_facts=budget_facts(
+            'agenda_input', 'bytes', limit=MAX_INPUT_BYTES, requested=input_bytes))
         self.input_bytes = input_bytes
         self.input_limit_bytes = MAX_INPUT_BYTES
         self.section_bytes = _input_section_bytes(input_bytes, wire)
@@ -209,16 +210,18 @@ def assemble_agenda_snapshot(database, calendar_events, *, current=None, owner_e
             context = json.loads(settings.get('source_learner_context', '{}'))
             context.update(pinned_id=settings.get('source_learner_id'),
                            verified=settings.get('source_learner_verified') == 'true')
-            if not context.get('verified') or not context.get('id') or context['id'] != context['pinned_id']:
-                emit('planner', 'snapshot', 'learner_unverified', 'blocked', verified=context['verified'],
-                     learner_present=bool(context.get('id')), pin_matches=context.get('id') == context['pinned_id'])
-                raise RuntimeFailure('agenda_learner_unverified')
+            learner_facts = dict(learner_verified=context['verified'], learner_present=bool(context.get('id')),
+                                 learner_pin_matches=context.get('id') == context['pinned_id'])
+            if not all(learner_facts.values()):
+                emit('planner', 'snapshot', 'learner_unverified', 'blocked', verified=learner_facts['learner_verified'],
+                     learner_present=learner_facts['learner_present'], pin_matches=learner_facts['learner_pin_matches'])
+                raise RuntimeFailure('agenda_learner_unverified', sentry_facts=learner_facts)
             sources = []
             authority = collection_authority(db)
             for position, row in enumerate(rows('sources'), 1):
                 if row['learner_id'] != context['id']:
                     emit('planner', 'snapshot', 'learner_mismatch', 'blocked', source_position=position)
-                    raise RuntimeFailure('agenda_learner_mismatch')
+                    raise RuntimeFailure('agenda_learner_mismatch', sentry_facts={**learner_facts, 'learner_source_matches': False})
                 payload = json.loads(row['payload'])
                 # Every row was checked against the verified snapshot learner;
                 # repeating that same ID on each source adds no information.

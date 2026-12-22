@@ -8,8 +8,10 @@ import json
 import re
 from urllib.parse import quote, urlencode, urlsplit
 
+from .google_oauth import GoogleOAuthError
 from .runtime_contract import (
-    RuntimeFailure, event_fingerprint, external_attendees, marker_present, normalize_event, operation_result,
+    RuntimeFailure, event_fingerprint, external_attendees, marker_present, normalize_event,
+    notify_calendar_failure, operation_result,
 )
 
 _HOST = "www.googleapis.com"
@@ -23,6 +25,27 @@ _FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
 _WRITABLE = {"summary", "description", "location", "start", "end", "reminders"}
 _REQUIRED = _WRITABLE - {"location"}
 from .reminder_schedule import SUMMARY_ORIGIN, owned_reminder_change, stale_alarm, valid_summary
+
+GOOGLE_REASONS = frozenset({
+    'authError', 'forbidden', 'insufficientPermissions', 'accessNotConfigured', 'rateLimitExceeded',
+    'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded', 'notFound', 'deleted', 'backendError',
+    'internalError', 'serviceUnavailable', 'badRequest',
+})
+AUTH_REASONS = frozenset({
+    'token_supplier_failed', 'invalid_access_token', 'account_profile_unverified', 'google_binding_changed',
+    'google_binding_unavailable', 'google_private_grant_unavailable', 'google_private_grant_directory_required',
+    'google_connection_failed', 'google_access_unavailable', 'google_token_invalid', 'google_scope_missing',
+    'google_scope_mismatch',
+})
+
+
+def _calendar_facts(operation, cause, *, status=None, reason=None):
+    facts = {'provider': 'google_calendar', 'calendar_operation': operation, 'calendar_cause': cause}
+    if type(status) is int and 100 <= status <= 599:
+        facts['http_status'] = status
+    if reason in GOOGLE_REASONS:
+        facts['provider_reason'] = reason
+    return facts
 
 
 @dataclass(frozen=True)
@@ -54,7 +77,7 @@ def _send(method, url, headers, body, timeout):
         connection.close()
 
 
-def _json(response):
+def _json(response, *, operation=None):
     def exact(pairs):
         values = dict(pairs)
         if len(values) != len(pairs):
@@ -68,7 +91,8 @@ def _json(response):
             raise ValueError()
         return value
     except (ValueError, TypeError, RecursionError):
-        raise RuntimeFailure("calendar_result_unreadable") from None
+        facts = _calendar_facts(operation, 'response', status=response.status) if operation is not None else None
+        raise RuntimeFailure("calendar_result_unreadable", sentry_facts=facts) from None
 
 
 def _error_reason(response):
@@ -79,6 +103,12 @@ def _error_reason(response):
         return next(iter(reasons)) if len(reasons) == 1 else None
     except RuntimeFailure:
         return None
+
+
+def _observe_write_response(action, code, response, *, possible_write=False):
+    reason = _error_reason(response) if len(response.body) <= 8192 else None
+    facts = _calendar_facts(action, 'provider', status=response.status, reason=reason)
+    notify_calendar_failure(RuntimeFailure(code, possible_write=possible_write, sentry_facts=facts))
 
 
 def _id(value):
@@ -146,66 +176,78 @@ class GoogleCalendarReader:
         self._events = f"/calendars/{segment}/events"
         self._binding = "/users/" + f"me/calendarList/{segment}"
 
-    def _token(self, *, verify_bound=True):
+    def _token(self, operation, *, verify_bound=True):
         try:
             token = self._supplier()
-            if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+\-/=]{1,8192}", token):
-                raise ValueError()
-        except Exception:
-            raise RuntimeFailure("calendar_authorization_unavailable") from None
+        except Exception as error:
+            reason = error.args[0] if type(error) is GoogleOAuthError and len(error.args) == 1 else None
+            facts = _calendar_facts(operation, 'authorization')
+            facts['authorization_reason'] = reason if type(reason) is str and reason in AUTH_REASONS else 'token_supplier_failed'
+            raise RuntimeFailure("calendar_authorization_unavailable", sentry_facts=facts) from None
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+\-/=]{1,8192}", token):
+            facts = _calendar_facts(operation, 'authorization')
+            facts['authorization_reason'] = 'invalid_access_token'
+            raise RuntimeFailure("calendar_authorization_unavailable", sentry_facts=facts)
         if verify_bound and (self._required_role is not None or self._require_secondary):
             self._verify_target(token)
         return token
 
-    def _get(self, path, token, params=None):
+    def _get(self, path, token, params=None, *, operation):
         url = _BASE + path + ("?" + urlencode(params) if params else "")
         try:
             response = self._transport("GET", url, {"Authorization": "Bearer " + token, "Accept": "application/json"}, None, self._timeout)
-            if not isinstance(response, HttpResponse) or type(response.status) is not int or type(response.body) is not bytes or len(response.body) > _MAX_BODY:
-                raise ValueError()
-            return response
-        except Exception:
-            raise RuntimeFailure("calendar_transport_unavailable", retryable_probe=True) from None
+            if isinstance(response, HttpResponse) and type(response.status) is int and type(response.body) is bytes and len(response.body) <= _MAX_BODY:
+                return response
+        except Exception as error:
+            cause = 'timeout' if isinstance(error, TimeoutError) else 'transport'
+            raise RuntimeFailure("calendar_transport_unavailable", retryable_probe=True,
+                                 sentry_facts=_calendar_facts(operation, cause)) from None
+        status = response.status if type(response) is HttpResponse else None
+        raise RuntimeFailure("calendar_transport_unavailable", retryable_probe=True,
+                             sentry_facts=_calendar_facts(operation, 'response', status=status))
 
-    def _expect(self, response):
+    def _expect(self, response, operation):
         if response.status == 200:
-            return _json(response)
+            return _json(response, operation=operation)
         reason = _error_reason(response)
+        facts = _calendar_facts(operation, 'provider', status=response.status, reason=reason)
         if response.status == 429 or (response.status == 403 and reason in {"rateLimitExceeded","userRateLimitExceeded","quotaExceeded"}):
-            raise RuntimeFailure("calendar_rate_limited", retryable_probe=True)
+            raise RuntimeFailure("calendar_rate_limited", retryable_probe=True, sentry_facts=facts)
         if response.status in (401,403):
-            raise RuntimeFailure("calendar_permission_denied")
+            raise RuntimeFailure("calendar_permission_denied", sentry_facts={**facts, 'calendar_cause': 'authorization'})
         if 500 <= response.status <= 599:
-            raise RuntimeFailure("calendar_provider_unavailable", retryable_probe=True)
-        raise RuntimeFailure("calendar_result_unreadable")
+            raise RuntimeFailure("calendar_provider_unavailable", retryable_probe=True, sentry_facts=facts)
+        raise RuntimeFailure("calendar_result_unreadable", sentry_facts=facts)
 
     def verify_target(self):
-        return self._verify_target(self._token(verify_bound=False))
+        return self._verify_target(self._token('verify_target', verify_bound=False))
 
     def probe(self):
         return self.verify_target()
 
     def _verify_target(self, token):
-        row = self._expect(self._get(self._binding, token))
+        operation = 'verify_target'
+        row = self._expect(self._get(self._binding, token, operation=operation), operation)
         if (row.get("id") != self.calendar_id or row.get("deleted") is True or row.get("accessRole") not in ("owner","writer")
                 or self._require_secondary and row.get("primary", False) is not False
                 or self._required_role is not None and row.get("accessRole") != self._required_role
                 or self._required_owner is not None and row.get("dataOwner", "") != self._required_owner):
-            raise RuntimeFailure("calendar_binding_unverified")
+            raise RuntimeFailure("calendar_binding_unverified", sentry_facts=_calendar_facts(operation, 'binding', status=200))
         return {"calendar_id": self.calendar_id, "access_role": row["accessRole"],
                 "time_zone": row.get("timeZone")}
 
     def _lookup(self, event_id, token):
+        operation = 'read_event'
         if not _id(event_id):
             raise RuntimeFailure("calendar_event_id_invalid")
-        response = self._get(self._events + "/" + quote(event_id, safe=""), token)
+        response = self._get(self._events + "/" + quote(event_id, safe=""), token, operation=operation)
         if response.status in (404,410) and (response.status, _error_reason(response)) in ((404,"notFound"),(410,"deleted")):
             # 404 without a same-principal positive target probe is not absence.
             self._verify_target(token)
             return None
-        row = self._expect(response)
+        row = self._expect(response, operation)
         if row.get("id") != event_id:
-            raise RuntimeFailure("calendar_event_id_mismatch")
+            raise RuntimeFailure("calendar_event_id_mismatch", sentry_facts=_calendar_facts(operation, 'response', status=200))
         if row.get("status") == "cancelled":
             return row
         try:
@@ -218,11 +260,11 @@ class GoogleCalendarReader:
             # No fields are backfilled from the journal's expected projection.
             event_fingerprint(row, owner_email=self.owner_email)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-            raise RuntimeFailure("calendar_result_unreadable") from None
+            raise RuntimeFailure("calendar_result_unreadable", sentry_facts=_calendar_facts(operation, 'response', status=200)) from None
         return row
 
     def read_event(self, event_id, expected_event=None):
-        event = self._lookup(event_id, self._token())
+        event = self._lookup(event_id, self._token('read_event'))
         if event is None:
             raise RuntimeFailure("calendar_event_not_found")
         return event
@@ -232,10 +274,11 @@ class GoogleCalendarReader:
             raise RuntimeFailure("agenda_calendar_snapshot_invalid")
         if not expected_events:
             return {}
-        token = self._token()
+        token = self._token('read_event')
         return {eid: self._lookup(eid, token) for eid in expected_events}
 
     def _list(self, query, token, *, max_pages):
+        operation = 'list_events'
         visited = set()
         seen = set()
         next_page = None
@@ -245,7 +288,7 @@ class GoogleCalendarReader:
                 args["q"] = query
             if next_page:
                 args["pageToken"] = next_page
-            row = self._expect(self._get(self._events, token, args))
+            row = self._expect(self._get(self._events, token, args, operation=operation), operation)
             if not isinstance(row.get("items"), list):
                 raise RuntimeFailure("calendar_discovery_incomplete")
             for event in row["items"]:
@@ -275,7 +318,7 @@ class GoogleCalendarReader:
         return matches
 
     def discover_events(self):
-        token = self._token()
+        token = self._token('list_events')
         self._verify_target(token)
         found = {}
         for term in ("librus-calendar:", "Źródło: Librus"):
@@ -468,10 +511,11 @@ class GoogleCalendarReader:
         try:
             self._validate(operation)
         except RuntimeFailure as exc:
+            notify_calendar_failure(exc)
             return self._result("failed", error=exc.code)
         eid = operation.get("event_id")
         try:
-            token = self._token()
+            token = self._token(operation['action'])
             if operation["action"] == "create":
                 return self._create_state(operation, token) or self._result("unknown", error="write_not_reconciled")
             current = self._lookup(eid, token)
@@ -486,8 +530,11 @@ class GoogleCalendarReader:
                 return self._reconciled(current)
             return self._result("unknown", event_id=eid, error="write_not_reconciled")
         except RuntimeFailure as exc:
+            notify_calendar_failure(exc)
             return self._result("unknown", event_id=eid, error=exc.code)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            notify_calendar_failure(RuntimeFailure('calendar_result_unreadable',
+                                                  sentry_facts=_calendar_facts(operation['action'], 'response')))
             return self._result("unknown", event_id=eid, error="calendar_result_unreadable")
 
 
@@ -515,14 +562,19 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                 raise RuntimeFailure("calendar_request_too_large")
         if etag:
             headers["If-Match"] = etag
+        operation = {'POST': 'create', 'PATCH': 'update', 'DELETE': 'cancel'}[method]
         try:
             response = self._transport(method, _BASE + self._events + suffix + "?sendUpdates=none",
                                        headers, body, self._timeout)
-            if not isinstance(response,HttpResponse) or type(response.status) is not int or type(response.body) is not bytes or len(response.body) > _MAX_BODY:
-                raise ValueError()
-        except Exception:
-            raise RuntimeFailure("calendar_dispatch_uncertain", possible_write=True) from None
-        return response
+            if isinstance(response, HttpResponse) and type(response.status) is int and type(response.body) is bytes and len(response.body) <= _MAX_BODY:
+                return response
+        except Exception as error:
+            cause = 'timeout' if isinstance(error, TimeoutError) else 'transport'
+            raise RuntimeFailure("calendar_dispatch_uncertain", possible_write=True,
+                                 sentry_facts=_calendar_facts(operation, cause)) from None
+        status = response.status if type(response) is HttpResponse else None
+        raise RuntimeFailure("calendar_dispatch_uncertain", possible_write=True,
+                             sentry_facts=_calendar_facts(operation, 'response', status=status))
 
     def _owned_before(self, operation, current):
         return (self._prior_owned(operation) and self._compatible(current)
@@ -542,13 +594,14 @@ class GoogleCalendarWriter(GoogleCalendarReader):
         try:
             self._validate(operation, applying=True)
         except RuntimeFailure as exc:
+            notify_calendar_failure(exc)
             return self._result("failed", error=exc.code)
         action = operation["action"]
         observed = operation.get("event_id")
         target = observed or operation.get("planned_event_id")
         dispatched = False
         try:
-            token = self._token()
+            token = self._token(action)
             desired = deepcopy(operation["event"])
             if action == "create":
                 known = self._create_state(operation, token)
@@ -624,11 +677,13 @@ class GoogleCalendarWriter(GoogleCalendarReader):
             if response.status in (404,410):
                 return self._result("review", event_id=observed, error="event_deleted_or_unavailable")
             if response.status in (400,401,403,413,429):
+                _observe_write_response(action, 'calendar_write_rejected', response)
                 return self._result("failed", event_id=observed, error="calendar_write_rejected")
             dispatched = True
             if response.status not in ((204,) if action == "cancel" else (200,201)):
+                _observe_write_response(action, 'calendar_dispatch_uncertain', response, possible_write=True)
                 return self._result("unknown", event_id=observed, error="calendar_dispatch_uncertain")
-            if action != "cancel" and _json(response).get("id") != target:
+            if action != "cancel" and _json(response, operation=action).get("id") != target:
                 return self._result("unknown", event_id=observed, error="calendar_event_id_mismatch")
             after = self._lookup(target, token)
             if action == "cancel":
@@ -644,8 +699,11 @@ class GoogleCalendarWriter(GoogleCalendarReader):
                     return self._result("review",event=after,error="write_verification_mismatch")
             return self._result("unknown", event_id=observed, error="write_verification_mismatch")
         except RuntimeFailure as exc:
+            notify_calendar_failure(exc, possible_write=dispatched)
             return self._result("unknown" if dispatched or exc.possible_write else "failed", event_id=observed, error=exc.code)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            notify_calendar_failure(RuntimeFailure('calendar_result_unreadable', possible_write=dispatched,
+                                                  sentry_facts=_calendar_facts(action, 'response')))
             return self._result("unknown" if dispatched else "failed", event_id=observed, error="calendar_result_unreadable")
 
     def execute(self, operation):

@@ -15,7 +15,8 @@ import httpx
 
 from app.cli import main
 from app.google_oauth import CalendarPanel, GoogleOAuthError
-from app.sentrybox import load_reporter
+from app.sentrybox import SAFE_CODES, load_reporter
+from app.runtime_contract import RuntimeFailure
 from app.sync import sync_lock
 from app.web import create_app
 from test_support import TEST_CONFIG
@@ -117,7 +118,7 @@ class SentryBoxTests(unittest.TestCase):
         self.assertEqual(panel['fingerprint'], panel_again['fingerprint'])
         self.assertNotEqual(panel['event_id'], panel_again['event_id'])
         info, = panel['exception']['values']
-        self.assertEqual((info['type'], info['value']), ('RuntimeError', 'unhandled_exception'))
+        self.assertEqual((info['type'], info['value']), ('RuntimeError', panel['title']))
         for frame in info['stacktrace']['frames']:
             self.assertEqual(set(frame), {'filename', 'lineno', 'in_app'})
             self.assertEqual(frame['filename'], 'app/web.py')
@@ -187,7 +188,8 @@ class SentryBoxTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, output.getvalue())
         request, = self.requests
         event = self.event(request)
-        self.assertEqual(event['tags'], {'component': 'sync', 'code': 'missing_private_file', 'stage': 'credentials'})
+        self.assertEqual(event['tags'], {'component': 'sync', 'code': 'missing_private_file', 'stage': 'credentials',
+                                         'status': 'failed', 'impact': 'librus_login'})
         self.assertEqual(event['extra'], {'request_id': result['run_id']})
         self.assertEqual(event['exception']['values'][0]['type'], 'FileNotFoundError')
 
@@ -217,7 +219,8 @@ class SentryBoxTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['error_code'], 'discovery_incomplete')
         request, = self.requests
         event = self.event(request)
-        self.assertEqual(event['tags'], {'component': 'sync', 'code': 'agenda_collection_incomplete', 'stage': 'fetch'})
+        self.assertEqual(event['tags'], {'component': 'sync', 'code': 'agenda_collection_incomplete', 'stage': 'fetch',
+                                         'status': 'partial', 'impact': 'none'})
 
     def test_backlog_only_is_ignored_even_when_other_partials_are_reported(self):
         reporter = self.enable()
@@ -238,3 +241,96 @@ class SentryBoxTests(unittest.TestCase):
         self.assertEqual([event['tags']['code'] for event in events], ['operation_failed', 'operations_unknown',
                          'analysis_failed', 'agenda_collection_incomplete', 'fetch_failed', 'sync_timeout', 'operation_failed'])
         self.assertNotIn('extra', events[-1])
+
+    def test_every_code_reaches_the_wire_with_guidance_and_stable_grouping(self):
+        reporter = self.enable()
+        for code in sorted(SAFE_CODES):
+            with self.subTest(code=code):
+                reporter.capture('sync', code, stage='worker')
+                event = self.event(self.requests[-1])
+                self.assertNotEqual(event['title'], code)
+                self.assertNotEqual(event['message'], event['title'])
+                self.assertIn('SYNC / worker', event['message'])
+                self.assertEqual(event['fingerprint'], ['librus-calendar', 'sync', code, 'worker'])
+
+    def test_budget_facts_are_filtered_and_do_not_fragment_issues(self):
+        reporter = self.enable()
+        code = 'planner_budget_exhausted'
+        for used in (300_000, 400_000):
+            reporter.observe_sync_failure(RuntimeFailure(code, sentry_facts={
+                'budget_scope': 'day', 'budget_unit': 'microusd', 'budget_used': used,
+                'budget_limit': 500_000, 'budget_requested': 250_000, 'budget_reset': 'next_utc_day',
+                'provider_reason': PRIVATE, 'learner_present': PRIVATE, 'http_status': PRIVATE, PRIVATE: PRIVATE}))
+            reporter.capture_sync({'status': 'partial', 'error_code': code, 'calendar_writes': 0,
+                                   'state': {'operations_unknown': 1}}, stage='analysis', impact={'planner'})
+        first, second = map(self.event, self.requests)
+        self.assertIn('Budget remaining: USD 0.200000', first['message'])
+        self.assertIn('Budget remaining: USD 0.100000', second['message'])
+        self.assertIn('Verify the Calendar outcome', first['message'])
+        self.assertEqual(first['fingerprint'], second['fingerprint'])
+        self.assertEqual(first['tags']['budget_scope'], 'day')
+
+    def test_login_classification_and_collection_evidence_survive_without_payloads(self):
+        from app.source_incidents import classified
+        reporter = self.enable()
+        reporter.observe_sync_failure(classified(ValueError(PRIVATE), 'json_decode_failed', actual=PRIVATE))
+        reporter.capture_sync({'status': 'failed', 'error_code': 'login_failed'}, stage='login')
+        reporter.capture_sync({'status': 'partial', 'error_code': 'agenda_collection_incomplete',
+                               'calendar_writes': 2, 'agenda': {'model_calls': 1, 'plan_id': PRIVATE}},
+                              stage='analysis', collection={
+                                  'coverage': {'school_event': {'complete': 11, 'partial': 2, 'skipped': 0,
+                                                                'list_complete': True}},
+                                  'gaps': [{'kind': 'school_event', 'source_id': PRIVATE, 'code': PRIVATE,
+                                            'blocking': True}]})
+        login, partial = map(self.event, self.requests)
+        self.assertIn('json decode failed', login['title'])
+        self.assertNotIn('exception', partial)
+        self.assertIn('School event: complete=11', partial['message'])
+        self.assertIn('Gaps blocking: 1', partial['message'])
+        self.assertIn('Confirmed calendar writes: 2', partial['message'])
+
+    def test_calendar_rejection_reaches_reporter_through_sync_without_changing_journal_result(self):
+        from app.core import AppStore
+        from app.google_calendar import GoogleCalendarWriter
+        from app.sync import SyncController
+        from test_google_calendar import CALENDAR, OWNER as CALENDAR_OWNER, TOKEN, Wire, operation
+        from test_sync import FakeClient, FakeRuntime, NOW
+
+        wire = Wire()
+        wire.on_write = lambda *_: (429, {'error': {'code': 429, 'message': PRIVATE}})
+        writer = GoogleCalendarWriter(CALENDAR, CALENDAR_OWNER, lambda: TOKEN, transport=wire.send)
+        runtime = FakeRuntime()
+        runtime.execute = lambda _: writer.apply(operation())
+        reporter = self.enable()
+        store = AppStore(self.directory / 'state.sqlite3', config=TEST_CONFIG)
+        self.addCleanup(store.close)
+        store.set_writes_paused(False)
+        controller = SyncController(store, FakeClient(count=1), runtime, failure_observer=reporter.observe_sync_failure)
+        result = controller.run(current=NOW)
+        self.assertEqual(result['error_code'], 'operations_pending')
+        reporter.capture_sync(result, stage=controller.stage, impact=controller.impact, collection=controller.collection)
+        event = self.event(self.requests[-1])
+        self.assertEqual(event['tags']['http_status'], '429')
+        self.assertEqual(event['tags']['calendar_operation'], 'create')
+        self.assertEqual(event['tags']['code'], 'operation_failed')
+        self.assertNotIn('exception', event)
+
+    def test_provider_diagnostic_is_closed_and_does_not_replace_primary_failure(self):
+        from app.responses_planner import _ResponseFailure
+        reporter = self.enable()
+        reporter.observe_sync_failure(TimeoutError(PRIVATE), stage='fetch')
+        reporter.observe_sync_failure(_ResponseFailure('schema', 'required', schema_path=['items', '*', 'title']))
+        reporter.capture_sync({'status': 'partial', 'error_code': 'planner_response_invalid'}, stage='analysis')
+        event = self.event(self.requests[-1])
+        self.assertIn('Schema path: items.*.title', event['message'])
+        self.assertIn('Response check: required', event['message'])
+        self.assertNotIn('timeout', event['message'])
+
+    def test_multiple_failures_only_describe_the_selected_write(self):
+        reporter = self.enable()
+        reporter.observe_sync_failure(RuntimeFailure('calendar_write_rejected', sentry_facts={
+            'http_status': 429, 'calendar_operation': 'create'}), stage='write')
+        reporter.capture_sync({'status': 'partial', 'error_code': 'calendar_event_id_mismatch'}, stage='write')
+        event = self.event(self.requests[-1])
+        self.assertNotIn('http_status', event['tags'])
+        self.assertNotIn('429', event['message'])

@@ -1,6 +1,8 @@
 """Provider-neutral planner validation and stable Calendar journal projection."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import copy
 from datetime import date, datetime, timezone
 import hashlib
@@ -12,16 +14,51 @@ from zoneinfo import ZoneInfo
 
 SCHEMAS = Path(__file__).with_name("schemas")
 ZONE = ZoneInfo("Europe/Warsaw")
+_calendar_failure_observer = ContextVar('calendar_failure_observer', default=None)
 
 
 class RuntimeFailure(RuntimeError):
     """Sanitized failure whose text never contains a teacher message or token."""
 
-    def __init__(self, code, *, possible_write=False, retryable_probe=False):
+    def __init__(self, code, *, possible_write=False, retryable_probe=False, sentry_facts=None):
         super().__init__(code)
         self.code = code
         self.possible_write = possible_write
         self.retryable_probe = retryable_probe
+        self.sentry_facts = dict(sentry_facts or {})
+
+
+@contextmanager
+def observe_calendar_failure(observer):
+    """Observe failures translated into results during one Calendar dispatch."""
+    token = _calendar_failure_observer.set(observer)
+    try:
+        yield
+    finally:
+        _calendar_failure_observer.reset(token)
+
+
+def notify_calendar_failure(error, *, possible_write=False):
+    observer = _calendar_failure_observer.get()
+    if observer is None:
+        return
+    try:
+        # A fresh exception contains the safe facts without a traceback or the
+        # original exception's implicit context from the transport.
+        observer(RuntimeFailure(error.code, possible_write=possible_write or error.possible_write,
+                                retryable_probe=error.retryable_probe, sentry_facts=error.sentry_facts))
+    except Exception:
+        pass  # Diagnostics cannot change the operation's outcome.
+
+
+def budget_facts(scope, unit, *, limit, requested, used=None, reset=None):
+    facts = {'budget_scope': scope, 'budget_unit': unit}
+    amounts = {'budget_limit': limit, 'budget_requested': requested, 'budget_used': used}
+    facts.update({key: value for key, value in amounts.items()
+                  if type(value) is int and 0 <= value <= 1_000_000_000})
+    if reset is not None:
+        facts['budget_reset'] = reset
+    return facts
 
 
 def marker_present(description, marker):

@@ -12,6 +12,7 @@ from pathlib import Path
 from .core import AppStore, WARSAW, analysis_metadata, as_datetime, digest, utcnow
 from . import activity, incidents
 from .health_state import ERROR_CODES, error_code, collection_attempt
+from .runtime_contract import observe_calendar_failure
 
 DISCOVERY_CURSOR_VERSION = '3'
 
@@ -158,6 +159,8 @@ class SyncController:
                                        expected='array_of_objects', actual=actual, limit=page_size)
                         raise DiscoveryParsingError('Unexpected inbox page schema.')
             except Exception as error:
+                if self.failure_observer is not None:
+                    self.failure_observer(error, stage='discovery')
                 result.update(status='partial', error_code=error_code(error, 'discovery'), error_stage='discovery')
                 incidents.emit('sync', 'message_page', result['error_code'], 'rejected', page=number, limit=page_size, offset=offset)
                 self.message_gaps.append(dict(kind='message', source_id='', code=result['error_code'],
@@ -299,6 +302,8 @@ class SyncController:
                 batch = self.client.collect_sources(current=current, past_days=30, future_days=60)
             return self.store.ingest_sources(batch, current)
         except Exception as error:
+            if self.failure_observer is not None:
+                self.failure_observer(error, stage='collection')
             stamp = utcnow()
             from .source_store import KINDS
             from .health_state import SOURCE_ERROR_CODES
@@ -504,6 +509,8 @@ class SyncController:
                 if unread_probe is None and snippet is not None and not snippet.get('readDate'):
                     unread_probe = {'message_id': message_id, 'before_read_date': snippet.get('readDate'), 'detail_read_date': data.get('read_date_returned')}
             except Exception as error:
+                if self.failure_observer is not None:
+                    self.failure_observer(error, stage='fetch')
                 self.store.fail_message(message_id, 'fetch', safe_error(error))
                 result['fetch_failures'] += 1
                 code = error_code(error, 'fetch')
@@ -587,11 +594,17 @@ class SyncController:
             # dispatching a write. Wire-level evidence belongs to the runtime.
             fields = dict(action=operation_action(operation), position=position, dispatch_mode=mode)
             incidents.checkpoint('planner', 'dispatch')
+            def observe(error):
+                if self.failure_observer is not None:
+                    self.failure_observer(error, stage='reconcile' if mode == 'read_only' else 'write')
+
             try:
                 reconcile = getattr(self.runtime, 'reconcile', None)
-                outcome = (reconcile(operation) if mode == 'read_only' and reconcile is not None
-                           else self.runtime.execute(operation))
+                with observe_calendar_failure(observe):
+                    outcome = (reconcile(operation) if mode == 'read_only' and reconcile is not None
+                               else self.runtime.execute(operation))
             except Exception as error:
+                observe(error)
                 incidents.emit('planner', 'dispatch', 'runtime_exception', 'unknown',
                                error_code=incident_error_code(error), **fields)
                 return {'status': 'unknown', 'error': fallback}

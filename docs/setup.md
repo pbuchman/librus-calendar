@@ -53,6 +53,8 @@ Start the web service with this file in place. Each ordinary sync process reads 
 
 Reports cover unhandled panel and API errors, sync launch errors, Google OAuth grant persistence failures, and failed, interrupted or technically incomplete syncs. They contain structural error categories and stages, route templates, the installed release, limited application stack frames when available, and the random local sync run ID under `request_id`. Request data, exception messages, school and Calendar content, and credentials are excluded. Backlog alone, dry runs, demos and administrative commands do not report. An unavailable collector produces only a generic warning. Each event gets one short HTTPS delivery attempt with redirects disabled. The sync event is sent after the local worker releases its lock.
 
+Each allowed code has a human-readable title and a suggested check. The message includes available evidence such as HTTP status, failure category, budget window and reservation, learner checks, collection coverage, blocking gaps, and confirmed writes. An unknown outcome requires read-only reconciliation before any write retry. A scheduled check does not guarantee replay. Search by the stable code and stage or use the request ID with `sync-diagnostics --run`. Only approved categories, flags, and bounded counters enter diagnostics. Grouping excludes per-run facts.
+
 ## Validate before enabling writes
 
 After preparing the reviewed package as described below, select its installed interpreter. Use `-I` for every installed runtime command so the current directory, inherited `PYTHONPATH` and user site cannot override release code:

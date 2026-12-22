@@ -18,6 +18,8 @@ from .incidents import _release
 from .protected_files import read_protected_bytes
 from .responses_planner import strict_json
 from .runtime_contract import RuntimeFailure
+from .sentry_details import describe, failure_facts
+from .sentry_sync import sync_facts
 
 
 LOG = logging.getLogger(__name__)
@@ -95,16 +97,41 @@ class Reporter:
         self._endpoint = endpoint
         self._auth = f'Sentry sentry_version=7, sentry_key={key}'
         self._environment = environment
-        self._sync_failure = None
+        self._failures = {}
 
-    def observe_sync_failure(self, error):
+    def observe_sync_failure(self, error, *, stage=None):
         # The worker may hold the sync lock here. Retain structural detail only.
         try:
-            self._sync_failure = _exception(error)
+            # Handled failures historically have no exception. Adding a type
+            # would split their existing issue groups in SentryBox.
+            key = stage
+            if stage == 'write':
+                code = getattr(error, 'code', None)
+                if code in ERROR_CODES:
+                    key = ('write', code)
+                elif isinstance(error, RuntimeFailure) and not error.possible_write:
+                    key = ('write', 'operation_failed')
+                else:
+                    key = ('write', 'operations_unknown')
+            self._failures[key] = (_exception(error) if stage is None else None, failure_facts(error))
         except Exception:
-            self._sync_failure = None
+            LOG.warning('sentrybox_diagnostic_unavailable')
 
-    def capture(self, component, code, *, stage, route=None, error=None, run_id=None):
+    def _sync_details(self, code, stage):
+        # A nonfatal fetch or write can precede a different terminal failure.
+        failures, self._failures = self._failures, {}
+        if None in failures:
+            return failures[None]
+        if code == 'operations_unknown':
+            return failures.get(('write', code)) or failures.get('reconcile', (None, {}))
+        if stage == 'write':
+            return failures.get(('write', code), (None, {}))
+        if code == 'agenda_learner_unverified':
+            return failures.get('collection', (None, {'learner_verified': False}))
+        return failures.get(stage, (None, {}))
+
+    def capture(self, component, code, *, stage, route=None, error=None, run_id=None,
+                result=None, collection=None, impact=()):
         try:
             if component not in ('web', 'api', 'sync') or code not in SAFE_CODES or stage not in SAFE_STAGES:
                 return
@@ -112,15 +139,28 @@ class Reporter:
             tags = {'component': component, 'code': code, 'stage': stage}
             if route is not None:
                 tags['route'] = route  # Trusted route declarations only.
-            event = {'event_id': event_id, 'timestamp': datetime.now(timezone.utc).isoformat(),
-                     'platform': 'python', 'level': 'error', 'message': code, 'release': _release(),
-                     'environment': self._environment, 'server_name': f'librus-{component}', 'tags': tags,
-                     'fingerprint': ['librus-calendar', *tags.values()]}
-            details = self._sync_failure if component == 'sync' else None
+            # Keep grouping independent of counts, guidance, and per-run identifiers.
+            fingerprint = ['librus-calendar', *tags.values()]
+            details, facts = None, {}
             if error is not None:
-                details = _exception(error)
+                details, facts = _exception(error), failure_facts(error)
+            elif component == 'sync':
+                details, facts = self._sync_details(code, stage)
+            if result is not None:
+                facts = {**facts, **sync_facts(result, collection, impact=impact)}
+            title, message = describe(code, tags, facts)
+            # Keep high-cardinality counts in the message, outside search facets.
+            for key in ('status', 'impact', 'reason', 'http_status', 'provider', 'provider_reason',
+                        'calendar_operation', 'calendar_cause', 'authorization_reason', 'budget_scope'):
+                if key in facts:
+                    tag = 'calendar_access_reason' if key == 'authorization_reason' else key
+                    tags[tag] = str(facts[key])
+            event = {'event_id': event_id, 'timestamp': datetime.now(timezone.utc).isoformat(),
+                     'platform': 'python', 'level': 'error', 'title': title, 'message': message, 'release': _release(),
+                     'environment': self._environment, 'server_name': f'librus-{component}', 'tags': tags,
+                     'fingerprint': fingerprint}
             if details is not None:
-                event['exception'] = {'values': [{**details, 'value': code}]}
+                event['exception'] = {'values': [{**details, 'value': title}]}
             if isinstance(run_id, str) and re.fullmatch(r'[0-9a-f]{32}', run_id):
                 event['extra'] = {'request_id': run_id}
             body = _wire(event)
@@ -133,7 +173,7 @@ class Reporter:
         except Exception:
             LOG.warning('sentrybox_delivery_unavailable')
 
-    def capture_sync(self, result, *, stage=None, impacted=False):
+    def capture_sync(self, result, *, stage=None, impacted=False, collection=None, impact=()):
         status = result.get('status')
         if status not in ('failed', 'interrupted', 'partial'):
             return
@@ -155,9 +195,10 @@ class Reporter:
                 code, stage = 'agenda_collection_incomplete', 'fetch'
             elif (result.get('sources') or {}).get('status') == 'partial':
                 code, stage = 'agenda_collection_incomplete', 'analysis'
-            elif impacted:
+            elif impacted or impact:
                 code, stage = 'operation_failed', 'write'
             else:
                 return
         self.capture('sync', code if code in ERROR_CODES else 'operation_failed',
-                     stage=stage or 'worker', run_id=result.get('run_id'))
+                     stage=stage or 'worker', run_id=result.get('run_id'),
+                     result=result, collection=collection, impact=impact)

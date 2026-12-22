@@ -256,7 +256,8 @@ def main(argv=None, *, config=None):
                 sync_completed = True
                 if sentrybox is not None:
                     sentrybox.capture_sync(result, stage=getattr(controller, 'stage', None),
-                                           impacted=bool(getattr(controller, 'impact', ())))
+                                           collection=getattr(controller, 'collection', None),
+                                           impact=getattr(controller, 'impact', ()))
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 1 if result.get('status') in ('partial', 'failed', 'interrupted', 'review', 'already_running') else 0
     except ConfigurationError as error:

@@ -14,7 +14,7 @@ import requests
 
 from .planner import PlannerInput, PlannerOutput
 from .planner_incidents import SCHEMA_PATH_FIELDS, SCHEMA_VALIDATORS
-from .runtime_contract import RuntimeFailure
+from .runtime_contract import RuntimeFailure, budget_facts
 
 RESPONSES_ENDPOINT = 'https://api.openai.com/v1/responses'
 MAX_REPLY = 2_000_000
@@ -45,7 +45,7 @@ class _ResponseFailure(RuntimeFailure):
     """The public exception text remains the RuntimeFailure code."""
 
     def __init__(self, category, code, *, public='planner_response_invalid', schema_path=None):
-        super().__init__(public)
+        super().__init__(public, sentry_facts={'provider': 'openai_responses'})
         self.diagnostic = dict(category=category, code=code)
         if schema_path is not None:
             self.diagnostic['schema_path'] = schema_path
@@ -319,7 +319,9 @@ def post_responses(url, body, headers, timeout, *, classify=False):
                 if time.monotonic() > deadline:
                     raise requests.Timeout()
                 if len(chunks) + len(chunk) > MAX_REPLY:
-                    raise _ResponseFailure('limit', 'response_bytes')
+                    error = _ResponseFailure('limit', 'response_bytes')
+                    error.sentry_facts['http_status'] = response.status_code
+                    raise error
                 chunks.extend(chunk)
             return response.status_code, bytes(chunks)
 
@@ -358,15 +360,23 @@ class SQLiteBudget:
                 per_month = (state['month'] if state['date'][:7] == day[:7] else 0) + amount
             except (TypeError, ValueError, UnicodeError, AttributeError):
                 raise RuntimeFailure('planner_budget_unavailable') from None
-            if per_day > self.day_limit or per_month > self.month_limit:
-                raise RuntimeFailure('planner_budget_exhausted')
+            if per_day > self.day_limit:
+                raise RuntimeFailure('planner_budget_exhausted', sentry_facts=budget_facts(
+                    'day', 'microusd', limit=self.day_limit, used=per_day - amount,
+                    requested=amount, reset='next_utc_day'))
+            if per_month > self.month_limit:
+                raise RuntimeFailure('planner_budget_exhausted', sentry_facts=budget_facts(
+                    'month', 'microusd', limit=self.month_limit, used=per_month - amount,
+                    requested=amount, reset='next_utc_month'))
             if self._scope is not None:
                 saved = self.db.execute('SELECT value FROM settings WHERE key=?', (self._scope,)).fetchone()
                 if saved and (not isinstance(saved[0], str) or not re.fullmatch(r'[0-9]{1,10}', saved[0])):
                     raise RuntimeFailure('planner_budget_unavailable')
                 total = (int(saved[0]) if saved else 0) + amount
                 if total > self.total_limit:
-                    raise RuntimeFailure('planner_budget_exhausted')
+                    raise RuntimeFailure('planner_budget_exhausted', sentry_facts=budget_facts(
+                        'total', 'microusd', limit=self.total_limit, used=total - amount,
+                        requested=amount, reset='no_reset'))
                 self.db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (self._scope, str(total)))
             self.db.execute("INSERT OR REPLACE INTO settings VALUES ('responses_budget_v1',?)",
                             (canonical({'date': day, 'day': per_day, 'month': per_month}).decode(),))
@@ -432,7 +442,8 @@ class ResponsesPlanner:
         # and a framing reserve. Actual usage over the reservation blocks use.
         token_ceiling = len(body) + 2048
         if token_ceiling + self._output > self._context:
-            raise RuntimeFailure('planner_input_budget_exceeded')
+            raise RuntimeFailure('planner_input_budget_exceeded', sentry_facts=budget_facts(
+                'planner_context', 'tokens', limit=self._context, requested=token_ceiling + self._output))
         return body
 
     def wire_hash(self, request):
@@ -455,11 +466,12 @@ class ResponsesPlanner:
         deadline = min(self._deadline or float('inf'), started + self._timeout)
         headers = {'Authorization': 'Bearer ' + self._api_key, 'OpenAI-Project': self.identity.project,
                    'Content-Type': 'application/json', 'Accept': 'application/json'}
+        provider = {'provider': 'openai_responses'}
         retry = receive is None
         for attempt in ((1, 2) if retry else (1,)):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeFailure('planner_timeout')
+                raise RuntimeFailure('planner_timeout', sentry_facts=provider)
             self.check_admission()
             if self._uses_local_budget:
                 self._reserve(exposure)
@@ -468,33 +480,43 @@ class ResponsesPlanner:
             self.check_admission()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeFailure('planner_timeout')
+                raise RuntimeFailure('planner_timeout', sentry_facts=provider)
             try:
                 status, raw = self._post(RESPONSES_ENDPOINT, body, headers, remaining)
             except (TimeoutError, requests.Timeout):
                 if retry and attempt == 1:
                     continue
-                raise RuntimeFailure('planner_timeout') from None
+                raise RuntimeFailure('planner_timeout', sentry_facts=provider) from None
             except (OSError, requests.ConnectionError):
                 if retry and attempt == 1:
                     continue
-                raise RuntimeFailure('planner_unavailable') from None
+                raise RuntimeFailure('planner_unavailable', sentry_facts=provider) from None
             except requests.RequestException:
-                raise RuntimeFailure('planner_unavailable') from None
+                raise RuntimeFailure('planner_unavailable', sentry_facts=provider) from None
+            facts = dict(provider)
+            if type(status) is int and 100 <= status <= 599:
+                facts['http_status'] = status
             elapsed = time.monotonic() - started
             if receive is not None:
                 receive(status, raw, elapsed)
             if time.monotonic() > deadline:
-                raise RuntimeFailure('planner_timeout')
+                raise RuntimeFailure('planner_timeout', sentry_facts=facts)
             if retry and status in _TRANSIENT and attempt == 1:
                 continue
             if status != 200:
                 if self._classify_denials:
-                    raise RuntimeFailure(provider_error_code(status, raw))
+                    code = provider_error_code(status, raw)
+                    if code in PROVIDER_DENIALS:
+                        facts['provider_reason'] = code
+                    raise RuntimeFailure(code, sentry_facts=facts)
                 raise RuntimeFailure('planner_http_' + str(status) if status in {400, 401, 403, 429, *_TRANSIENT}
-                                     else 'planner_response_invalid')
-            return self._answer(raw, request, body, attempt, elapsed)
-        raise RuntimeFailure('planner_unavailable')
+                                     else 'planner_response_invalid', sentry_facts=facts)
+            try:
+                return self._answer(raw, request, body, attempt, elapsed)
+            except _ResponseFailure as error:
+                error.sentry_facts.update(facts)
+                raise
+        raise RuntimeFailure('planner_unavailable', sentry_facts=provider)
 
     def recover_response(self, request, raw, elapsed):
         if not self.development:
