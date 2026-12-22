@@ -17,7 +17,7 @@ SCHEMA_VALIDATORS = frozenset(('type', 'required', 'additionalProperties', 'maxL
                                'pattern', 'maxItems', 'minItems', 'enum', 'other'))
 JSON_TYPES = frozenset(('array', 'object', 'string', 'boolean', 'number', 'null', 'other'))
 AUTH_CATEGORIES = frozenset(('invalid_api_key', 'invalid_project', 'invalid_organization', 'deactivated_workspace',
-                             'organization_membership_required', 'revoked_api_key', 'unknown'))
+                             'organization_membership_required', 'revoked_api_key', 'expired_api_key', 'unknown'))
 CAS_FIELDS = ('checkpoint_present', 'local_state_hash', 'processed_versions', 'bootstrap_versions',
               'authority_versions', 'message_versions', 'catalog_count', 'source_count', 'snapshot_hash',
               'ledger_contract_versions', 'ledger_contract_hash', 'ledger_source_present', 'ledger_source_version',

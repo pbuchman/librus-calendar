@@ -30,7 +30,19 @@ _PROVIDER_AUTH_CATEGORIES = {
     'organization_membership_required': 'organization_membership_required',
     'revoked_api_key': 'revoked_api_key',
     'api_key_revoked': 'revoked_api_key',
+    'expired_api_key': 'expired_api_key',
+    'api_key_expired': 'expired_api_key',
+    'key_expired': 'expired_api_key',
 }
+# Match a direct statement at the start of the message after common error prefixes.
+_EXPIRED_API_KEY_MESSAGE = re.compile(
+    r'\s*(?:(?:authentication failed|error)\s*:\s*){0,2}'
+    r'(?:(?:(?:your|the|this) )?(?:provided )?api key '
+    r'(?:has expired|is expired|expired|provided has expired|you provided has expired)'
+    r'|(?:(?:an|the|your|this) )?expired api key)'
+    r'\s*(?:[.!]|$)',
+    re.IGNORECASE | re.ASCII,
+)
 # Only these closed codes from a bounded provider error are safe to store and show.
 PROVIDER_DENIALS = frozenset({
     'planner_insufficient_quota', 'planner_billing_hard_limit_reached', 'planner_rate_limit_exceeded',
@@ -321,6 +333,10 @@ def _auth_category(response, deadline):
                 value = error.get(field)
                 if isinstance(value, str) and value in _PROVIDER_AUTH_CATEGORIES:
                     return _PROVIDER_AUTH_CATEGORIES[value]
+            message = error.get('message')
+            if (error.get('type') == 'invalid_request_error' and isinstance(message, str)
+                    and _EXPIRED_API_KEY_MESSAGE.match(message)):
+                return 'expired_api_key'
     except (OSError, *_INVALID_STRUCTURE):
         # A failed diagnostic read cannot change a confirmed HTTP 401.
         pass

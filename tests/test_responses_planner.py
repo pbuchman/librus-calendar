@@ -186,6 +186,10 @@ class ResponsesPlannerTests(unittest.TestCase):
     def test_http_401_saves_only_a_closed_auth_category_without_retries(self):
         private_detail = b'PRIVATE-canary'
         key_error = b'{"error":{"code":"invalid_api_key","message":"PRIVATE-canary"}}'
+
+        def denial(message, *, code='unrecognized', error_type='invalid_request_error'):
+            return [json.dumps({'error': {'code': code, 'type': error_type, 'message': message}}).encode()]
+
         cases = (
             (False, [key_error], 'invalid_api_key'),
             (True, [b'{"error":{"code":null,"type":"invalid_project"}}'], 'invalid_project'),
@@ -193,6 +197,29 @@ class ResponsesPlannerTests(unittest.TestCase):
             (True, [b'{"error":{"code":"invalid_api_key","code":"invalid_project"}}'], 'unknown'),
             (False, [key_error.ljust(4096, b' '), b' ' * 4096, b' '], 'unknown'),
             (True, ConnectionError(private_detail), 'unknown'),
+            (False, denial('PRIVATE-canary', code='expired_api_key'), 'expired_api_key'),
+            (True, denial('PRIVATE-canary', code='api_key_expired'), 'expired_api_key'),
+            (False, denial('PRIVATE-canary', code='key_expired'), 'expired_api_key'),
+            (True, denial('Authentication failed: Your API key has expired. PRIVATE-canary'), 'expired_api_key'),
+            (False, denial('The API key is expired! PRIVATE-canary'), 'expired_api_key'),
+            (True, denial('API key expired. PRIVATE-canary'), 'expired_api_key'),
+            (False, denial('Error: Expired API key. PRIVATE-canary'), 'expired_api_key'),
+            (True, denial('The API key provided has expired. PRIVATE-canary'), 'expired_api_key'),
+            (False, denial('This API key has expired. PRIVATE-canary'), 'expired_api_key'),
+            (True, denial('The API key you provided has expired. PRIVATE-canary'), 'expired_api_key'),
+            (False, denial('The provided API key has expired. PRIVATE-canary'), 'expired_api_key'),
+            (True, denial('API key has expired. PRIVATE-canary', code='invalid_project'), 'invalid_project'),
+            (False, denial('API key has expired. PRIVATE-canary', error_type='other'), 'unknown'),
+            (True, denial('Your API key has not expired. PRIVATE-canary'), 'unknown'),
+            (False, denial('This token has expired. PRIVATE-canary'), 'unknown'),
+            (True, denial('No expired API key. PRIVATE-canary'), 'unknown'),
+            (False, denial('If your API key has expired, rotate it. PRIVATE-canary'), 'unknown'),
+            (True, denial('Your API key has expired? PRIVATE-canary'), 'unknown'),
+            (False, denial('Expired API key detection failed. PRIVATE-canary'), 'unknown'),
+            (True, denial('Expired API key, invalid organization, or revoked key.'), 'unknown'),
+            (False, denial('API key has expired: false.'), 'unknown'),
+            (True, denial('This key has expired: refresh token.'), 'unknown'),
+            (False, denial('This key has expired.'), 'unknown'),
         )
         request = planner_input()
         chosen = identity()
