@@ -18,29 +18,54 @@ Backups are disabled intentionally (`backup_enabled=false`, `LIBRUS_BACKUP_ENABL
 ## Routine upgrades
 
 Use the requested targets only. An explicit deployment request covers delivery
-through verification without repeated confirmation. Use the existing Linux
-operator checkout, clean at the reviewed, freshly fetched origin/main SHA.
-Verify the repository, account and CI conclusion first. Preserve the reviewed
-commit when fast-forwarding is allowed. A new merge SHA needs its own full CI.
-The operations registry verifies each instance separately. It has no deploy
-adapter for this application.
+through verification without repeated confirmation. First check the live
+operations registry for each requested target. DEV and PROD have separate
+entries. Check which deployment actions each entry supports and prefer an
+approved unprivileged deployment route where available. Check `deploy_targets`
+in `codex-ops projects list`. If deployment is unavailable through the registry,
+check the canonical launcher and its existing authorization for the target
+before declaring a blocker.
 
-Run the matching command with `--dry-run` first to check artifact selection
-and digest, then without the flag. Dry run does not probe systemd or sudo.
+Use the existing Linux operator checkout, clean at the reviewed, freshly fetched
+origin/main SHA. Verify the repository, account and CI conclusion first.
+Preserve the reviewed commit when fast-forwarding is allowed. A new merge SHA
+needs its own full CI.
+
+For both targets, run DEV and PROD separately. Verify DEV through its registry
+entry and check synchronization before starting PROD. Run each requested
+command with `--dry-run` first to check artifact selection
+and digest, then without the flag. Dry-run success proves only artifact
+selection and integrity.
 
 ```sh
 .venv/bin/python scripts/release.py dev
 .venv/bin/python scripts/release.py prod
-.venv/bin/python scripts/release.py dev prod
 ```
 
 The launcher downloads one wheel from a successful same-repository CI run for
-that commit. If expired, dispatch ci.yml on main and verify success. DEV uses
-the existing dedicated system services and requires existing noninteractive
-sudo authority. PROD uses the packaged user installation. Both targets must
-already be provisioned. Verify each selected installation independently with
-the operations registry and check sync health. Report partial success and
-inspect the selected release and timers after any failure before retrying.
+that commit. If expired, dispatch ci.yml on main and verify success. For a PROD
+release, run the launcher as the unprivileged operator against the packaged user
+installation. Skip sudo checks for PROD. Before installation check the
+directories under `deploy/` including the directory itself. The installer copies
+their modes. If any allow group or other writes, use a clean checkout of the
+same reviewed SHA created with `umask 077`. Never relax release validation.
+
+The current DEV launcher invokes
+`sudo -n` only for its dedicated helper. Skip generic `sudo -n true` checks.
+If validating existing sudo authorization for DEV, check the dedicated helper
+and run the validation and launcher in the same SSH PTY. Non-PTY runs and
+different parent processes can have different sudo timestamps. Try existing
+noninteractive authorization first. If authentication is required, use the
+session's approved authentication method in that terminal before asking the
+owner. Never store credentials or their locations in this repository.
+
+Both targets must already be provisioned. Stop the dependent operation on
+denial. Keep privilege and security settings intact and credentials private.
+For a combined release, verify DEV on the reviewed SHA before deploying it to
+PROD. Verify each selected installation independently through its own
+operations registry entry and check sync health. Report partial success.
+After a failure, inspect the active release, timers and writer state and
+reconcile uncertain writes before retrying within existing authority.
 Use the separate migration procedure for initial setup or schema handoffs.
 
 ## Manual prepare and test

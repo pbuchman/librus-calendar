@@ -52,6 +52,13 @@ within scope. Keep the requested targets throughout the task.
 - DEV means only DEV. PROD means only PROD, directly, without a DEV prerequisite.
 - For both, deploy the same reviewed SHA to DEV first. Verify DEV before touching
   PROD. Stop promotion on failure. A merge alone never requests a deployment.
+- Check the live operations registry for each requested target before choosing a
+  deployment route. DEV and PROD have separate entries. Use an approved
+  unprivileged deployment route when available. A verify-only entry is for
+  verification. When the registry has no supported deployment action for the
+  target, check the existing authorized launcher before declaring a blocker.
+  Run PROD through the unprivileged operator with no sudo gate. For DEV, check
+  only the dedicated helper's existing authorization as described in the skill.
 - Follow the [deployment skill](.agents/skills/librus-deployment/SKILL.md).
   Preserve separate accounts, calendars and state. Wait for active writers and
   reconcile uncertain writes before retrying. Report verified SHA and health per
