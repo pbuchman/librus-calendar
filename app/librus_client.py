@@ -173,27 +173,32 @@ class LibrusClient:
         if not trusted:
             raise classified(PocError('Refused an unexpected authentication or API destination.'),
                              'unexpected_destination', expected='trusted_endpoint', actual='unexpected_destination')
-        # Requests can consume even a rejected response body before returning it.
-        # Check headers first so a body timeout cannot turn a rejection into a retry.
+        received = None
         if check_response is not None:
-            kwargs['hooks'] = {'response': partial(self._check_read_headers, check_response=check_response)}
-        response = self.session.request(method, url, allow_redirects=False, timeout=(10, 25), **kwargs)
+            def remember_response(response, **_):
+                nonlocal received
+                received = response
+
+            kwargs['hooks'] = {'response': remember_response}
+        try:
+            response = self.session.request(method, url, allow_redirects=False, timeout=(10, 25), **kwargs)
+        except Exception:
+            # Requests can fail while reading even a rejected response. Prefer
+            # the HTTP or session rejection when the server already sent headers.
+            if received is not None:
+                try:
+                    note_http_response(received, method)
+                    received.raise_for_status()
+                    check_response(received)
+                finally:
+                    with suppress(Exception):
+                        received.close()
+            raise
         note_http_response(response, method)
         response.raise_for_status()
         if len(response.content) > MAX_BODY:
             raise classified(PocError('Response exceeded the POC size limit.'), 'response_limit', actual='above_limit')
         return response
-
-    @staticmethod
-    def _check_read_headers(response, *, check_response, **_):
-        note_http_response(response, 'GET')
-        try:
-            response.raise_for_status()
-            check_response(response)
-        except Exception:
-            with suppress(Exception):
-                response.close()
-            raise
 
     def follow(self, url):
         for hop in range(11):
