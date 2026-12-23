@@ -19,7 +19,7 @@ from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from .core import as_datetime
-from .librus_client import MAX_BODY, PocError, TextOnly, clean_text, html_to_text
+from .librus_client import MAX_BODY, PocError, TextOnly, _retry_safe_read, clean_text, html_to_text
 from .source_incidents import classified, note_http_request, note_http_response, observe_source_failure, shape, source_step
 
 ORIGIN = 'https://synergia.librus.pl'
@@ -761,7 +761,7 @@ def _trusted_view_url(value,path):
     except (ValueError,TypeError):return False
 
 
-def _checked_response(response,path):
+def _check_source_session(response, path):
     status = getattr(response, 'status_code', None)
     if (status != 200 or (redirected := getattr(response, 'is_redirect', False))
             or not _trusted_view_url(getattr(response, 'url', ''), path)):
@@ -771,6 +771,10 @@ def _checked_response(response,path):
         actual = 'unexpected_status' if status != 200 else 'redirect_response' if redirected else 'unexpected_destination'
         raise classified(SourceCollectionError('source_session_invalid', http_status=status), 'source_session_invalid',
                          expected='trusted_response', actual=actual, **evidence)
+
+
+def _checked_response(response, path):
+    _check_source_session(response, path)
     return response.text
 
 
@@ -781,26 +785,19 @@ def _get_source_response(client, path):
 
 
 def _read(client, path):
-    try:
-        response = _get_source_response(client, path)
-    except Exception as error:
-        if path not in {'/rodzic/index', '/informacja'}:
-            raise
+    if path == '/informacja':
+        response = _retry_safe_read(_get_source_response, client, path)
+    elif path == '/rodzic/index':
         from requests.exceptions import ConnectionError
 
-        if path == '/rodzic/index':
+        try:
+            response = _get_source_response(client, path)
+        except Exception as error:
             # Requests uses ConnectionError subclasses for TLS and proxy failures.
             if not isinstance(error, ConnectionResetError) and type(error) is not ConnectionError:
                 raise
-        else:
-            from requests.exceptions import Timeout
-            from urllib3.exceptions import ReadTimeoutError
-
-            # Requests wraps timeouts while consuming the response body.
-            body_timed_out = (type(error) is ConnectionError and len(error.args) == 1
-                              and isinstance(error.args[0], ReadTimeoutError))
-            if not isinstance(error, (TimeoutError, Timeout)) and not body_timed_out:
-                raise
+            response = _get_source_response(client, path)
+    else:
         response = _get_source_response(client, path)
     note_http_response(response, 'GET')
     return _checked_response(response, path)

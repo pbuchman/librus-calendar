@@ -2,7 +2,9 @@
 """Narrow Librus client with HTTPS-only credentials and inert body decoding."""
 import argparse
 import base64
+from contextlib import suppress
 from datetime import datetime, timezone
+from functools import partial
 import getpass
 import hashlib
 from html.parser import HTMLParser
@@ -13,10 +15,11 @@ import re
 import sqlite3
 import stat
 import sys
+from time import sleep
 from urllib.parse import urljoin, urlparse, quote, urlunparse
 
-from .source_incidents import (classified, note_http_request, note_http_response, preserve_classification,
-                               shape, source_step)
+from .source_incidents import (RETRYABLE_READ_CAUSES, classified, note_http_request, note_http_response,
+                               note_read_retry, preserve_classification, shape, source_step, transport_cause)
 
 ALLOWED_HOSTS = {'synergia.librus.pl', 'api.librus.pl', 'wiadomosci.librus.pl'}
 LOGIN_URL = 'https://synergia.librus.pl/loguj/portalRodzina'
@@ -101,6 +104,20 @@ def read_private_json(path):
             os.close(fd)
 
 
+def _retry_safe_read(read, *args, **kwargs):
+    """Repeat one explicitly opted-in GET after a known transient transport failure."""
+    try:
+        return read(*args, **kwargs)
+    except Exception as error:
+        cause = transport_cause(error)
+        if cause not in RETRYABLE_READ_CAUSES:
+            raise
+
+    sleep(2)
+    note_read_retry(cause)
+    return read(*args, **kwargs)
+
+
 class LibrusClient:
     def __init__(self, login, password):
         import requests
@@ -145,7 +162,7 @@ class LibrusClient:
                 raise classified(PocError('Login did not create a messages-domain session.'),
                                  'login_message_session_missing', expected='messages_cookie', actual='missing')
 
-    def request(self, method, url, **kwargs):
+    def request(self, method, url, *, check_response=None, **kwargs):
         note_http_request(method)
         try:
             parsed = urlparse(url)
@@ -156,12 +173,27 @@ class LibrusClient:
         if not trusted:
             raise classified(PocError('Refused an unexpected authentication or API destination.'),
                              'unexpected_destination', expected='trusted_endpoint', actual='unexpected_destination')
+        # Requests can consume even a rejected response body before returning it.
+        # Check headers first so a body timeout cannot turn a rejection into a retry.
+        if check_response is not None:
+            kwargs['hooks'] = {'response': partial(self._check_read_headers, check_response=check_response)}
         response = self.session.request(method, url, allow_redirects=False, timeout=(10, 25), **kwargs)
         note_http_response(response, method)
         response.raise_for_status()
         if len(response.content) > MAX_BODY:
             raise classified(PocError('Response exceeded the POC size limit.'), 'response_limit', actual='above_limit')
         return response
+
+    @staticmethod
+    def _check_read_headers(response, *, check_response, **_):
+        note_http_response(response, 'GET')
+        try:
+            response.raise_for_status()
+            check_response(response)
+        except Exception:
+            with suppress(Exception):
+                response.close()
+            raise
 
     def follow(self, url):
         for hop in range(11):
@@ -185,7 +217,12 @@ class LibrusClient:
                 r'/terminarz/(?:szczegoly|szczegoly_wolne)/[0-9]+', path):
             raise classified(PocError('Refused an unexpected source route.'), 'unexpected_destination',
                              expected='trusted_endpoint', actual='unexpected_destination')
-        return self.request('GET', urljoin(LOGIN_URL, path))
+        url = urljoin(LOGIN_URL, path)
+        if path == '/informacja':
+            from .source_collectors import _check_source_session
+
+            return self.request('GET', url, check_response=partial(_check_source_session, path=path))
+        return self.request('GET', url)
 
     @staticmethod
     def json(response):
@@ -210,7 +247,8 @@ class LibrusClient:
 
     def messages(self, limit=10, page=1):
         with source_step('message_list', 'abort_page'):
-            response = self.request('GET', INBOX_URL, params={'page': page, 'limit': limit})
+            response = _retry_safe_read(self.request, 'GET', INBOX_URL, params={'page': page, 'limit': limit},
+                                        check_response=self._check_inbox_session)
             note_http_response(response, 'GET')
             self._check_inbox_session(response)
             try:

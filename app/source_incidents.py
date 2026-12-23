@@ -1,7 +1,11 @@
 """Closed vocabulary and observations for the Librus collection boundary."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+from http.client import RemoteDisconnected
+from socket import gaierror
 import sqlite3
+from ssl import SSLError
 from urllib.parse import urlsplit
 
 from .health_state import FORM_DIAGNOSTIC_CODES, SOURCE_ERROR_CODES, structural_evidence
@@ -70,6 +74,22 @@ _FIELDS = {
 _STEPS = {'open_view', 'read_profile', 'read_announcement', 'read_calendar', 'select_month',
           'read_detail', 'verify_learner', 'restore_view'}
 _COUNT_FIELDS = {'expected_count', 'observed_count', 'unknown_count', 'limit'}
+RETRYABLE_READ_CAUSES = frozenset({'connection_reset', 'peer_closed', 'connect_timeout', 'read_timeout', 'timeout'})
+_TRANSPORT_CAUSES = RETRYABLE_READ_CAUSES | {'connection_other', 'dns', 'tls', 'proxy'}
+_RETRY_STEPS = {'message_list': None, 'learner_profile': 'read_profile', 'learner_recheck': 'verify_learner',
+                'calendar_scan': 'verify_learner', 'calendar_restore': 'verify_learner'}
+_RETRY_DECISIONS = {'retry_succeeded': 'recovered', 'retry_failed': 'stopped'}
+
+
+@dataclass
+class _SourceStep:
+    operation: str
+    reported: list
+    transport: dict
+    decision: str
+    context: dict
+    retry_cause: str | None = None
+
 
 _current_source = ContextVar('current_source_incident', default=None)
 
@@ -77,9 +97,15 @@ _current_source = ContextVar('current_source_incident', default=None)
 def validate_event(operation, reason, decision, evidence):
     """Reject any evidence outside the finite structural vocabulary."""
     if (not isinstance(operation, str) or operation not in OPERATIONS or
-            not isinstance(reason, str) or reason not in _REASONS or
-            not isinstance(decision, str) or decision not in _DECISIONS[operation] or
+            not isinstance(reason, str) or not isinstance(decision, str) or
             not isinstance(evidence, dict)):
+        raise ValueError('Invalid source incident.')
+    is_retry = reason in _RETRY_DECISIONS
+    if is_retry:
+        if (decision != _RETRY_DECISIONS[reason] or not _is_retry_step(operation, evidence) or
+                evidence.get('method') != 'get' or 'transport_cause' not in evidence):
+            raise ValueError('Invalid source retry observation.')
+    elif reason not in _REASONS or decision not in _DECISIONS[operation]:
         raise ValueError('Invalid source incident.')
     for key, value in evidence.items():
         if key in {'expected', 'actual'}:
@@ -88,6 +114,9 @@ def validate_event(operation, reason, decision, evidence):
             valid = isinstance(value, str) and value in _STEPS
         elif key == 'method':
             valid = isinstance(value, str) and value in {'get', 'post', 'other'}
+        elif key == 'transport_cause':
+            causes = RETRYABLE_READ_CAUSES if is_retry else _TRANSPORT_CAUSES
+            valid = isinstance(value, str) and value in causes
         elif key == 'content_type':
             valid = isinstance(value, str) and value in {'json', 'html', 'plain_text', 'xml', 'other', 'unknown'}
         elif key == 'redirect_category':
@@ -136,6 +165,52 @@ def classified(error, reason, **evidence):
     return error
 
 
+def transport_cause(error):
+    """Unwrap only known transport errors, using types and never their messages."""
+    from requests import exceptions as request_errors
+    from urllib3 import exceptions as pool_errors
+
+    fallback = 'connection_other' if isinstance(error, (ConnectionError, request_errors.ConnectionError)) else None
+    categories = (
+        ((SSLError, request_errors.SSLError, pool_errors.SSLError), 'tls'),
+        ((request_errors.ProxyError, pool_errors.ProxyError), 'proxy'),
+        ((gaierror, pool_errors.NameResolutionError), 'dns'),
+        ((RemoteDisconnected,), 'peer_closed'),
+        ((ConnectionResetError,), 'connection_reset'),
+        ((request_errors.ConnectTimeout,), 'connect_timeout'),
+        ((request_errors.ReadTimeout, pool_errors.ReadTimeoutError), 'read_timeout'),
+        ((TimeoutError, request_errors.Timeout), 'timeout'),
+    )
+    wrappers = (request_errors.ConnectionError, request_errors.ChunkedEncodingError, pool_errors.ProtocolError)
+    for _ in range(6):
+        for error_types, cause in categories:
+            if isinstance(error, error_types):
+                return cause
+        if isinstance(error, pool_errors.MaxRetryError):
+            error = error.reason
+        elif isinstance(error, pool_errors.NewConnectionError):
+            # NewConnectionError inherits ConnectTimeoutError, including for non-timeout failures.
+            error = error.__cause__
+        elif isinstance(error, pool_errors.ConnectTimeoutError):
+            return 'connect_timeout'
+        elif isinstance(error, wrappers):
+            error = next((arg for arg in error.args if isinstance(arg, Exception)), None)
+        else:
+            break
+    return fallback
+
+
+def _is_retry_step(operation, context):
+    return operation in _RETRY_STEPS and context.get('step') == _RETRY_STEPS[operation]
+
+
+def note_read_retry(cause):
+    """Keep the initial transport cause separate from the final incident evidence."""
+    current = _current_source.get()
+    if current is not None and _is_retry_step(current.operation, current.context):
+        current.retry_cause = cause
+
+
 def _failure(error):
     from requests import exceptions
 
@@ -178,7 +253,7 @@ def note_http_request(method, *, hop=None):
     current = _current_source.get()
     if current is None:
         return
-    transport = current[2]
+    transport = current.transport
     previous_hop = transport.get('redirect_hop', 0)
     transport.clear()
     transport.update(method={'GET': 'get', 'POST': 'post'}.get(method, 'other'),
@@ -218,7 +293,7 @@ def note_http_response(response, method):
     current = _current_source.get()
     if current is None:
         return
-    transport = current[2]
+    transport = current.transport
     try:
         status = getattr(response, 'status_code', None)
         if type(status) is int and 100 <= status <= 599:
@@ -235,27 +310,33 @@ def note_http_response(response, method):
 
 @contextmanager
 def source_step(operation, decision, **context):
-    """Report the innermost source failure without changing normal error handling."""
-    from .incidents import active, checkpoint
+    """Report the innermost source failure and the outcome of any retried read."""
+    from .incidents import active, checkpoint, observe
 
     if not active():
         yield
         return
     current = _current_source.get()
-    if current is not None and operation == 'message_body' and current[0] == 'message_observation':
+    if current is not None and operation == 'message_body' and current.operation == 'message_observation':
         yield
         return
-    reported = current[1] if current is not None else []
-    transport = {}
-    token = _current_source.set((operation, reported, transport, decision, context))
+    reported = current.reported if current is not None else []
+    step = _SourceStep(operation, reported, {}, decision, context)
+    token = _current_source.set(step)
+    succeeded = False
     try:
         checkpoint('source', operation)
         yield
+        succeeded = True
     except Exception as error:
         observe_source_failure(error)
         raise
     finally:
         _current_source.reset(token)
+        if step.retry_cause is not None:
+            reason = 'retry_succeeded' if succeeded else 'retry_failed'
+            observe('source', operation, reason, _RETRY_DECISIONS[reason],
+                    **(context | {'method': 'get', 'transport_cause': step.retry_cause}))
 
 
 def observe_source_failure(error, *, decision=None):
@@ -265,18 +346,20 @@ def observe_source_failure(error, *, decision=None):
     current = _current_source.get()
     if current is None:
         return
-    operation, reported, transport, default, context = current
-    if any(previous is error for previous in reported):
+    if any(previous is error for previous in current.reported):
         return
     try:
         reason, evidence = _failure(error)
+        if _is_retry_step(current.operation, current.context) and (cause := transport_cause(error)) is not None:
+            evidence = evidence | {'transport_cause': cause}
         response = getattr(error, 'response', None)
         if response is not None:
             note_http_response(response, 'OTHER')
-        emit('source', operation, reason, decision or default, **(context | transport | evidence))
+        emit('source', current.operation, reason, decision or current.decision,
+             **(current.context | current.transport | evidence))
     except Exception:
         pass
-    reported.append(error)
+    current.reported.append(error)
 
 
 def _example_document(content):

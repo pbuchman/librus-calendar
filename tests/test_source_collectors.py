@@ -666,7 +666,8 @@ class SourceCollectionTests(unittest.TestCase):
         self.assertTrue(all(set(post) == {'miesiac', 'rok', 'requestkey'} for post in client.posts))
         self.assertFalse(any('/przegladaj_oceny' in url for unused, url in client.calls))
 
-    def test_calendar_profile_timeout_retries_one_get_without_replaying_posts(self):
+    @patch('app.librus_client.sleep')
+    def test_calendar_profile_timeout_retries_one_get_without_replaying_posts(self, sleep):
         from requests.exceptions import ReadTimeout
 
         for timeout in (TimeoutError, ReadTimeout):
@@ -684,8 +685,10 @@ class SourceCollectionTests(unittest.TestCase):
                         return original(url)
 
                     client.follow = follow
+                    sleep.reset_mock()
                     result = collect_sources(client, current=CURRENT)
 
+                    sleep.assert_called_once_with(2)
                     self.assertEqual(len(profile_reads), 2)
                     self.assertEqual((client.year, client.month), (2028, 5))
                     posts = [int(post['miesiac']) for post in client.posts]
@@ -700,7 +703,8 @@ class SourceCollectionTests(unittest.TestCase):
                         self.assertEqual(result['complete_kinds'], ['announcement', 'school_event', 'substitution'])
                         self.assertEqual(posts, [4, 5, 6, 7, 5])
 
-    def test_calendar_profile_timeout_still_requires_matching_learner(self):
+    @patch('app.librus_client.sleep')
+    def test_calendar_profile_timeout_still_requires_matching_learner(self, sleep):
         client = FakeClient()
         original = client.follow
         profile_reads = []
@@ -717,6 +721,7 @@ class SourceCollectionTests(unittest.TestCase):
         client.follow = follow
         result = collect_sources(client, current=CURRENT)
 
+        sleep.assert_called_once_with(2)
         self.assertEqual(len(profile_reads), 2)
         self.assertIsNone(result['learner'])
         self.assertEqual(result['sources'], [])
@@ -813,7 +818,8 @@ class SourceCollectionTests(unittest.TestCase):
             self.assertEqual(_read(client, '/ogloszenia'), html)
         self.assertEqual([call.args for call in request.call_args_list], [('GET', expected), ('GET', expected)])
 
-    def test_source_retry_does_not_repeat_other_failures(self):
+    @patch('app.librus_client.sleep')
+    def test_source_retry_does_not_repeat_other_failures(self, sleep):
         from requests.exceptions import ConnectionError
         from requests.exceptions import HTTPError, ProxyError, SSLError
 
@@ -837,8 +843,10 @@ class SourceCollectionTests(unittest.TestCase):
                     with self.assertRaises(type(error)):
                         _read(client, path)
                 self.assertEqual([call.args for call in request.call_args_list], [('GET', ORIGIN + path)])
+        sleep.assert_called_once_with(2)
 
-    def test_only_profile_get_retries_a_timeout_reading_the_response_body(self):
+    @patch('app.librus_client.sleep')
+    def test_only_profile_get_retries_a_timeout_reading_the_response_body(self, sleep):
         from requests import Response
         from requests.exceptions import ConnectionError
         from urllib3.exceptions import ReadTimeoutError
@@ -868,6 +876,7 @@ class SourceCollectionTests(unittest.TestCase):
                         with self.assertRaises(ConnectionError):
                             _read(client, path)
                         self.assertEqual([call.args for call in session.request.call_args_list], [('GET', url)])
+        sleep.assert_called_once_with(2)
 
     def test_client_entrypoint_delegates_without_new_login(self):
         client = object.__new__(LibrusClient)
