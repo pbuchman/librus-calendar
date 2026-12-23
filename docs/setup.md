@@ -150,6 +150,23 @@ The private SQLite table `sync_incidents` follows the existing 90-day synchroniz
 
 For a `tool_result_rejected` event with `shape=lifecycle_error`, look for `lifecycle_failures`. It groups error signals by lifecycle stage (`started`, `updated` or `completed`). The optional `http_statuses` list at each stage holds up to 12 distinct codes from explicit numeric HTTP error status fields. `http_statuses_truncated` marks a longer list. Earlier reports retain the details their release recorded.
 
+### Calendar snapshot timeouts
+
+During a sync the Calendar reader can repeat one timed-out event GET after a short
+random delay. All snapshot reads share that single extra request, including the
+final freshness check. A known non-200 response, a spent retry or insufficient
+time prevents another attempt. The policy never replays a write. An incomplete
+snapshot still blocks planning or materialization.
+
+Use `sync-diagnostics --run` to find `read_timeout` observations. The decision
+is `recovered`, `failed`, `budget_exhausted`, `deadline_exhausted` or
+`not_eligible`. The phase identifies connection setup (including TLS), request
+transmission, response headers, response body or an unknown step. A second
+timeout records `retry_phase` separately. A recovered read alone produces no
+SentryBox alert. On failure check `calendar_timeout_phase`,
+`calendar_retry_outcome` and, when available, `calendar_retry_timeout_phase`.
+These fields contain no event identifiers, URLs or exception text.
+
 ## Calendar verification
 
 A read-only Google API probe checks the calendar binding before processing writes. A failed probe blocks dispatch. Historical diagnostics from prior releases remain local.

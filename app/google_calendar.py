@@ -5,9 +5,12 @@ from datetime import date, datetime
 from hashlib import sha256
 from http.client import HTTPSConnection
 import json
+from random import uniform
 import re
+from time import monotonic, sleep
 from urllib.parse import quote, urlencode, urlsplit
 
+from .calendar_incidents import observe_read_timeout
 from .google_oauth import GoogleOAuthError
 from .runtime_contract import (
     RuntimeFailure, event_fingerprint, external_attendees, marker_present, normalize_event,
@@ -48,6 +51,21 @@ def _calendar_facts(operation, cause, *, status=None, reason=None):
     return facts
 
 
+class _CalendarTransportTimeout(TimeoutError):
+    def __init__(self, phase, status):
+        super().__init__('calendar_transport_timeout')
+        self.phase, self.status = phase, status
+
+
+def _calendar_transport_facts(operation, error):
+    if type(error) is _CalendarTransportTimeout:
+        return {**_calendar_facts(operation, 'timeout', status=error.status),
+                'calendar_timeout_phase': error.phase}
+    if isinstance(error, TimeoutError):
+        return {**_calendar_facts(operation, 'timeout'), 'calendar_timeout_phase': 'unknown'}
+    return _calendar_facts(operation, 'transport')
+
+
 @dataclass(frozen=True)
 class HttpResponse:
     status: int
@@ -68,11 +86,20 @@ def _send(method, url, headers, body, timeout):
         raise RuntimeFailure("calendar_transport_target_invalid")
     # Standard TLS verification, no proxy/environment fallback, redirect or retry.
     connection = HTTPSConnection(_HOST, timeout=timeout)
+    phase = 'connect'
+    status = None
     try:
         path = target.path + ("?" + target.query if target.query else "")
+        connection.connect()
+        phase = 'request'
         connection.request(method, path, body=body, headers=headers)
+        phase = 'headers'
         result = connection.getresponse()
-        return HttpResponse(result.status, {}, result.read(_MAX_BODY + 1))
+        status = result.status
+        phase = 'body'
+        return HttpResponse(status, {}, result.read(_MAX_BODY + 1))
+    except TimeoutError:
+        raise _CalendarTransportTimeout(phase, status) from None
     finally:
         connection.close()
 
@@ -172,6 +199,8 @@ class GoogleCalendarReader:
         self._require_secondary = require_secondary
         self._transport = transport
         self._timeout = timeout
+        self._batch_retry_deadline = None
+        self._batch_retry_available = False
         segment = quote(expected_calendar_id, safe="")
         self._events = f"/calendars/{segment}/events"
         self._binding = "/users/" + f"me/calendarList/{segment}"
@@ -199,9 +228,8 @@ class GoogleCalendarReader:
             if isinstance(response, HttpResponse) and type(response.status) is int and type(response.body) is bytes and len(response.body) <= _MAX_BODY:
                 return response
         except Exception as error:
-            cause = 'timeout' if isinstance(error, TimeoutError) else 'transport'
             raise RuntimeFailure("calendar_transport_unavailable", retryable_probe=True,
-                                 sentry_facts=_calendar_facts(operation, cause)) from None
+                                 sentry_facts=_calendar_transport_facts(operation, error)) from None
         status = response.status if type(response) is HttpResponse else None
         raise RuntimeFailure("calendar_transport_unavailable", retryable_probe=True,
                              sentry_facts=_calendar_facts(operation, 'response', status=status))
@@ -269,13 +297,59 @@ class GoogleCalendarReader:
             raise RuntimeFailure("calendar_event_not_found")
         return event
 
+    def reset_batch_retry_budget(self, *, deadline):
+        self._batch_retry_deadline = deadline if self.read_only else None
+        self._batch_retry_available = self._batch_retry_deadline is not None
+
+    def _reserve_read_retry(self, facts):
+        if facts.get('http_status') not in (None, 200):
+            return 'not_eligible'
+        if not self._batch_retry_available:
+            return 'budget_exhausted'
+        delay = uniform(0.10, 0.25)
+        latest_start = self._batch_retry_deadline - self._timeout
+        if monotonic() + delay >= latest_start:
+            return 'deadline_exhausted'
+        sleep(delay)
+        if monotonic() >= latest_start:
+            return 'deadline_exhausted'
+        self._batch_retry_available = False
+        return None
+
+    def _snapshot_event(self, event_id, token):
+        try:
+            return self._lookup(event_id, token)
+        except RuntimeFailure as error:
+            facts = error.sentry_facts
+            if (self._batch_retry_deadline is None or error.code != 'calendar_transport_unavailable'
+                    or facts.get('calendar_operation') != 'read_event' or facts.get('calendar_cause') != 'timeout'):
+                raise
+            skipped = self._reserve_read_retry(facts)
+            if skipped:
+                facts['calendar_retry_outcome'] = skipped
+                observe_read_timeout(facts)
+                raise
+
+        # Preserve the second failure's classification, including binding checks on 404/410.
+        try:
+            event = self._lookup(event_id, token)
+        except RuntimeFailure as error:
+            final = error.sentry_facts
+            if 'calendar_timeout_phase' in final:
+                final['calendar_retry_timeout_phase'] = final['calendar_timeout_phase']
+            final.update(calendar_timeout_phase=facts['calendar_timeout_phase'], calendar_retry_outcome='failed')
+            observe_read_timeout(final)
+            raise
+        observe_read_timeout({**facts, 'calendar_retry_outcome': 'recovered'})
+        return event
+
     def read_events(self, expected_events):
         if not isinstance(expected_events, dict) or any(not _id(eid) for eid in expected_events):
             raise RuntimeFailure("agenda_calendar_snapshot_invalid")
         if not expected_events:
             return {}
         token = self._token('read_event')
-        return {eid: self._lookup(eid, token) for eid in expected_events}
+        return {eid: self._snapshot_event(eid, token) for eid in expected_events}
 
     def _list(self, query, token, *, max_pages):
         operation = 'list_events'
@@ -569,9 +643,8 @@ class GoogleCalendarWriter(GoogleCalendarReader):
             if isinstance(response, HttpResponse) and type(response.status) is int and type(response.body) is bytes and len(response.body) <= _MAX_BODY:
                 return response
         except Exception as error:
-            cause = 'timeout' if isinstance(error, TimeoutError) else 'transport'
             raise RuntimeFailure("calendar_dispatch_uncertain", possible_write=True,
-                                 sentry_facts=_calendar_facts(operation, cause)) from None
+                                 sentry_facts=_calendar_transport_facts(operation, error)) from None
         status = response.status if type(response) is HttpResponse else None
         raise RuntimeFailure("calendar_dispatch_uncertain", possible_write=True,
                              sentry_facts=_calendar_facts(operation, 'response', status=status))

@@ -1,6 +1,7 @@
 import copy
 import json
 import unittest
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from app.google_calendar import GoogleCalendarReader, GoogleCalendarWriter, HttpResponse, deterministic_event_id
@@ -102,6 +103,102 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
             self.reader.read_events({TARGET: BODY})
         self.assertFalse(self.wire.writes)
 
+    def test_snapshot_timeout_reports_transport_phase_and_retries_same_get(self):
+        expected = resource(TARGET)
+        for phase in ('connect', 'request', 'headers', 'body'):
+            with self.subTest(phase=phase):
+                response = Mock(status=200)
+                response.read.return_value = json.dumps(expected).encode()
+                first, second = Mock(), Mock()
+                first.getresponse.return_value = Mock(status=200)
+                second.getresponse.return_value = response
+                step = {'connect': first.connect, 'request': first.request, 'headers': first.getresponse,
+                        'body': first.getresponse.return_value.read}[phase]
+                step.side_effect = TimeoutError('private fixture')
+                reader = GoogleCalendarReader(CALENDAR, OWNER, lambda: TOKEN)
+                reader.reset_batch_retry_budget(deadline=100)
+                with (patch('app.google_calendar.HTTPSConnection', side_effect=[first, second]) as connection,
+                      patch('app.google_calendar.monotonic', return_value=0),
+                      patch('app.google_calendar.sleep'),
+                      patch('app.google_calendar.observe_read_timeout') as observe):
+                    self.assertEqual(reader.read_events({TARGET: BODY}), {TARGET: expected})
+                self.assertEqual(connection.call_count, 2)
+                self.assertEqual(second.request.call_args.args[0], 'GET')
+                self.assertTrue(second.request.call_args.args[1].endswith('/' + TARGET))
+                if phase != 'connect':
+                    self.assertEqual(second.request.call_args, first.request.call_args)
+                first.close.assert_called_once_with()
+                second.close.assert_called_once_with()
+                facts = {'provider': 'google_calendar', 'calendar_operation': 'read_event', 'calendar_cause': 'timeout',
+                         'calendar_timeout_phase': phase, 'calendar_retry_outcome': 'recovered'}
+                if phase == 'body':
+                    facts['http_status'] = 200
+                observe.assert_called_once_with(facts)
+
+    def test_snapshot_retry_is_shared_across_reads_and_keeps_nonretryable_failures(self):
+        expected = resource(TARGET)
+        success = HttpResponse(200, {}, json.dumps(expected).encode())
+        transport = Mock(side_effect=[OSError(), TimeoutError(), success, TimeoutError()])
+        reader = GoogleCalendarReader(CALENDAR, OWNER, lambda: TOKEN, transport=transport)
+        reader.reset_batch_retry_budget(deadline=100)
+        with (patch('app.google_calendar.monotonic', return_value=0),
+              patch('app.google_calendar.sleep') as sleep):
+            with self.assertRaisesRegex(RuntimeFailure, 'calendar_transport_unavailable') as failure:
+                reader.read_events({TARGET: BODY})
+            self.assertEqual(failure.exception.sentry_facts['calendar_cause'], 'transport')
+            self.assertEqual(transport.call_count, 1)
+            self.assertEqual(reader.read_events({TARGET: BODY}), {TARGET: expected})
+            with self.assertRaisesRegex(RuntimeFailure, 'calendar_transport_unavailable') as failure:
+                reader.read_events({'second_event': BODY})
+        self.assertEqual(failure.exception.sentry_facts['calendar_retry_outcome'], 'budget_exhausted')
+        self.assertEqual(transport.call_count, 4)
+        sleep.assert_called_once()
+
+    def test_snapshot_retry_requires_full_timeout_before_and_after_backoff(self):
+        for times, sleep_calls in (([5], 0), ([0, 5], 1)):
+            with self.subTest(times=times):
+                transport = Mock(side_effect=TimeoutError())
+                reader = GoogleCalendarReader(CALENDAR, OWNER, lambda: TOKEN, transport=transport)
+                reader.reset_batch_retry_budget(deadline=20)
+                with (patch('app.google_calendar.monotonic', side_effect=times),
+                      patch('app.google_calendar.sleep') as sleep,
+                      self.assertRaisesRegex(RuntimeFailure, 'calendar_transport_unavailable') as failure):
+                    reader.read_events({TARGET: BODY})
+                self.assertEqual(failure.exception.sentry_facts['calendar_retry_outcome'], 'deadline_exhausted')
+                self.assertEqual(sleep.call_count, sleep_calls)
+                transport.assert_called_once()
+
+    def test_snapshot_does_not_retry_timed_out_error_response_body(self):
+        connection = Mock()
+        connection.getresponse.return_value = Mock(status=429)
+        connection.getresponse.return_value.read.side_effect = TimeoutError()
+        reader = GoogleCalendarReader(CALENDAR, OWNER, lambda: TOKEN)
+        reader.reset_batch_retry_budget(deadline=100)
+        with (patch('app.google_calendar.HTTPSConnection', return_value=connection) as opener,
+              patch('app.google_calendar.monotonic', return_value=0),
+              patch('app.google_calendar.sleep') as sleep,
+              self.assertRaisesRegex(RuntimeFailure, 'calendar_transport_unavailable') as failure):
+            reader.read_events({TARGET: BODY})
+        self.assertEqual(failure.exception.sentry_facts, {
+            'provider': 'google_calendar', 'calendar_operation': 'read_event', 'calendar_cause': 'timeout',
+            'http_status': 429,
+            'calendar_timeout_phase': 'body', 'calendar_retry_outcome': 'not_eligible',
+        })
+        opener.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_retry_budget_does_not_cover_single_event_or_writer_reads(self):
+        for adapter, read in ((GoogleCalendarReader, lambda a: a.read_event(TARGET)),
+                              (GoogleCalendarWriter, lambda a: a.read_events({TARGET: BODY}))):
+            with self.subTest(adapter=adapter.__name__):
+                transport = Mock(side_effect=TimeoutError())
+                calendar = adapter(CALENDAR, OWNER, lambda: TOKEN, transport=transport)
+                calendar.reset_batch_retry_budget(deadline=100)
+                with self.assertRaisesRegex(RuntimeFailure, 'calendar_transport_unavailable') as failure:
+                    read(calendar)
+                self.assertNotIn('calendar_retry_outcome', failure.exception.sentry_facts)
+                transport.assert_called_once()
+
     def test_revoked_model_admission_at_calendar_dispatch_never_writes(self):
         def revoked():
             # The final provider-side target check has completed; admission
@@ -195,6 +292,7 @@ class GoogleCalendarAdapterTests(unittest.TestCase):
             self.wire.events[eid] = resource(eid)
             raise TimeoutError("never propagate raw details")
         self.wire.on_write = write
+        self.writer.reset_batch_retry_budget(deadline=100)
         result = self.writer.apply(pending)
         self.assertEqual(result["status"], "unknown")
         self.assertIsNone(result["event_id"])

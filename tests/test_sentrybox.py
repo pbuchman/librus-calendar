@@ -253,6 +253,23 @@ class SentryBoxTests(unittest.TestCase):
                 self.assertIn('SYNC / worker', event['message'])
                 self.assertEqual(event['fingerprint'], ['librus-calendar', 'sync', code, 'worker'])
 
+    def test_calendar_timeout_tags_are_bounded_and_do_not_change_grouping(self):
+        reporter = self.enable()
+        code = 'calendar_transport_unavailable'
+        for phase, retry_phase, outcome in [('headers', 'body', 'failed'), (PRIVATE, PRIVATE, PRIVATE)]:
+            reporter.observe_sync_failure(RuntimeFailure(code, sentry_facts={
+                'calendar_operation': 'read_event', 'calendar_cause': 'timeout',
+                'calendar_timeout_phase': phase, 'calendar_retry_timeout_phase': retry_phase,
+                'calendar_retry_outcome': outcome}))
+            reporter.capture_sync({'status': 'partial', 'error_code': code}, stage='analysis')
+        failed, invalid = map(self.event, self.requests)
+        self.assertEqual(failed['fingerprint'], ['librus-calendar', 'sync', code, 'analysis'])
+        self.assertEqual(failed['fingerprint'], invalid['fingerprint'])
+        self.assertEqual(failed['tags']['calendar_timeout_phase'], 'headers')
+        self.assertEqual(failed['tags']['calendar_retry_timeout_phase'], 'body')
+        self.assertEqual(failed['tags']['calendar_retry_outcome'], 'failed')
+        self.assertNotIn('calendar_retry_outcome', invalid['tags'])
+
     def test_budget_facts_are_filtered_and_do_not_fragment_issues(self):
         reporter = self.enable()
         code = 'planner_budget_exhausted'

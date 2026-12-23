@@ -1,5 +1,6 @@
 """Format only bounded diagnostic fields. Never render an exception or a response."""
 from .health_state import SOURCE_KINDS
+from .calendar_incidents import READ_RETRY_OUTCOMES, TIMEOUT_PHASES
 from .google_calendar import AUTH_REASONS, GOOGLE_REASONS
 from .planner_incidents import SCHEMA_VALIDATORS
 from .responses_planner import PROVIDER_DENIALS, _RESPONSE_PATH_FIELDS, response_diagnostic
@@ -15,6 +16,9 @@ _ENUMS = {
     'provider': {'google_calendar', 'openai_responses'},
     'calendar_operation': {'verify_target', 'read_event', 'list_events', 'create', 'update', 'cancel'},
     'calendar_cause': {'authorization', 'timeout', 'transport', 'provider', 'response', 'binding'},
+    'calendar_timeout_phase': TIMEOUT_PHASES,
+    'calendar_retry_timeout_phase': TIMEOUT_PHASES,
+    'calendar_retry_outcome': READ_RETRY_OUTCOMES,
     'authorization_reason': AUTH_REASONS,
     'provider_reason': GOOGLE_REASONS | PROVIDER_DENIALS,
 }

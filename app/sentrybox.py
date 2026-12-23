@@ -151,7 +151,8 @@ class Reporter:
             title, message = describe(code, tags, facts)
             # Keep high-cardinality counts in the message, outside search facets.
             for key in ('status', 'impact', 'reason', 'http_status', 'provider', 'provider_reason',
-                        'calendar_operation', 'calendar_cause', 'authorization_reason', 'budget_scope'):
+                        'calendar_operation', 'calendar_cause', 'calendar_timeout_phase',
+                        'calendar_retry_timeout_phase', 'calendar_retry_outcome', 'authorization_reason', 'budget_scope'):
                 if key in facts:
                     tag = 'calendar_access_reason' if key == 'authorization_reason' else key
                     tags[tag] = str(facts[key])
