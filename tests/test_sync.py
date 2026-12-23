@@ -405,6 +405,39 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(failed['state']['last_stage'], 'calendar_probe')
         self.assertEqual(failed['state']['last_successful_sync'], success)
 
+    def test_snapshot_timeout_blocks_planning_then_next_sync_recovers_with_one_retry(self):
+        from unittest.mock import Mock
+        from app.google_calendar import GoogleCalendarReader, HttpResponse
+        from app.instance import BoundRuntime
+        from test_google_calendar import CALENDAR, OWNER, TOKEN, resource
+
+        self.store.set_writes_paused(False)
+        runtime = FakeRuntime()
+        self.assertEqual(SyncController(self.store, FakeClient(), runtime).run(current=NOW)['status'], 'ok')
+        # A new source needs a plan. Reconciliation succeeds before the analysis GET times out.
+        event = resource('event-0', runtime.executed[0]['event'])
+        ok = HttpResponse(200, {}, json.dumps(event).encode())
+        timeout = TimeoutError('private-fixture')
+        send = Mock(side_effect=[ok, timeout, timeout, ok, timeout, ok, ok])
+        bound = BoundRuntime(GoogleCalendarReader(CALENDAR, OWNER, lambda: TOKEN, transport=send))
+        runtime.read_events = bound.read_events
+        runtime.reset_batch_retry_budget = bound.reset_batch_retry_budget
+        controller = SyncController(self.store, FakeClient(count=2), runtime)
+        failed = controller.run(current=NOW)
+        self.assertEqual((failed['status'], failed['error_code']), ('partial', 'calendar_transport_unavailable'))
+        self.assertEqual((send.call_count, runtime.agenda_calls, len(runtime.executed)), (3, 1, 1))
+        self.assertEqual(self.store.get_message('1')['status'], 'analysis_pending')
+        recovered = controller.run(current=NOW)
+        self.assertEqual(recovered['status'], 'ok')
+        self.assertEqual((send.call_count, runtime.agenda_calls, len(runtime.executed)), (7, 2, 2))
+        for result, decision in ((failed, 'failed'), (recovered, 'recovered')):
+            report = read_incident(self.store.path, run=result['run_id'])['report']
+            self.assertNotIn('private-fixture', json.dumps(report))
+            timeouts = [e for e in report['events'] if e['reason'] == 'read_timeout']
+            self.assertEqual([(e['stage'], e['decision']) for e in timeouts], [('analysis', decision)])
+            self.assertEqual(timeouts[0]['evidence']['phase'], 'unknown')
+            self.assertEqual('retry_phase' in timeouts[0]['evidence'], decision == 'failed')
+
     def test_wrong_calendar_keeps_verified_source_text_pending_until_recovery(self):
         self.store.set_writes_paused(False)
         client, runtime = FakeClient(), FakeRuntime()

@@ -223,6 +223,11 @@ class BoundRuntime:
     def read_event(self, event_id, expected_event=None):
         return self.reader.read_event(event_id, expected_event)
 
+    def reset_batch_retry_budget(self, *, deadline):
+        reset = getattr(self.reader, 'reset_batch_retry_budget', None)
+        if reset is not None:
+            reset(deadline=deadline)
+
     def read_events(self, expected):
         return self.reader.read_events(expected)
 

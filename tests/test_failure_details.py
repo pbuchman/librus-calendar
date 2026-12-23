@@ -102,7 +102,7 @@ class FailureDetailsTests(unittest.TestCase):
             (Mock(side_effect=GoogleOAuthError('fixture-private')), Wire().send,
              'calendar_authorization_unavailable', {'calendar_cause': 'authorization', 'authorization_reason': 'token_supplier_failed'}),
             (lambda: TOKEN, Mock(side_effect=TimeoutError('fixture-private')),
-             'calendar_transport_unavailable', {'calendar_cause': 'timeout'}),
+             'calendar_transport_unavailable', {'calendar_cause': 'timeout', 'calendar_timeout_phase': 'unknown'}),
             (lambda: TOKEN, Mock(return_value=HttpResponse(200, {}, b'fixture-private')),
              'calendar_result_unreadable', {'calendar_cause': 'response', 'http_status': 200}),
         )
@@ -117,7 +117,8 @@ class FailureDetailsTests(unittest.TestCase):
 
     def test_calendar_write_observer_preserves_rejection_and_uncertain_outcomes(self):
         cases = (
-            (None, None, 'unknown', 'calendar_dispatch_uncertain', {'calendar_cause': 'timeout'}),
+            (None, None, 'unknown', 'calendar_dispatch_uncertain',
+             {'calendar_cause': 'timeout', 'calendar_timeout_phase': 'unknown'}),
             (201, None, 'unknown', 'calendar_result_unreadable', {'calendar_cause': 'response', 'http_status': 201}),
             (400, 'fixture-private-code', 'failed', 'calendar_write_rejected', {'http_status': 400}),
             (429, 'rateLimitExceeded', 'failed', 'calendar_write_rejected',

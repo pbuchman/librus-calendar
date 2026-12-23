@@ -35,6 +35,8 @@ PROBLEMS = frozenset({'record_json', 'record_shape', 'unknown_event', 'item_shap
                       'tool_record', 'error_shape', 'result_shape', 'identity_shape', 'duplicate_lifecycle_id'})
 RETRY_TRIGGERS = frozenset({'app_timeout', 'probe_tool_count', 'clean_batch_zero_calls',
                             'possible_write', 'other_failure', 'interrupted'})
+TIMEOUT_PHASES = frozenset({'connect', 'request', 'headers', 'body', 'unknown'})
+READ_RETRY_OUTCOMES = frozenset({'recovered', 'failed', 'budget_exhausted', 'deadline_exhausted', 'not_eligible'})
 FAILURE_CODES = frozenset({
     'calendar_configuration_required', 'calendar_event_id_mismatch', 'calendar_event_missing',
     'calendar_event_not_found', 'calendar_probe_audit_failed', 'calendar_result_unreadable',
@@ -263,7 +265,18 @@ _LIFECYCLE_FAILURE = _shape({'signals': lambda value: bool(value) and _FAILURE_S
                             http_statuses=_list(_http_error_status), http_statuses_truncated=_boolean)
 _LIFECYCLE_FAILURES = _shape({}, **dict.fromkeys(LIFECYCLES, _LIFECYCLE_FAILURE))
 
+
+def observe_read_timeout(facts):
+    from .incidents import observe
+    evidence = {'phase': facts.get('calendar_timeout_phase')}
+    if 'calendar_retry_timeout_phase' in facts:
+        evidence['retry_phase'] = facts['calendar_retry_timeout_phase']
+    observe('calendar', 'read_event', 'read_timeout', facts.get('calendar_retry_outcome'), **evidence)
+
+
 _CONTRACTS = {
+    'read_timeout': (READ_RETRY_OUTCOMES, _shape({'phase': _enum(TIMEOUT_PHASES)},
+                                                retry_phase=_enum(TIMEOUT_PHASES))),
     'request_mismatch': ({'rejected'}, _shape({
         'lifecycle': _enum(LIFECYCLES), 'method': _enum(TOOLS | TYPES), 'method_matches': _boolean,
         'arguments_match': _boolean, 'arguments_type': _enum(TYPES),
@@ -335,5 +348,8 @@ def validate_event(operation, reason, decision, evidence):
         raise ValueError('Invalid write incident operation')
     if reason == 'batch_rejected' and operation != 'batch_read_event':
         raise ValueError('Invalid batch incident operation')
+    if reason == 'read_timeout' and (operation != 'read_event' or
+                                     ('retry_phase' in evidence and decision != 'failed')):
+        raise ValueError('Invalid Calendar read timeout evidence')
     if reason == 'tool_result_rejected' and 'lifecycle_failures' in evidence and evidence['shape'] != 'lifecycle_error':
         raise ValueError('Invalid Calendar lifecycle evidence')
