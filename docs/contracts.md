@@ -96,9 +96,11 @@ rezerwuje koszt w SQLite. Przekroczenie limitu
 kończy się jawnym błędem bez obcinania danych lub dzielenia ich na partię wywołań.
 
 Pola odpowiedzi modelu określa [schemat Calendar](../app/schemas/agenda_plan.json)
-z operacjami `create`, `update`, `link`, `review` i `ignore`.
+z operacjami `create`, `update`, `link`, `review`, `review_trip_confirmation` i `ignore`.
 [Adapter](../app/calendar_plan.py) rozszerza odwołania do źródeł o hashe z
-bieżącego wejścia i normalizuje czas. Po odtworzeniu lokalnych referencji
+bieżącego wejścia i normalizuje czas. Operację `review_trip_confirmation`
+tłumaczy na `review` z oznaczeniem `trip_confirmation=true`.
+Po odtworzeniu lokalnych referencji
 obowiązuje [schemat wewnętrzny](../app/schemas/agenda_internal.json), z dodatkowymi
 polami celu, dowodów, zmiany do sprawdzenia i oferty. Aplikacja sprawdza schemat,
 referencje, pokrycie źródeł i uprawnienia. AppStore
@@ -143,11 +145,19 @@ nadal sprawdza stan usługi i rozlicza zapisy. Zobacz
 - Najnowsza kanoniczna decyzja ma pierwszeństwo. Zatwierdzenie, ręczne godziny,
   edycja, odrzucenie i potwierdzone usunięcie chronią właściwe ID, także po zmianie
   źródła. Istotna zmiana chronionego wpisu lub konflikt z edycją w Google
-  wymagają ponownej decyzji. Przy istotnym potwierdzeniu wcześniej niepewnej
-  samodzielnej wycieczki szkolnej dostępny zmieniony tekst może uzasadnić ponowne
-  sprawdzenie tej samej sprawy. Nowa rewizja propozycji wymaga akceptacji i
-  zachowuje historię odrzucenia. Powtórka, sam kontekst i zamknięta oferta nie
-  otwierają ponownej decyzji.
+  wymagają ponownej decyzji. Zwykłe `review` nie otwiera ponownie odrzuconej sprawy.
+- Przy [nowym potwierdzeniu wycieczki](product.md#co-rozstrzyga-rodzic) planer
+  wskazuje `review_trip_confirmation`, ID tej samej sprawy i propozycję wydarzenia.
+  [Aplikacja](../app/agenda.py) sprawdza lokalne odrzucenie, rodzaj działania,
+  zmianę szczegółów i odwołanie do dostępnego, zmienionego tekstu w bieżącym
+  wejściu. Porównuje znormalizowane daty i opis. Usunięcie samego oznaczenia
+  `[Planowane]` po potwierdzeniu może wystarczyć nawet przy tych samych godzinach.
+  Sama zmiana ikony, pusty opis zamiast braku opisu i techniczny koniec dnia
+  nie wystarczą. Błędne wskazanie zatwierdzonej propozycji pozostawia jej zapis
+  w kolejce. Sam katalog, kontekst, zastępstwo, niejednoznaczny cel, powiązanie z ofertą
+  lub istniejący wpis w kalendarzu wykluczają ten wyjątek. Nowa rewizja zachowuje
+  wcześniejsze odrzucenie w historii i wymaga zgody przed zapisem. Rozpoznanie
+  znaczenia tekstu pozostaje zadaniem modelu.
 - `school_cancelled=true` to aktualizacja istniejącego wpisu po jawnym
   odwołaniu przez szkołę. Zachowuje ID i aktualne granice, pokazuje `[ODWOŁANE]`
   i wycisza powiadomienia. Nadal obowiązuje ochrona decyzji i edycji w Google.
@@ -255,8 +265,11 @@ Zobacz [testy konfliktów](../tests/test_calendar_edits.py),
   pól formularza 422. Decyzja o grupie przechodzi przez
   `POST /api/proposal-groups/{group_id}/decision` z własną rewizją.
   `POST /sync` odnotowuje żądanie i wywołuje callback do uruchomienia usługi.
-- `agenda-preview` i `sync --dry-run` korzystają z zapisanej kolekcji ze
-  zweryfikowanym uczniem i świeżego odczytu Calendar. Podgląd zapisuje osobne
+- `agenda-preview` i `sync --dry-run` korzystają z bieżącego stanu SQLite dla
+  zweryfikowanego ucznia i świeżego odczytu Calendar. Po częściowym pobraniu
+  dostępne źródła mogą trafić do planera. Tekst zablokowany przez lukę
+  (`observation_unavailable`) pozostaje poza jego wejściem, nawet gdy
+  poprzednia treść jest w bazie. Podgląd zapisuje osobne
   rekordy z czasem zebrania źródeł oraz `sources_refreshed_by_preview=false`.
   Nie zatwierdza decyzji, nie przesuwa kolejki i nie wykonuje mutacji Google.
   Ponowne użycie poprzedniego podglądu wymaga zgodności aktualnego wejścia.

@@ -11,10 +11,10 @@ SCHEMA_PATH_FIELDS = frozenset((
     'snapshot_hash', 'decision_reason', 'items', 'operation', 'action_id', 'candidate_action_ids',
     'sources', 'reason', 'action', 'review_change', 'offer_group_id', 'new_offer_key',
     'source_id', 'source_hash', 'title', 'description', 'start', 'end', 'school_cancelled',
-    'all_day', 'temporal_kind', 'due_at', 'activity_scope', 'optional', 'other',
+    'all_day', 'temporal_kind', 'due_at', 'activity_scope', 'optional', 'trip_confirmation', 'other',
 ))
 SCHEMA_VALIDATORS = frozenset(('type', 'required', 'additionalProperties', 'maxLength', 'minLength',
-                               'pattern', 'maxItems', 'minItems', 'enum', 'other'))
+                               'pattern', 'maxItems', 'minItems', 'enum', 'const', 'other'))
 JSON_TYPES = frozenset(('array', 'object', 'string', 'boolean', 'number', 'null', 'other'))
 AUTH_CATEGORIES = frozenset(('invalid_api_key', 'invalid_project', 'invalid_organization', 'deactivated_workspace',
                              'organization_membership_required', 'revoked_api_key', 'expired_api_key', 'unknown'))
@@ -77,6 +77,7 @@ SPECS = {
         'unknown_group': ('blocked', ITEM),
         'wrong_action_presence': ('blocked', ITEM),
         'wrong_review_change_presence': ('blocked', ITEM),
+        'invalid_trip_confirmation': ('blocked', ITEM),
         'review_target_required': ('blocked', ITEM),
         'invalid_temporal_fields': ('blocked', ITEM + ' all_day temporal_kind end_present due_present'),
         'review_required': ('blocked', ITEM + ' activity_scope'),

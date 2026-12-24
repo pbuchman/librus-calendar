@@ -9,6 +9,7 @@ from app import agenda, agenda_compact
 from app.agenda_incremental import assemble_incremental_snapshot
 from app.calendar_plan import SCHEMA
 from app.core import digest
+from app.incidents import capture
 from app.planner import PlannerInput
 from app.planner_projection import PlannerProjection
 from app.responses_planner import ResponsesPlanner, approved_fingerprint
@@ -75,6 +76,64 @@ class DirectCompactCalendarTests(unittest.TestCase):
         self.assertNotEqual(self.store._setting('agenda_planner_baseline'), old_key)
         self.assertEqual(self.run.run(self.now)['status'], 'unchanged')
         self.assertEqual(len(self.posted), 1)
+
+    def test_trip_confirmation_from_references_requires_a_new_parent_decision(self):
+        self.store.set_writes_paused(False)
+        message = dict(id='fictional-message', subject='Wycieczka', sender='Fikcyjna szkoła',
+                       sent_at=self.now.isoformat())
+        self.store.save_message(dict(message, text='Planujemy wycieczkę klasy 1x 12 marca. Termin nie jest potwierdzony.'))
+        snapshot, _, self.response, _ = self.compact_request()
+        ignored, = self.response['items']
+        reference = next(alias for source, alias in zip(snapshot['sources'], ignored['sources'], strict=True)
+                         if source['kind'] == 'message')
+        ignored['sources'].remove(reference)
+        tentative = dict(fixtures.action(), title='[Planowane] Wycieczka klasy 1x', temporal_kind='event',
+                         description='Termin nie jest potwierdzony.', school_cancelled=False)
+        del tentative['activity_scope']
+        self.response['items'].append(dict(ignored, operation='review', sources=[reference], action=tentative))
+        _, original = self.run.run(self.now)['items']
+        self.store.resolve_proposal(original['proposal_id'], 'ignore')
+        rejected = self.store.db.execute('SELECT status, payload FROM proposals WHERE id=?',
+                                         (original['proposal_id'],)).fetchone()[:]
+        ledger = [tuple(row) for row in self.store.db.execute('SELECT * FROM agenda_processed_sources')]
+
+        self.store.save_message(dict(message, text='Potwierdzamy wcześniej planowaną wycieczkę klasy 1x na 14 marca, od 9 do 13.'))
+        _, request, self.response, refs = self.compact_request(protected={original['action_id']})
+        target, = refs.allowed['actions']
+        entry, = agenda_compact.unpack(request.prompt, refs)['agenda']
+        self.assertEqual((entry['action'], entry['calendar']), ({}, []))
+        self.assertTrue(entry['links'])
+        self.assertEqual(set(entry), {'id', 'action', 'calendar', 'links'})
+        confirmed = dict(tentative, title='Wycieczka klasy 1x', description='',
+                         start='2030-03-14T09:00:00+01:00', end='2030-03-14T13:00:00+01:00', all_day=False)
+        verification, = self.response['items']
+        verification.update(operation='review_trip_confirmation', action_id=target, action=confirmed)
+        for malformed in (dict(action_id=None), dict(action=None),
+                          dict(action=dict(confirmed, temporal_kind='reminder'))):
+            with self.subTest(malformed=malformed):
+                self.response['items'] = [{**verification, **malformed}]
+                evidence = []
+                with capture(evidence.append), self.assertRaisesRegex(RuntimeFailure, 'agenda_plan_invalid'):
+                    self.run.run(self.now)
+                self.assertIn('invalid_trip_confirmation', [event['reason'] for event in evidence])
+                self.assertEqual([tuple(row) for row in self.store.db.execute('SELECT * FROM agenda_processed_sources')], ledger)
+                self.assertEqual(len(self.store.list_proposals()), 1)
+                self.assertEqual(self.store.pending_operations(), [])
+
+        self.response['items'] = [verification]
+        calls = len(self.posted)
+        revised, = self.run.run(self.now)['items']
+        self.assertEqual(len(self.posted), calls + 1)
+        self.assertEqual(self.posted[-1], self.planner.request_body(request))
+        self.assertEqual((revised['operation'], revised['action_id']), ('review', original['action_id']))
+        self.assertNotEqual(revised['proposal_id'], original['proposal_id'])
+        proposal = next(p for p in self.store.list_proposals() if p['id'] == revised['proposal_id'])
+        self.assertEqual((proposal['kind'], proposal['status'], proposal['start']),
+                         ('create', 'review', confirmed['start']))
+        self.assertEqual(self.store.db.execute('SELECT status, payload FROM proposals WHERE id=?',
+                                              (original['proposal_id'],)).fetchone()[:], rejected)
+        self.assertEqual(self.store.queue_operations(self.now), [])
+        self.assertEqual(self.calendar.writes, [])
 
     def test_bad_alias_and_complete_wire_overflow_preserve_source_ledger(self):
         _, request, self.response, _ = self.compact_request()

@@ -36,6 +36,48 @@ Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy poz
 
 Część starszych testów, m.in. `test_codex_diagnostics.py` i `test_runtime.py`, korzysta z implementacji `tests/legacy_codex_runtime.py` przechowywanej na potrzeby regresji. Nazwa metody zaczynająca się od `test_legacy` może również oznaczać przypadek zgodności ze starszymi danymi w aktualnej ścieżce. Bezpośredni przepływ z Librusa przez Responses API do Google Calendar sprawdzają m.in. `test_direct_worker.py`, `test_responses_planner.py` i `test_google_calendar.py`. Testy podmieniają transport lub klientów.
 
+## Odtwarzanie błędu terminarza
+
+Zacznij od poprawnej fikcyjnej strony i zmień jedną rzecz zgodnie z obrysem z diagnostyki. Dodatkowy formularz lub kontrolkę wstaw w odpowiednim miejscu strony. Do `calendar_page(events={16: fragment})` przekaż mapę numerów dni na fragmenty HTML. Dla 16 maja fragmentem może być jeden lub kilka wierszy `<tr>…</tr>` albo `<tbody>` z wierszami. Funkcja sama dodaje tabelę dla każdego dnia. Zakres podany parserowi musi obejmować zmienioną komórkę.
+
+```sh
+PYTHONPATH=tests .venv/bin/python - <<'PY'
+from datetime import date
+
+from app.source_collectors import SourceCollectionError, parse_calendar_month
+from test_source_collectors import calendar_cell, calendar_page
+
+period = dict(start=date(2028, 5, 1), end=date(2028, 5, 31))
+valid = calendar_page(events={16: calendar_cell()})
+_, entries = parse_calendar_month(valid, **period)
+assert len(entries) == 1
+
+for expected, html in (
+    ("calendar_form_count", valid.replace("</body>", "<form></form></body>")),
+    ("calendar_identity_unverified", calendar_page(events={16: calendar_cell(route=None)})),
+):
+    try:
+        parse_calendar_month(html, **period)
+    except SourceCollectionError as error:
+        assert error.diagnostic_code == expected, error.diagnostic_code
+        print(error.diagnostic_code)
+    else:
+        raise AssertionError(f"Oczekiwano {expected}")
+PY
+```
+
+Kod `calendar_form_*` oznacza, że walidacja zatrzymała się przed odczytem komórek. W obrysie porównaj liczbę formularzy i przypisanie kontrolek. Przy `calendar_identity_unverified` lub `calendar_detail_route_invalid` porównaj ścieżkę znaczników, liczbę komórek w wierszu i kategorie atrybutów. Nieznana kategoria sama nie rozstrzyga przyczyny.
+
+W [testach parsera](../tests/test_source_collectors.py) sprawdź akceptowane wiersze i odrzucenie podobnych struktur, w tym formularz nachodzący na tabelę. Dwa testy kolektora potwierdzają obsługę rozpoznanego pola języka i pominięcie formularza ocen przy zmianie miesiąca. [Testy diagnostyki](../tests/test_failure_diagnostics.py) pokazują, które kody i elementy obrysu pozostają widoczne bez treści i wartości.
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m unittest -v \
+  test_source_collectors.CalendarParserTests \
+  test_source_collectors.SourceCollectionTests.test_recognized_external_language_select_is_not_a_class_selector \
+  test_source_collectors.SourceCollectionTests.test_calendar_collects_and_restores_with_an_unrelated_grade_form \
+  test_failure_diagnostics.FormDiagnosticsTests
+```
+
 ## Demo i szybkie sprawdzenie interfejsu
 
 ```sh
@@ -60,13 +102,14 @@ Sprawdź odpowiedzi HTTP wariantu `default` w drugim terminalu.
 Oczekuj odpowiedzi 200 dla każdej strony. Ten przebieg sprawdza dostępność tras. Zachowanie po kliknięciu i skutki decyzji sprawdzaj w przeglądarce.
 
 1. Z najbliższego terminu przejdź do sprawy oraz źródła, a potem wróć na listę. Sprawdź położenie, fokus i zachowanie formularza po zmianie godziny, odświeżeniu statusu lub próbie opuszczenia strony. W stanie `audit` jest kilka kart i pozycja bez daty.
-2. Na `/sources` przefiltruj wiadomości, ogłoszenia i terminarz. Otwórz sprawę wyjścia do planetarium z `/preview` w wariancie `default`. Zobaczysz jedno działanie powiązane z trzema źródłami, zapisany czas zebrania źródeł i wcześniejsze odrzucenie. Podgląd pokazuje przygotowany plan bez formularza zatwierdzenia. Załączniki są oznaczane jako nieodczytane.
-3. Na `/review` otwórz ofertę pierwszej pomocy. Spośród trzech pierwotnych terminów w formularzu są do wyboru 9 i 12 marca, oba bez zaznaczenia. Miniony 5 marca pozostaje w historii grupy. Wybierz przyszły termin. Powinna zostać zakolejkowana tylko wybrana opcja, oferta powinna zniknąć z kolejki, a decyzja pozostać widoczna po odświeżeniu na `/messages/demo-training-choice`. W świeżej sesji sprawdź **Odrzuć całą ofertę** bez zaznaczania daty. Dwa spotkania cyklu na `/messages/demo-training-series` mają osobne decyzje.
-4. W wariancie `failure` wybierz termin oferty „Pracownia A” i sprawdź zachowanie po konflikcie zapisu. Ponownej decyzji wymaga tylko wybrany termin. Na `/activity` sprawdź awarię, odzyskanie oraz niepewny wynik zapisu. Powtórz na wąskim ekranie, przechodząc między kontrolkami klawiaturą.
+2. Na `/sources` przefiltruj wiadomości, ogłoszenia i terminarz. Otwórz sprawę wyjścia do planetarium z `/preview` w wariancie `default`. Zobaczysz jedno działanie powiązane z trzema źródłami. Osobna karta klubu szachowego pokazuje wcześniejsze odrzucenie udziału. Podgląd pokazuje czas zebrania źródeł i przygotowany plan bez formularza zatwierdzenia. Załączniki są oznaczane jako nieodczytane.
+3. Na `/review` w wariancie `default` otwórz ofertę pierwszej pomocy. Demo pokazuje zachowaną grupę alternatywnych terminów. Nowa oferta jednego z kilku terminów daje jedno przypomnienie z listą w opisie, zgodnie z [regułą produktu](product.md#co-pojawia-się-w-kalendarzu). W formularzu demo można wybrać 9 lub 12 marca. Oba terminy są początkowo niezaznaczone, a miniony 5 marca pozostaje w historii grupy. Wybierz przyszły termin. Powinna zostać zakolejkowana tylko wybrana opcja, oferta powinna zniknąć z kolejki, a decyzja pozostać widoczna po odświeżeniu na `/messages/demo-training-choice`. W świeżej sesji sprawdź **Odrzuć całą ofertę** bez zaznaczania daty. Dwa spotkania cyklu na `/messages/demo-training-series` mają osobne decyzje.
+4. W wariancie `failure` otwórz „Wycieczkę klasy”. Sprawdź, czy historia pokazuje wcześniejsze odrzucenie, a bieżąca karta wyjaśnia potwierdzenie wyjazdu w nowym terminie. Przed akceptacją wycieczka pozostaje do decyzji.
+5. W tym samym wariancie wybierz termin oferty „Pracownia A” i sprawdź zachowanie po konflikcie zapisu. Ponownej decyzji w grupie wymaga tylko wybrany termin. Na `/activity` sprawdź awarię, odzyskanie oraz niepewny wynik zapisu. Powtórz na wąskim ekranie, przechodząc między kontrolkami klawiaturą.
 
 | Wariant | Dane i przebieg |
 | --- | --- |
-| `default` | Osiem fikcyjnych wiadomości, zapisany podgląd, alternatywne terminy pierwszej pomocy i osobna decyzja o robotyce. Przycisk **Sprawdź teraz** przyjmuje żądanie bez uruchamiania synchronizacji. |
+| `default` | Osiem fikcyjnych wiadomości, zapisany podgląd, zachowana grupa terminów pierwszej pomocy i osobna decyzja o robotyce. Przycisk **Sprawdź teraz** przyjmuje żądanie bez uruchamiania synchronizacji. |
 | `audit` | 52 materiały, sześć zapisanych wpisów, karty decyzji o terminie i odwołaniu, oferta z wyborem oraz sprawa bez daty. |
 | `empty` | Pusta agenda, brak podglądu i 24 udane próby bez zmian. |
 | `failure` | Awaria i odzyskanie, niepewny wynik zapisu oraz konflikt po wyborze terminu oferty. |
@@ -133,7 +176,7 @@ PYTHONPATH=tests .venv/bin/python -m unittest -v \
 ## Granice weryfikacji
 
 - Testy repozytorium, demo i renderer sprawdzają kod oraz przygotowane przypadki bez prawdziwych kont, wiadomości i połączeń z usługami. Fikcyjny ekran wyboru kalendarza i wyniki planu potwierdzają zachowanie interfejsu z podstawionymi danymi. Urządzenie fizyczne, czytnik ekranu, inne silniki przeglądarek i działanie usług wymagają oddzielnego sprawdzenia.
-- Na rzeczywistym profilu `agenda-preview` i `sync --dry-run` korzystają z ostatniego pełnego zapisanego zbioru źródeł i aktualnego odczytu Calendar. Mogą uruchomić skonfigurowany planer i przekazać mu treść. Do prób offline wybierz demo lub test z atrapami. Zgodność kont i działanie wdrożenia sprawdzaj według [instrukcji operacyjnej](operations.md).
+- Na rzeczywistym profilu `agenda-preview` i `sync --dry-run` korzystają z dostępnych w SQLite źródeł zweryfikowanego ucznia, również z danych zapisanych podczas częściowego pobrania. Blokujący brak może wyłączyć z planowania starszy tekst, którego pobranie nie potwierdziło. Przy ocenie wyniku sprawdź czas pobrania i diagnostykę pokrycia. Podgląd odczytuje aktualny stan Google Calendar i może przekazać treść płatnemu modelowi. Do prób offline wybierz demo lub test z atrapami. Zgodność kont i działanie wdrożenia sprawdzaj według [instrukcji operacyjnej](operations.md).
 - Porównania jakości planera na zamrożonym zbiorze oraz pomiary modeli mają odrębną procedurę i zakres danych. Opis zawiera [ewaluacja](evaluation.md).
 
 ## Demo na ekranach

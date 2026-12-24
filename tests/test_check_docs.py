@@ -156,6 +156,26 @@ class DocsImpactTests(unittest.TestCase):
         reasons = BODY + '- `operations` — `deploy/sync.service` — Uporządkowano komentarze opisujące ten sam harmonogram.\n'
         self.assertEqual(check_impact(paths, paths | {'docs/testing.md'}, reasons), [])
 
+    def test_planner_evaluation_and_ui_testing_require_the_matching_doc_and_pr_summary(self):
+        cases = (
+            ('planner', 'app/agenda.py', 'docs/evaluation.md', 'docs/testing.md'),
+            ('ui', 'app/web.py', 'docs/testing.md', 'docs/evaluation.md'),
+        )
+        for area, source, document, wrong_document in cases:
+            paths = {source, document}
+            with self.subTest(area=area, case='matching document'):
+                self.assertEqual(check_impact(paths, paths, BODY + f'- `{document}`'), [])
+
+            with self.subTest(area=area, case='wrong document'):
+                wrong_paths = {source, wrong_document}
+                problems = check_impact(wrong_paths, wrong_paths, BODY + f'- `{wrong_document}`')
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f'Obszar `{area}`', problems[0])
+
+            with self.subTest(area=area, case='empty PR section'):
+                problems = check_impact(paths, paths, BODY)
+                self.assertIn('Uzupełnij sekcję „Wpływ na dokumentację”', '\n'.join(problems))
+
     def test_generic_rationales_wrong_paths_checkboxes_and_examples_do_not_count(self):
         valid = '- `planner` — `app/planner.py` — Uproszczono nazwy zmiennych wewnątrz walidatora odpowiedzi.'
         paths = {'app/planner.py'}

@@ -70,7 +70,7 @@ Use the separate migration procedure for initial setup or schema handoffs.
 
 ## Manual prepare and test
 
-Use a clean Git checkout at the reviewed exact 40-character SHA, reachable from locally fetched `origin/main`. Fetch in the normal authorized source workflow before preparation; the script does not fetch or publish. Use a Python 3.12+ development environment with `requirements.txt` and the pinned build tools from `pyproject.toml` installed.
+Use a clean Git checkout at the reviewed exact 40-character SHA, reachable from locally fetched `origin/main`. Fetch in the normal authorized source workflow before preparation. The script does not fetch or publish. Follow the [development setup](../../../docs/development.md#środowisko-lokalne) with Python 3.12 and `requirements.lock`. Run `prepare` with that interpreter so the offline tests use the same pinned dependencies as CI.
 
 Run from the Librus repository:
 
@@ -86,7 +86,7 @@ The offline UI fixture uses temporary fictional state and no external clients. U
 
 Keep the existing private database path and configured learner/calendar binding. Stop new old-worker runs, allow any active writer to finish and reconcile unknown outcomes. The new initialization idempotently links existing messages, proposals and owned events into the shared agenda; it preserves IDs, decisions, approved hours, groups and journals. Never reset, copy or restore SQLite, create a fresh replacement target, or run the retired source activation/message reanalysis workflow.
 
-Use the prepared release interpreter with `-I` for status and `agenda-preview` (equivalently `sync --dry-run`). Preview uses the latest learner-verified stored collection plus fresh read-only Calendar state; it does not refresh Librus. It records source collection time and mutates only isolated preview rows. A failed or stale preview grants no write authority. Normal sync freshly collects and rechecks sources, decisions and Calendar before materializing a plan. Inspect preservation, review and unknown states before resuming writes. `prune` remains preview-only unless `--apply` is authorized by the retention policy; keep all journal and ownership evidence.
+Use the prepared release interpreter with `-I` for status and `agenda-preview` (equivalently `sync --dry-run`). Preview uses the sources available in SQLite for the verified learner, including data saved during partial collections, without fetching Librus again. A blocking gap can keep older, unconfirmed text out of planning. Preview uses fresh, read-only Google Calendar state and may send source text to a paid model. It records the source collection time and keeps the preview plan separate from active decisions and the write queue. Check sync diagnostics for coverage and recorded gaps. A failed or stale preview grants no write authority. Normal sync freshly collects and rechecks sources, decisions and Calendar before materializing a plan. Inspect preservation, review and unknown states before resuming writes. `prune` remains preview-only unless `--apply` is authorized by the retention policy; keep all journal and ownership evidence.
 
 ## Activate
 

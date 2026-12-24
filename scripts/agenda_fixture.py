@@ -352,9 +352,10 @@ def _failure(store, now):
         alter = _message(store, now, 'correction', 'Zmieniony harmonogram',
                          'Odwołano próbę zespołu. Turniej przełożono na 17:00.')
         items = [
-            _item([changed], _term('Wycieczka klasy', start.replace(hour=9) + timedelta(days=10)),
-                  operation='review', change='update', target=trip['action_id'],
-                  reason='Organizator potwierdził wycieczkę w nowym terminie.'),
+            dict(_item([changed], _term('Wycieczka klasy', start.replace(hour=9) + timedelta(days=10)),
+                       operation='review', change='update', target=trip['action_id'],
+                       reason='Organizator potwierdził wycieczkę w nowym terminie.'),
+                 trip_confirmation=True),
             _item([alter], None, operation='review', change='cancel', target=created[0]['action_id'],
                   reason='Organizator odwołał próbę.'),
             _item([alter], _term('Turniej', start + timedelta(days=2, hours=1)), operation='review',

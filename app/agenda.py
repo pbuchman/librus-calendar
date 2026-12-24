@@ -498,6 +498,10 @@ def validate_agenda_plan(plan, snapshot, *, time_reviews=None):
                 invalid('agenda_source_reference_invalid', 'source_version_mismatch', ref_position=ref_position)
             seen_sources.add(ref_id)
         action = item['action']
+        if item.get('trip_confirmation') and (
+                operation != 'review' or item['review_change'] != 'update' or aid is None
+                or action is None or action['temporal_kind'] != 'event' or action['activity_scope'] != 'school'):
+            invalid('agenda_plan_invalid', 'invalid_trip_confirmation')
         if (action or {}).get('school_cancelled') is True:
             if operation != 'update':
                 invalid('agenda_plan_invalid', 'wrong_action_presence')
@@ -558,7 +562,9 @@ def validate_agenda_plan(plan, snapshot, *, time_reviews=None):
     if time_reviews:
         for index in time_reviews:
             item = validated['items'][int(index)]
-            item.update(operation='review', review_change=item['review_change'] or item['operation'],
+            trip_confirmation = item.pop('trip_confirmation', False)
+            review_change = None if trip_confirmation else item['review_change'] or item['operation']
+            item.update(operation='ignore' if trip_confirmation else 'review', review_change=review_change,
                         reason='Sprawdź termin w źródle. Data lub godzina jest niespójna.',
                         action=None, day_evidence=None)
         return validate_agenda_plan(validated, snapshot)
@@ -642,26 +648,37 @@ def _rejected(entry):
         (decision.get('proposal') or decision).get('user_rejected') for decision in entry['decisions'])
 
 
-def _reconsideration_review(snapshot, entry, item):
+def _reconsideration_review(snapshot, entry, item, current):
     # Semantics (new confirmation versus repetition) belong to the one planner.
     # This gate grants review only, with the exact changed body in this request.
     action = item.get('action') or {}
+    prior = entry['action']
     if ('source_catalog' not in snapshot or item['operation'] != 'review'
             or item['review_change'] not in ('create', 'update')
             or action.get('activity_scope') != 'school' or entry['calendar']
-            or action.get('temporal_kind') != 'event' or entry['action'].get('temporal_kind') != 'event'
-            or all(action.get(field, False if field == 'optional' else None)
-                   == entry['action'].get(field, False if field == 'optional' else None)
-                   for field in ('start', 'end', 'all_day', 'description', 'activity_scope', 'optional'))
+            or action.get('temporal_kind') != 'event' or prior.get('temporal_kind') != 'event'
             or item['candidate_action_ids'] or item['offer_group_id'] or item['new_offer_key']
-            or any(entry['action'].get(flag) for flag in ('alternative_group_id', 'blocked_by_offer_group', 'blocked_by_group_decision'))):
+            or any(prior.get(flag) for flag in ('alternative_group_id', 'blocked_by_offer_group', 'blocked_by_group_decision'))):
         return False
     previous = {(ref['source_id'], ref['source_hash']) for ref in entry['links']}
     refs = {(ref['source_id'], ref['source_hash']) for ref in item['sources']} - previous
-    return any((source['id'], source['content_hash']) in refs
+    if not any((source['id'], source['content_hash']) in refs and source['kind'] != 'substitution'
                and source.get('source_role') == 'changed' and source.get('body_available') is True
                and not source.get('deleted') and source.get('status') != 'retained'
-               and bool(source.get('text')) for source in snapshot['sources'])
+               and bool(source.get('text')) for source in snapshot['sources']):
+        return False
+
+    # Compare against the canonical action with the same Calendar defaults.
+    try:
+        confirmed = normalize_proposal(action, current)
+    except (ValueError, TypeError, OverflowError):
+        return False
+    prior_title = prior.get('title', '')
+    if agenda_action_fingerprint(dict(confirmed, title=prior_title)) != agenda_action_fingerprint(prior):
+        return True
+    tentative_label = '[Planowane]'
+    return (tentative_label in prior_title and tentative_label not in confirmed['title']
+            and prior_title.replace(tentative_label, '', 1).split() == confirmed['title'].split())
 
 
 def _school_cancellation_action(action, entry, event):
@@ -715,9 +732,13 @@ def _prepare_item(store, snapshot, item, plan_id, index, current, time_review=No
                           or any(member['proposal_id'] == entry['proposal_id'] for member in group['members']))), None)
         if group:
             item['offer_group_id'] = group['id']
-    if entry and _rejected(entry):
-        if item['operation'] != 'link' and not _reconsideration_review(snapshot, entry, item):
-            item.update(operation='ignore', action=None, review_change=None, reason='Saved rejection retained.')
+    rejected = entry is not None and _rejected(entry)
+    if item.get('trip_confirmation'):
+        if not rejected or not _reconsideration_review(snapshot, entry, item, current):
+            item.update(operation='ignore', action=None, review_change=None,
+                        reason='A new decision for this trip is unavailable.')
+    elif rejected and item['operation'] != 'link':
+        item.update(operation='ignore', action=None, review_change=None, reason='Saved rejection retained.')
     selected_change = False
     if group and entry and group['status'] == 'selected':
         selected = store.db.execute('SELECT payload FROM proposals WHERE id=?', (group['selected_proposal_id'],)).fetchone()

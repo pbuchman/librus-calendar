@@ -220,9 +220,14 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertEqual(planner.run(NOW)['model_calls'], 0)
         self.assertEqual(self.store.get_source(source['id'])['status'], 'analyzed')
 
-    def rejected_trip(self):
-        result, runtime, planner = self.apply(lambda snapshot: [item(snapshot, 'review', review_change='create',
-            action=dict(action(), title='Wycieczka klasy 1x', temporal_kind='event', activity_scope='unknown'))])
+    def rejected_trip(self, **trip_fields):
+        with self.store.db:
+            self.store.db.execute("UPDATE sources SET content_hash='fictional-tentative-trip',payload=json_set(payload,'$.text',?) WHERE kind='announcement'",
+                ('Planujemy wycieczkę klasy 1x. Termin nie jest potwierdzony.',))
+        trip = dict(action(), title='Wycieczka klasy 1x', temporal_kind='event', activity_scope='unknown',
+                    description='Termin nie jest potwierdzony.')
+        trip.update(trip_fields)
+        result, runtime, planner = self.apply(lambda snapshot: [item(snapshot, 'review', review_change='create', action=trip)])
         original = result['items'][0]
         self.store.resolve_proposal(original['proposal_id'], 'ignore')
         return original, runtime, planner
@@ -231,7 +236,7 @@ class AgendaIntegrationTests(AgendaTests):
         with self.store.db:
             self.store.db.execute("UPDATE sources SET content_hash='fictional-confirmed-trip',payload=json_set(payload,'$.text',?) WHERE kind='announcement'",
                 ('Wycieczka klasy 1x jest potwierdzona 14 marca od 9 do 13. Prosimy o jednego rodzica do pomocy.',))
-        runtime.select = lambda snapshot: [item(snapshot, 'review', review_change='update',
+        runtime.select = lambda snapshot: [item(snapshot, 'review', review_change='update', trip_confirmation=True,
             action_id=original['action_id'], action=dict(action(), title='Wycieczka klasy 1x', temporal_kind='event',
             start='2030-03-14T09:00:00+01:00', end='2030-03-14T13:00:00+01:00', all_day=False))]
 
@@ -253,6 +258,101 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertEqual(tuple(self.store.db.execute('SELECT * FROM decision_intents WHERE id=?', (original['proposal_id'],)).fetchone()), old_intent)
         self.assertEqual(planner.run(NOW)['status'], 'unchanged')
         self.assertEqual(len(self.store.list_proposals()), 2)
+
+    def test_repeated_all_day_trip_does_not_open_a_new_review(self):
+        tentative = dict(title='🚌 [Planowane] Wycieczka klasy 1x', activity_scope='school', description='')
+        original, runtime, planner = self.rejected_trip(**tentative)
+        for version, title in enumerate((tentative['title'], '📅 [Planowane] Wycieczka klasy 1x'), 1):
+            with self.subTest(title=title):
+                self.store.save_message(dict(id='fictional-message', sent_at=NOW.isoformat(),
+                    text=f'Komunikat {version}. Nadal planujemy wycieczkę klasy 1x 12 marca.'))
+                runtime.select = lambda snapshot: [item(snapshot, 'review', review_change='update',
+                    trip_confirmation=True, action_id=original['action_id'],
+                    action=dict(action(), title=title, temporal_kind='event'))]
+                repeated, = planner.run(NOW)['items']
+                self.assertEqual((repeated['operation'], repeated['proposal_id']), ('ignore', original['proposal_id']))
+                self.assertEqual(len(self.store.list_proposals()), 1)
+        self.assertEqual(runtime.writes, [])
+
+    def test_confirmation_removes_tentative_label_at_the_same_time(self):
+        title = '🚌 Wycieczka klasy 1x'
+        details = dict(all_day=False, start='2030-03-12T09:00:00+01:00',
+                       end='2030-03-12T13:00:00+01:00', description='Zbiórka w szkole.', activity_scope='school')
+        original, runtime, planner = self.rejected_trip(**dict(details, title='🚌 [Planowane] Wycieczka klasy 1x'))
+        self.store.save_message(dict(id='fictional-message', sent_at=NOW.isoformat(),
+            text='Potwierdzamy planowaną wycieczkę klasy 1x 12 marca od 9 do 13. Zbiórka w szkole.'))
+        runtime.select = lambda snapshot: [item(snapshot, 'review', review_change='update',
+            trip_confirmation=True, action_id=original['action_id'],
+            action=dict(details, title=title, temporal_kind='event', due_at=None, optional=False))]
+        revised, = planner.run(NOW)['items']
+        self.assertEqual((revised['operation'], revised['action_id']), ('review', original['action_id']))
+        self.assertNotEqual(revised['proposal_id'], original['proposal_id'])
+        self.assertEqual(runtime.writes, [])
+
+    def test_trip_confirmation_preserves_an_approved_trip_and_its_queued_write(self):
+        self.store.save_message(dict(id='fictional-message', subject='Wycieczka', sender='Fikcyjna szkoła',
+                                     sent_at=NOW.isoformat(), text='Wycieczka klasy 1x odbędzie się 12 marca.'))
+
+        def initial(snapshot):
+            trip, other = [], []
+            for source in snapshot['sources']:
+                refs = trip if source['kind'] == 'message' else other
+                refs.append(dict(source_id=source['id'], source_hash=source['content_hash']))
+            return [
+                item(snapshot, 'review', review_change='create', sources=trip,
+                     action=dict(action(), title='Wycieczka klasy 1x', temporal_kind='event')),
+                item(snapshot, 'ignore', sources=other, action=None),
+            ]
+
+        result, runtime, planner = self.apply(initial)
+        original = result['items'][0]
+        self.store.resolve_proposal(original['proposal_id'], 'approve')
+        self.store.set_writes_paused(False)
+        queued, = self.store.queue_operations(NOW)
+        pending = self.store.pending_operations()
+
+        cases = [('2030-03-15', False), ('invalid-date', False), ('2030-03-15', True)]
+        for version, (start, fresh) in enumerate(cases, 1):
+            with self.subTest(start=start, fresh=fresh):
+                body = ('Potwierdzamy wycieczkę klasy 1x na 15 marca.' if fresh
+                        else f'Zmieniono numer sali biblioteki na {version}.')
+                with self.store.db:
+                    self.store.db.execute(
+                        "UPDATE sources SET content_hash=?,payload=json_set(payload,'$.text',?) WHERE kind='announcement'",
+                        (f'fictional-announcement-{version}', body))
+
+                def proposed_confirmation(snapshot):
+                    if fresh:
+                        source = next(source for source in snapshot['sources'] if source['kind'] == 'announcement')
+                    else:
+                        source = next(source for source in snapshot['source_catalog'] if source['kind'] == 'message')
+                        self.assertNotIn(source['id'], {changed['id'] for changed in snapshot['sources']})
+                    return [
+                        item(snapshot, 'review', review_change='update', trip_confirmation=True,
+                             action_id=original['action_id'],
+                             sources=[dict(source_id=source['id'], source_hash=source['content_hash'])],
+                             action=dict(action(), title='Wycieczka klasy 1x', temporal_kind='event', start=start)),
+                        item(snapshot, 'ignore', action=None),
+                    ]
+
+                runtime.select = proposed_confirmation
+                preview = planner.run(NOW, preview=True)
+                self.assertEqual(preview['status'], 'preview')
+                self.assertEqual(self.store.pending_operations(), pending)
+                committed = planner.run(NOW)
+                self.assertEqual(committed['model_calls'], 0)
+                ignored, unrelated = committed['items']
+                self.assertEqual((ignored['operation'], ignored['proposal_id']), ('ignore', original['proposal_id']))
+                self.assertEqual(unrelated['operation'], 'ignore')
+                approved, = self.store.list_proposals()
+                self.assertEqual((approved['id'], approved['status'], approved['user_approved']),
+                                 (original['proposal_id'], 'pending', True))
+                self.assertEqual(self.store.pending_operations(), pending)
+
+        self.assertEqual(runtime.writes, [])
+        self.execute_pending(runtime, planner)
+        written, = runtime.writes
+        self.assertEqual(written['operation_id'], queued['operation_id'])
 
     def test_new_trip_approval_governs_after_later_inference_and_one_calendar_write(self):
         from app.agenda import _rejected
@@ -298,10 +398,11 @@ class AgendaIntegrationTests(AgendaTests):
     def test_reconfirmation_guards_require_changed_available_referenced_school_body(self):
         from app.agenda import _prepare_item
         from app.agenda_incremental import assemble_incremental_snapshot
-        original, runtime, planner = self.rejected_trip()
+        original, runtime, _ = self.rejected_trip()
         self.confirm_trip(original, runtime)
         snapshot, _ = assemble_incremental_snapshot(self.store, {}, current=NOW)
-        for mode in ('context', 'catalog', 'deleted', 'retained', 'unreferenced', 'automatic', 'cancel', 'extracurricular', 'candidate', 'offer'):
+        for mode in ('context', 'catalog', 'deleted', 'retained', 'substitution', 'unreferenced', 'same_version',
+                     'unchanged', 'ordinary_review', 'automatic', 'cancel', 'extracurricular', 'candidate', 'offer'):
             with self.subTest(mode=mode):
                 selected = copy.deepcopy(snapshot)
                 proposed = runtime.select(selected)[0]
@@ -314,8 +415,19 @@ class AgendaIntegrationTests(AgendaTests):
                     changed['body_available'] = False
                     changed['deleted'] = mode == 'deleted'
                     changed['status'] = mode
+                elif mode == 'substitution':
+                    changed['kind'] = 'substitution'
                 elif mode == 'unreferenced':
                     proposed['sources'] = [ref for ref in proposed['sources'] if ref['source_id'] != changed['id']]
+                elif mode in ('same_version', 'unchanged'):
+                    target = next(entry for entry in selected['agenda'] if entry['id'] == original['action_id'])
+                    if mode == 'same_version':
+                        target['links'].extend(proposed['sources'])
+                    else:
+                        target['action']['activity_scope'] = 'school'
+                        proposed['action'] = target['action']
+                elif mode == 'ordinary_review':
+                    del proposed['trip_confirmation']
                 elif mode == 'automatic':
                     proposed.update(operation='update', review_change=None)
                 elif mode == 'cancel':
@@ -342,7 +454,8 @@ class AgendaIntegrationTests(AgendaTests):
             self.store.db.execute('INSERT INTO canonical_decisions VALUES (?,?,?)',
                 (target, '{"user_rejected":true}', NOW.isoformat()))
             self.store.db.execute("UPDATE sources SET content_hash='fictional-new-class-offer-confirmation' WHERE kind='announcement'")
-        runtime.select = lambda snapshot: [item(snapshot, 'review', action_id=target, review_change='create')]
+        runtime.select = lambda snapshot: [item(snapshot, 'review', action_id=target, review_change='update',
+            trip_confirmation=True, action=dict(action(), title='Wycieczka klasy 1x', temporal_kind='event', start='2030-03-15'))]
         guarded = planner.run(NOW)['items'][0]
         self.assertEqual(guarded['operation'], 'ignore')
         self.assertEqual(len(self.store.list_proposals()), 2)

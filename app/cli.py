@@ -62,7 +62,11 @@ def main(argv=None, *, config=None):
     selection = diagnostic.add_mutually_exclusive_group()
     selection.add_argument('--run', help='Exact sync run ID.')
     selection.add_argument('--at', help='Last incident at or before this ISO timestamp with UTC offset.')
-    sub.add_parser('agenda-preview', help='Plan the complete stored successful collection with fresh read-only Calendar state; does not refresh Librus sources or apply decisions.')
+    preview_help = (
+        'Preview the agenda from sources available in SQLite, including data saved during partial collections. '
+        'May read Google Calendar and call a paid model. Results stay in the local preview.'
+    )
+    sub.add_parser('agenda-preview', help=preview_help, description=preview_help)
     backup = sub.add_parser('backup')
     backup.add_argument('--destination', type=Path)
     migrate = sub.add_parser('migrate-decisions', help='Transfer minimal decisions directly from a read-only old database; never copy message history.')
@@ -85,7 +89,11 @@ def main(argv=None, *, config=None):
     run.add_argument('--scheduled', action='store_true', help=argparse.SUPPRESS)
     run.add_argument('--limit', type=int, default=100, choices=range(1, 101))
     run.add_argument('--credentials', type=Path)
-    reanalysis = sub.add_parser('reanalyze', help='Preview selected cached messages; --apply supersedes only untouched local proposals.')
+    retired_analysis_help = (
+        'Retired. Use agenda-preview to preview the whole agenda from stored sources. '
+        'It may read Google Calendar and call a paid model.'
+    )
+    reanalysis = sub.add_parser('reanalyze', help=retired_analysis_help, description=retired_analysis_help)
     reanalysis.add_argument('--message-id', action='append', required=True)
     reanalysis.add_argument('--apply', action='store_true')
     metadata = sub.add_parser('metadata-refresh', help='Preview title/timestamp updates to explicit existing event IDs.')
@@ -95,7 +103,7 @@ def main(argv=None, *, config=None):
     grouping.add_argument('--request-file', type=Path, help='Private JSON containing message_id, proposal_ids and source_evidence; preview only.')
     grouping.add_argument('--plan-file', type=Path, required=True)
     grouping.add_argument('--apply', action='store_true')
-    activation = sub.add_parser('source-activate', help='Plan or apply fresh source analysis under the sync lock; never execute saved preview payloads.')
+    activation = sub.add_parser('source-activate', help=retired_analysis_help, description=retired_analysis_help)
     activation.add_argument('--plan-file', type=Path, required=True)
     activation.add_argument('--apply', action='store_true')
     cleanup = sub.add_parser('cleanup-existing', help='Retire explicit stale local proposals using a private snapshot-bound plan; no Calendar changes.')

@@ -48,6 +48,30 @@ class CalendarFirstAgendaTests(unittest.TestCase):
                                  agenda_calendar=self.planner.calendar, current=at)
         return queued[0]
 
+    def test_one_event_preserves_planned_start_and_both_conflicting_meeting_times(self):
+        first = 'Zbiórka na uroczystość 12 marca o 08:30.'
+        second = 'Zbiórka na uroczystość 12 marca o 08:15.'
+        self.message(first)
+        self.store.save_message(dict(id='fictional-notice', subject='Uroczystość', sender='Fikcyjna szkoła',
+                                     sent_at=NOW.isoformat(), text=second))
+
+        def planned(snapshot):
+            self.assertCountEqual([row['text'] for row in snapshot['sources']], [first, second])
+            return [item(snapshot, action=dict(
+                action(), title='🎓 [Do sprawdzenia] Uroczystość', description='Zbiórka o 08:15 lub 08:30.',
+                start='2030-03-12T08:15:00+01:00', end='2030-03-12T12:00:00+01:00',
+                all_day=False, temporal_kind='event'))]
+
+        self.runtime.select = planned
+        result, = self.planner.run(NOW)['items']
+        self.assertEqual(len(result['sources']), 2)
+        self.dispatch()
+        event, = self.runtime.events.values()
+        self.assertEqual(event['start']['dateTime'], '2030-03-12T08:15:00+01:00')
+        self.assertIn('[Do sprawdzenia]', event['summary'])
+        self.assertIn('08:15', event['description'])
+        self.assertIn('08:30', event['description'])
+
     def test_arrival_preserves_return(self):
         def school(start, end):
             return dict(action(), title='Pokaz', all_day=False, temporal_kind='event',
@@ -150,6 +174,25 @@ class CalendarFirstAgendaTests(unittest.TestCase):
         self.assertNotIn('[Planowane]', saved['summary'])
         self.assertEqual(saved['end']['dateTime'], '2030-03-12T12:15:00+01:00')
         self.assertIn('Zbiórka o 10:15.', saved['description'])
+
+    def test_uncertain_ceremony_cannot_reopen_rejection_through_ordinary_review(self):
+        self.runtime.select = lambda snapshot: [item(snapshot, 'review', review_change='create',
+            action=dict(action(), title='Uroczystość', temporal_kind='event'))]
+        original, = self.planner.run(NOW)['items']
+        self.store.resolve_proposal(original['proposal_id'], 'ignore')
+        self.message('Termin uroczystości nie jest potwierdzony. Prosimy przynieść teczkę 13 marca.')
+        self.runtime.select = lambda snapshot: [
+            item(snapshot, 'review', review_change='update', action_id=original['action_id'],
+                 action=dict(action(), title='Uroczystość', temporal_kind='event',
+                             description='Termin nie jest potwierdzony.')),
+            item(snapshot, action=dict(action(), title='🎒 Przynieś teczkę', temporal_kind='reminder', start='2030-03-13')),
+        ]
+        ceremony, preparation = self.planner.run(NOW + timedelta(minutes=1))['items']
+        self.assertEqual((ceremony['operation'], ceremony['proposal_id']), ('ignore', original['proposal_id']))
+        self.assertEqual(preparation['operation'], 'create')
+        self.assertEqual(len(self.store.list_proposals()), 2)
+        self.assertEqual(self.dispatch()['event']['summary'], '[Librus] 🎒 Przynieś teczkę')
+        self.assertEqual(len(self.runtime.writes), 1)
 
     def test_live_correction_of_ongoing_activity_replaces_estimate(self):
         aid, eid = self.original()

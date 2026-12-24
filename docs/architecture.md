@@ -38,6 +38,8 @@ Najpierw ustal, w którym miejscu pojawia się różnica. Dla informacji „zbi�
 | Od faktu do lokalnego planu | [expand](../app/calendar_plan.py) odtwarza odwołania i przygotowuje plan. [Fakty](../app/calendar_facts.py) i [logistyka](../app/calendar_logistics.py) opisują czas i relacje. [Schemat wewnętrzny](../app/schemas/agenda_internal.json) oraz walidacja w agendzie obejmują więcej pól niż odpowiedź dostawcy. ID i uprawnienia do zapisu pochodzą z aplikacji. |
 | Zapis, decyzja lub brak działania | [Kontrakty](contracts.md#czas-decyzje-i-oferty) i [przykłady](product.md) określają oczekiwany efekt. Sprawdź propozycję, wersję, zapis zgody i wynik operacji, zanim przypiszesz błąd interpretacji modelowi. |
 
+Przykładem podziału odpowiedzialności jest [potwierdzenie wycieczki](contracts.md#czas-decyzje-i-oferty). Model rozpoznaje w tekście szkoły istotne potwierdzenie wcześniej niepewnego wyjazdu i wskazuje istniejącą sprawę. Dla chronionej sprawy może widzieć tylko odwołania. Dopiero kod weryfikuje ostatnią decyzję rodzica i ustala, czy wolno pokazać nową propozycję. Historia decyzji pozostaje w SQLite.
+
 ## Panel i granice danych
 
 [FastAPI](../app/web.py) obsługuje trasy i formularze, [szablony Jinja](../app/templates) oraz [zasoby statyczne](../app/static) tworzą polski interfejs. [Widok agendy](../app/agenda_view.py) grupuje sprawy i rozstrzyga widoczność decyzji. [Formularze](../app/review_form.py) i [grupy ofert](../app/offer_groups.py) chronią rewizje i wybór. [Widok aktywności](../app/activity_view.py) wyjaśnia skutki synchronizacji. Kliknięcie może zmienić stan lokalny i kolejkę. Samo w sobie nie uczy modelu ani nie uruchamia ponownej analizy historii.

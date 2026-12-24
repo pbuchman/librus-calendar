@@ -38,6 +38,9 @@ def expand(plan, view, references=None):
     items = []
     for item in plan['items']:
         op, target, action = item['operation'], item['action_id'], item['action']
+        if op == 'review_trip_confirmation':
+            op = 'review'
+            item = dict(item, operation=op, trip_confirmation=True)
         if any(sid not in hashes for sid in item['sources']):
             raise RuntimeFailure('planner_projection_reference_invalid')
         sources = [dict(source_id=sid, source_hash=hashes[sid]) for sid in item['sources']]

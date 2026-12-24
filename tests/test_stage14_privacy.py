@@ -114,16 +114,16 @@ class ParentHistoryTests(unittest.TestCase):
         self.assertEqual(local_body, remote_body)
         self.assertNotIn(b'proposalDelta', local_body)
 
-    def test_direct_body_matches_stage14_before_codec_extraction(self):
+    def test_direct_body_matches_compact_b_with_trip_confirmation(self):
         view = agenda.model_snapshot(snapshot_fixture())
         projected, _, prompt, references = agenda_compact.project_calendar(
             view, PlannerProjection(b'a' * 32), {row['id'] for row in view['agenda'][:2]})
         fixture = CalendarTrial()
         body = fixture.request_body(PlannerInput(prompt, CalendarBridge.trial_policy,
                                                  CalendarBridge.trial_schema))
-        # Captured from the existing Stage 14 B codec with the same fictional fixture and key.
+        # Captured via stage9_context.pack_projected (B), with this fixture, key and planner contract.
         self.assertEqual(sha256(body).hexdigest(),
-                         'ce1f5561fa56241f3a8af3f514bfcf29aad06b507f9e6dce2f3a4426442892f2')
+                         '61dde7746d9dd26507aee0eae2e6d65efa5aa121354b5e9558be972274b4532e')
         decoded = agenda_compact.unpack(prompt, references)
         history, = decoded.pop('past_index')
         self.assertEqual(history['title'], 'Fictional finished work')

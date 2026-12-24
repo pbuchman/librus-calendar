@@ -34,12 +34,12 @@ LEGACY_NAMES = {
 # First match wins. Put specific app and tooling paths above their fallbacks.
 AREAS = (
     ('skills', ('development', 'testing', 'evaluation', 'operations'), ('.agents/*',)),
-    ('planner', ('architecture', 'contracts', 'product'), (
+    ('planner', ('architecture', 'contracts', 'product', 'evaluation'), (
         'app/schemas/*', 'app/planner*.py', 'app/responses_planner.py',
         'app/agenda.py', 'app/agenda_compact.py', 'app/agenda_incremental.py',
         'app/calendar_plan.py', 'app/runtime_contract.py',
     )),
-    ('ui', ('product', 'contracts'), (
+    ('ui', ('product', 'contracts', 'testing'), (
         'app/web.py', 'app/templates/*', 'app/static/*', 'app/panel.py',
         'app/*_view.py', 'app/review_form.py',
     )),
