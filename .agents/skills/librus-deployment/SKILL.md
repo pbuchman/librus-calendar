@@ -5,7 +5,7 @@ description: Prepare, deploy, verify, and recover the Linux Librus Calendar appl
 
 # Librus Calendar deployment
 
-Use this skill for Librus releases, initial migration from the known legacy user units, live release verification, and compatible code recovery. The canonical implementation is `scripts/deploy.py` in the Librus repository; invoke it instead of duplicating installer shell commands. `docs/setup.md` supplies account and service configuration details.
+Use this skill for Librus releases, initial migration from the known legacy user units, live release verification, and compatible code recovery. The canonical implementation is `scripts/deploy.py` in the Librus repository; invoke it instead of duplicating installer shell commands. Read [operations](../../../docs/operations.md) for accounts, service configuration and recovery. Update that chapter and this procedure together when the release process changes.
 
 ## Authority and privacy
 

@@ -1,0 +1,144 @@
+# Testy i demo offline
+
+[Dokumentacja](README.md)
+
+Do sprawdzenia logiki aplikacji użyj testów `unittest` z fikcyjnymi danymi. Do sprawdzenia zachowania w przeglądarce uruchom demo na tymczasowej bazie i przejdź odpowiedni scenariusz ręcznie lub w Playwright. Oczekiwane zachowanie agendy i reguły decyzji opisuje [produkt](product.md).
+
+## Testy jednostkowe i integracyjne
+
+Uruchamiaj polecenia z katalogu głównego repozytorium po przygotowaniu środowiska Python 3.12 z `requirements.lock`. Na macOS zastosuj ustawienia katalogu tymczasowego i GNU Coreutils opisane w [środowisku deweloperskim](development.md).
+
+```sh
+.venv/bin/python scripts/run_tests.py
+```
+
+Tego polecenia używa CI na Linuksie. Uruchamia cały zestaw `unittest` w dwóch niezależnych procesach. Przy diagnozowaniu błędu można uruchomić cały zestaw kolejno w jednym procesie.
+
+```sh
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy pozostawiają rozwinięcie wzorca programowi `unittest`.
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p 'test_agenda*.py' -v
+```
+
+| Obszar | Wzorce plików do osobnych uruchomień |
+| --- | --- |
+| Pobieranie i prezentacja źródeł oraz luki w pobieraniu | `test_source_collectors.py`, `test_sources_web.py`, `test_collection_gap_history.py` |
+| Walidacja i materializacja agendy, wersje źródeł, ponowne użycie planu i podgląd | `test_agenda*.py`, `test_responses_planner.py` |
+| Bezpośrednia synchronizacja, tożsamość kalendarza i rozliczanie niepewnych zapisów | `test_direct_worker.py`, `test_google_calendar.py`, `test_google_binding.py`, `test_google_oauth.py` |
+| Decyzje rodzica, oferty i formularze, w tym wybór kalendarza z atrapą Google | `test_human_event_decisions.py`, `test_offer*.py`, `test_review_form*.py`, `test_google_picker_web.py` |
+| Stan aplikacji, historia prób i monitoring | `test_health_state.py`, `test_activity*.py`, `test_sync_incidents.py`, `test_monitoring.py` |
+| Izolacja i powtarzalność demo, widoki agendy, panel porównań | `test_demo.py`, `test_agenda_web.py`, `test_evaluation_panel.py` |
+| Zabezpieczenia instalatorów i wdrożeń w sztucznym środowisku | `test_installers.py`, `test_deployment.py`, `test_release_dev.py` |
+
+Część starszych testów, m.in. `test_codex_diagnostics.py` i `test_runtime.py`, korzysta z implementacji `tests/legacy_codex_runtime.py` przechowywanej na potrzeby regresji. Nazwa metody zaczynająca się od `test_legacy` może również oznaczać przypadek zgodności ze starszymi danymi w aktualnej ścieżce. Bezpośredni przepływ z Librusa przez Responses API do Google Calendar sprawdzają m.in. `test_direct_worker.py`, `test_responses_planner.py` i `test_google_calendar.py`. Testy podmieniają transport lub klientów.
+
+## Demo i szybkie sprawdzenie interfejsu
+
+```sh
+.venv/bin/python scripts/ui_fixture.py --scenario default
+```
+
+Otwórz [lokalne demo](http://127.0.0.1:8795). Serwer nasłuchuje na `127.0.0.1` i tworzy tymczasową bazę SQLite od nowa przy każdym uruchomieniu. Korzysta z jawnej konfiguracji i ustalonego zegara. Wariant domyślny zaczyna się 6 marca 2030 r. o 10:15 czasu warszawskiego. Nauczyciele, źródła, wyniki analizy i historia synchronizacji są fikcyjne. Zakończ własny proces przez Ctrl+C, aby usunąć stan demo. Gdy port jest zajęty lub chcesz zmienić wariant, uruchom np. `.venv/bin/python scripts/ui_fixture.py --port 8796 --scenario audit` i użyj [portu 8796](http://127.0.0.1:8796).
+
+Sprawdź odpowiedzi HTTP wariantu `default` w drugim terminalu.
+
+```sh
+(
+  set -e
+  DEMO_URL=http://127.0.0.1:8795
+  for page in / /messages /messages/demo-trip /sources /preview /review /activity; do
+    curl --noproxy 127.0.0.1 --fail --silent --show-error \
+      --output /dev/null --write-out '%{http_code} %{url_effective}\n' "$DEMO_URL$page"
+  done
+)
+```
+
+Oczekuj odpowiedzi 200 dla każdej strony. Ten przebieg sprawdza dostępność tras. Zachowanie po kliknięciu i skutki decyzji sprawdzaj w przeglądarce.
+
+1. Z najbliższego terminu przejdź do sprawy oraz źródła, a potem wróć na listę. Sprawdź położenie, fokus i zachowanie formularza po zmianie godziny, odświeżeniu statusu lub próbie opuszczenia strony. W stanie `audit` jest kilka kart i pozycja bez daty.
+2. Na `/sources` przefiltruj wiadomości, ogłoszenia i terminarz. Otwórz sprawę wyjścia do planetarium z `/preview` w wariancie `default`. Zobaczysz jedno działanie powiązane z trzema źródłami, zapisany czas zebrania źródeł i wcześniejsze odrzucenie. Podgląd pokazuje przygotowany plan bez formularza zatwierdzenia. Załączniki są oznaczane jako nieodczytane.
+3. Na `/review` otwórz ofertę pierwszej pomocy. Spośród trzech pierwotnych terminów w formularzu są do wyboru 9 i 12 marca, oba bez zaznaczenia. Miniony 5 marca pozostaje w historii grupy. Wybierz przyszły termin. Powinna zostać zakolejkowana tylko wybrana opcja, oferta powinna zniknąć z kolejki, a decyzja pozostać widoczna po odświeżeniu na `/messages/demo-training-choice`. W świeżej sesji sprawdź **Odrzuć całą ofertę** bez zaznaczania daty. Dwa spotkania cyklu na `/messages/demo-training-series` mają osobne decyzje.
+4. W wariancie `failure` wybierz termin oferty „Pracownia A” i sprawdź zachowanie po konflikcie zapisu. Ponownej decyzji wymaga tylko wybrany termin. Na `/activity` sprawdź awarię, odzyskanie oraz niepewny wynik zapisu. Powtórz na wąskim ekranie, przechodząc między kontrolkami klawiaturą.
+
+| Wariant | Dane i przebieg |
+| --- | --- |
+| `default` | Osiem fikcyjnych wiadomości, zapisany podgląd, alternatywne terminy pierwszej pomocy i osobna decyzja o robotyce. Przycisk **Sprawdź teraz** przyjmuje żądanie bez uruchamiania synchronizacji. |
+| `audit` | 52 materiały, sześć zapisanych wpisów, karty decyzji o terminie i odwołaniu, oferta z wyborem oraz sprawa bez daty. |
+| `empty` | Pusta agenda, brak podglądu i 24 udane próby bez zmian. |
+| `failure` | Awaria i odzyskanie, niepewny wynik zapisu oraz konflikt po wyborze terminu oferty. |
+| `history` | Druga strona decyzji, różne okresy historii, zmiana czasu i ręczna próba po opuszczonym uruchomieniu planowym. |
+| `evaluation`, `evaluation-empty` | Fikcyjny panel porównań z przykładowymi wynikami lub pustą listą. |
+
+W wariantach innych niż `default` **Sprawdź teraz** przesuwa zegar o sekundę i zapisuje lokalną próbę na danych fikcyjnych. Wstrzymanie zapisów pozwala sprawdzić, które skutki czekają na wznowienie. Osobny test izolacji demo sprawdza brak odczytów prywatnej konfiguracji i inicjalizacji rzeczywistych klientów, a także powtarzalność wiadomości, decyzji, zegara i wpisów.
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p 'test_demo.py' -v
+```
+
+## Playwright i zrzuty ekranu
+
+Node.js i Playwright służą wyłącznie do lokalnych testów przeglądarkowych. Poniższy skrypt w Bash lub Zsh używa sprawdzonej wersji Playwright i zainstalowanego Google Chrome na Macu. Gdy plik Chrome jest niedostępny, pobiera Chromium do katalogu próby. Instalację narzędzi i wyniki wszystkich wariantów trzyma poza repozytorium. Jednorazowe pobranie zależności wymaga internetu. Renderer uruchamia własny serwer demo, więc port 8796 musi być wolny.
+
+```sh
+(
+  set -e
+  QA="$(mktemp -d "${TMPDIR:-/tmp}/librus-qa.XXXXXX")"
+  printf 'Wyniki w %s\n' "$QA"
+  npm install --ignore-scripts --no-audit --prefix "$QA/tools" playwright@1.63.0
+  browser="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  if [ ! -x "$browser" ]; then
+    printf 'Brak Chrome pod wskazaną ścieżką. Używam Chromium z Playwright.\n'
+    export PLAYWRIGHT_BROWSERS_PATH="$QA/browsers"
+    "$QA/tools/node_modules/.bin/playwright" install chromium
+    browser=""
+  fi
+  result=0
+  for variant in default audit empty failure history evaluation evaluation-empty; do
+    .venv/bin/python scripts/render_demo.py --port 8796 --scenario "$variant" \
+      --playwright-module "$QA/tools/node_modules/playwright" --browser-executable "$browser" \
+      --output "$QA/$variant/images" --qa-output "$QA/$variant/proof" || result=1
+  done
+  exit "$result"
+)
+```
+
+Przy innej lokalizacji Chrome lub Chromium wpisz w `browser` właściwą ścieżkę do pliku wykonywalnego. `--node` wybiera inną instalację Node.js. Do pojedynczej próby ogranicz listę w pętli do wybranego wariantu.
+
+Sprawdzenia obejmują nawigację, fokus, kontrast, widoczność i dostępność kontrolek, zachowanie szkicu i ponowne wykonanie decyzji w izolowanej bazie. Renderer przerywa przy nieoczekiwanych żądaniach zewnętrznych lub błędach przeglądarki. Raport `checks.json` i zrzuty z kontroli znajdziesz w katalogu `proof` wariantu. W wariancie `audit` powiększenie gestem do 2× zmniejsza widoczny wycinek bez ponownego ułożenia tekstu. Gdy linia długiego odsyłacza do sprawy jest szersza od tego wycinka, test sprawdza początek, obrys fokusu oraz możliwość odczytania reszty po przesunięciu widoku bez utraty fokusu. Po błędzie sprawdź kod zakończenia i komunikat. Jeśli błąd wystąpił w kontroli agendy, `incomplete.json` i `last-state.png` pokazują ostatni zarejestrowany etap. Wybór kalendarza w wariancie `audit` korzysta z właściwego szablonu z podstawionymi danymi. Osobno `test_google_picker_web.py` sprawdza skutki formularzy z atrapą dostawcy.
+
+Wariant `default` odtwarza cztery obrazy. Jeśli celem jest aktualizacja obrazów w repozytorium, uruchom go z `--output docs/assets`. To także domyślny katalog renderera, więc do sprawdzeń przekazuj jawny `--output` poza repozytorium. `--qa-output` określa katalog oddzielnych zrzutów i raportu. Bez tego argumentu renderer zapisuje je w `librus-demo-qa` w systemowym katalogu tymczasowym.
+
+| Obraz | Zawartość |
+| --- | --- |
+| `inbox.png` | Lista fikcyjnych wiadomości aplikacji. |
+| `message-detail.png` | Szczegóły wiadomości i przygotowane rozpoznanie wyjścia do planetarium. |
+| `extracurricular-review.png` | Kolejka decyzji, w tym dodatkowe zajęcia i oferta z alternatywnymi terminami. |
+| `calendar-week.png` | Osobna ilustracja HTML tygodnia z wyjściem, spotkaniem rodziców i całodniowym terminem dostarczenia zgody. Ilustracja pomija niezatwierdzoną robotykę. |
+
+Grafiki pokazują oznaczenie **Demo — dane fikcyjne / fictional data**. Trzy pierwsze pochodzą z interfejsu aplikacji, a `calendar-week.png` z lokalnej ilustracji. Obrazy w repozytorium pochodzą z wcześniejszego wariantu z siedmioma wiadomościami. Widoki desktopowe mają szerokość 1440 px, a podstawowa próba mobilna używa 390×844 px. Wygląd może się różnić zależnie od czcionek i wersji przeglądarki.
+
+## Typowe problemy
+
+| Objaw | Co sprawdzić |
+| --- | --- |
+| Błąd bezpiecznej ścieżki lub pliku w testach na macOS | `/var` i `/tmp` prowadzą przez dowiązania do `/private`. Kod chroniący konfigurację i stan odrzuca ścieżki z dowiązaniami. Ustaw fizyczny `TMPDIR` zgodnie z [konfiguracją środowiska](development.md). Jeżeli odtwarzasz próbę z własnym izolowanym katalogiem domowym, użyj jego fizycznej ścieżki ustalonej przez `pwd -P` jako wartości `HOME` dla tego procesu. |
+| `stat: illegal option` lub inny błąd testu skryptu linuksowego na macOS | Sprawdź przez `stat --version`, czy `PATH` daje pierwszeństwo GNU `stat`. Instalatory wywołują `stat -c`, więc potrzebują GNU `stat` pod nazwą `stat`. |
+| `ModuleNotFoundError` przy uruchamianiu konkretnego modułu testów | Użyj `discover -s tests -p 'nazwa_pliku.py'` albo dodaj `PYTHONPATH=tests` przy podawaniu nazwy klasy lub metody. Sprawdź też interpreter i zależności z lockfile. |
+| Sporadyczny błąd w `ProcessObservationTests.test_write_spawn_error_is_safe_but_postspawn_io_error_is_uncertain` | Starszy test czeka 100 ms na wpis fikcyjnego podprocesu. Opóźniony start pod obciążeniem może zmienić zaobserwowany wynik. Powtórz sam test poniższym poleceniem i zbadaj, która asercja zawiodła. Zachowaj pierwotny wynik i potraktuj powtarzalną porażkę jako usterkę do wyjaśnienia. |
+| Port jest zajęty lub Playwright nie uruchamia przeglądarki | Zatrzymaj własny serwer albo użyj innego portu. Sprawdź ścieżkę modułu Playwright, instalację Chromium i ścieżkę pliku wykonywalnego, jeśli podajesz `--browser-executable`. |
+| Playwright czeka na kontrolkę lub podaje inną liczbę kart niż oczekiwana | Otwórz ten sam wariant demo i odtwórz ostatni krok z raportu. Porównaj stan danych i nazwę dostępną kontrolki z asercją. Rozbieżność może wynikać ze zmienionego scenariusza albo ujawniać regresję interfejsu. |
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m unittest -v \
+  test_codex_diagnostics.ProcessObservationTests.test_write_spawn_error_is_safe_but_postspawn_io_error_is_uncertain
+```
+
+## Granice weryfikacji
+
+- Testy repozytorium, demo i renderer sprawdzają kod oraz przygotowane przypadki bez prawdziwych kont, wiadomości i połączeń z usługami. Fikcyjny ekran wyboru kalendarza i wyniki planu potwierdzają zachowanie interfejsu z podstawionymi danymi. Urządzenie fizyczne, czytnik ekranu, inne silniki przeglądarek i działanie usług wymagają oddzielnego sprawdzenia.
+- Na rzeczywistym profilu `agenda-preview` i `sync --dry-run` korzystają z ostatniego pełnego zapisanego zbioru źródeł i aktualnego odczytu Calendar. Mogą uruchomić skonfigurowany planer i przekazać mu treść. Do prób offline wybierz demo lub test z atrapami. Zgodność kont i działanie wdrożenia sprawdzaj według [instrukcji operacyjnej](operations.md).
+- Porównania jakości planera na zamrożonym zbiorze oraz pomiary modeli mają odrębną procedurę i zakres danych. Opis zawiera [ewaluacja](evaluation.md).

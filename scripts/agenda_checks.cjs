@@ -262,10 +262,11 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await focusIs(last);
       assert.ok(Math.abs((await last.boundingBox()).y-oldTop)<20);
       await visit('/');
-      assert.equal(await get('.review-count strong').innerText(), '4');
+      assert.equal(await get('.review-count strong').innerText(), '3');
       const decisions = await links('.entry [data-decision]');
-      assert.equal(decisions.length,5);
-      assert.equal(new Set(decisions.map(q=>q.url)).size,4);
+      assert.equal(decisions.length,4);
+      const distinctDecisions = new Set(decisions.map(q=>q.url)).size;
+      assert.equal(distinctDecisions,3);
       const candidates = await get('.entry [data-open-action]').evaluateAll(list => list.map(el=>el.href));
       let found = false;
       for (const href of candidates) {
@@ -281,7 +282,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       }
       assert.equal(found,true);
       report('E17 E19','Calendar → source → human decision, three profiles, chronological rows, filter and keyboard return',
-             {width,height,ratings:3,visible:2,offerControls:5,distinctDecisions:4,overflow:0});
+             {width,height,ratings:3,visible:2,decisionLinks:decisions.length,distinctDecisions,overflow:0});
     }
     await size(390,844);
     await open(3);
@@ -365,8 +366,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await size(1280,720);
     await visit('/');
     const entries = await links('.entry [data-open-action]');
-    assert.equal(entries[0].title, 'Pierwsza próba');
-    assert.equal(entries.filter(e => e.title.startsWith('Zajęcia ')).length, 101);
+    assert.equal(entries[0].title, '📅 Pierwsza próba');
+    assert.equal(entries.filter(e => e.title.startsWith('📅 Zajęcia ')).length, 101);
     const times = await get('.entry .entry-time time').evaluateAll(rows => rows.map(e => e.dateTime));
     // The hour and date grammar is local Warsaw time. A date-only entry leads a timed one.
     assert.deepEqual(times, [...times].sort());
@@ -397,7 +398,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       const controls = page.getByRole(role, {name:new RegExp('^' + prefix + contextual.source)});
       assert.equal(await controls.count(), 100, role + ' names with dates');
       const actual = await controls.evaluateAll(all => all.map(e => e.getAttribute('aria-label')));
-      assert.deepEqual(actual, names.map(n => prefix + n.replace('Zatwierdź termin, ', '')));
+      assert.deepEqual(actual, names.map(n => prefix + n.replace(/^Tak, dodaj, /, '')));
     }
     const drafts = get('.proposal input[name=title]');
     await drafts.nth(1).fill('Projekt drugiej pozycji');
@@ -496,11 +497,12 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.equal(original.events, 6);
     assert.equal(original.proposals_review, 5);
     assert.equal(original.operations_unknown, 1);
-    assert.equal(await get('.review-count strong').innerText(), '4');
+    assert.equal(await get('.review-count strong').innerText(), '3');
     assert.equal(await get('.tabs [aria-current=page]').innerText(), 'Agenda');
     const decisions = await links('.entry [data-decision]');
-    assert.equal(decisions.length, 5);
-    assert.equal(new Set(decisions.map(item => item.url)).size, 4);
+    assert.equal(decisions.length, 4);
+    const cardCount = new Set(decisions.map(item => item.url)).size;
+    assert.equal(cardCount, 3);
     for (const state of ['confirmed','pending','conflict','unknown','offer','review']) {
       assert.ok(await get('.entry .state.' + state).count(), 'Missing state ' + state);
     }
@@ -534,7 +536,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.deepEqual(await api('status'), original);
     report('47', 'Read-only APIs retain original limits and data', {events:6,sourcePages:[50,2],messages:14});
     await visit('/review');
-    assert.equal(await get('.proposal').count(), 4);
+    assert.equal(await get('.proposal').count(), cardCount);
     assert.equal(await get('.proposal input[type=radio]:checked').count(), 0);
     assert.equal(await get('blockquote:empty').count(), 0);
     assert.ok(!await get('main').innerText().then(t => t.includes('None')));
@@ -544,7 +546,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     }
     await get('.tabs [href="/"]').click();
     await get('#agenda-title').waitFor();
-    report('F01 U03 V09 01 22 23', 'All active actions reach the current card, focus follows the anchor, empty quotes do not draw bars', {actions:5,cards:4,preselected:0});
+    report('F01 U03 V09 01 22 23', 'All active actions reach the current card, focus follows the anchor, empty quotes do not draw bars', {actions:decisions.length,cards:cardCount,preselected:0});
   }
 
   async function decisionContext() {
@@ -566,7 +568,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       if (!paused) {
         await size(390,844);
         const targets = new Set((await links('.entry [data-decision]')).map(d => d.url));
-        assert.equal(targets.size, 4);
+        assert.equal(targets.size, 3);
         const heights = [];
         for (const url of targets) {
           await visit(url);
@@ -585,10 +587,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
           assert.match(note.text, /wstrzymane.*Zachowamy decyzję.*po wznowieniu zapisów/);
           heights.push(Math.round(note.gap));
         }
-        await visit('/review');
-        const undated = /Brak daty rozpoczęcia, pozycja \d+$/;
-        for (const role of ['article','link','button']) assert.ok(await page.getByRole(role,{name:undated}).count());
-        report('U03 UX05 23 31', 'Anchored active controls with local notice, including undated, offer and cancellation', {gapsPx:heights});
+        report('U03 UX05 23 31', 'Anchored active controls with local notice, including offer and cancellation', {gapsPx:heights});
       }
     }
   }
@@ -993,22 +992,16 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await get('[data-return-row]').click();
     assert.equal(new URL(page.url()).searchParams.get('history'), '1');
     await get('.switch').click();
-    await get('#undated [data-decision]').click();
-    const target = get(new URL(page.url()).hash);
-    await focusIs(target);
-    assert.equal(await field(target,'start').inputValue(), '');
-    assert.match(await target.innerText(), /W ogłoszeniu nie podano daty/);
-    await submit(target.locator('button.primary'),422);
-    const missing = get('[aria-invalid=true][name=start]');
-    await focusIs(missing);
-    assert.match(await missing.locator('..').innerText(), /Wpisz dzień/);
-    assert.ok(!(await get('main').innerText()).includes('None'));
-    const reject = get('.decision-form:has([name=start][aria-invalid]) button[value=reject]');
-    await submit(reject);
-    await page.reload();
-    assert.equal(await get('.review-count').count(),0);
+    const undated = get('#undated');
+    assert.match(await undated.innerText(), /Brak daty rozpoczęcia/);
+    assert.equal(await undated.locator('[data-decision], form, button').count(), 0);
+    await undated.locator('[data-open-action]').click();
+    await focusIs(get('#detail'));
+    assert.match(await get('#detail').innerText(), /W ogłoszeniu nie podano daty/);
+    assert.equal(await get('#detail [data-decision]').count(), 0);
+    await visit('/review');
     assert.equal(await get('.proposal').count(),3);
-    report('A1 F05 F09 25 40', 'Undated approval blocked at the field, dismissal persists without entering date', {remaining:3,invalidStatus:422});
+    report('A1 F05 F09 25 40', 'Undated issue keeps its evidence without opening a decision', {remaining:3});
   }
 
   async function guardDrafts() {

@@ -116,9 +116,10 @@ async function testLateSummary(page) {
     await page.screenshot({path:path.join(output,'message-detail.png'),fullPage:true});
     await page.getByRole('link',{name:/^Decyzje/}).click();
     await page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true}).waitFor();
-    const evidence = page.locator('article.proposal').filter({
+    const robotics = page.locator('article.proposal').filter({
       has:page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true})
-    }).locator('details.evidence');
+    });
+    const evidence = robotics.locator('details.evidence');
     const quote = evidence.locator('blockquote').filter({hasText:'Udział jest dobrowolny i wymaga zapisu przez rodzica.'});
     await evidence.locator('summary').click();
     assert.ok(await quote.isVisible());
@@ -126,16 +127,22 @@ async function testLateSummary(page) {
     await page.evaluate(()=>window.scrollTo(0,0));
     assert.equal(await page.locator('blockquote').evaluateAll(items=>items.some(e=>!e.textContent.trim())),false);
     await page.screenshot({path:path.join(output,'extracurricular-review.png'),fullPage:false});
-    await page.locator('article.proposal').filter({has:page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true})}).getByRole('button',{name:/^Zatwierdź termin, Dodatkowe warsztaty/}).click();
+    await robotics.getByRole('button',{name:/^Tak, dodaj, Dodatkowe warsztaty/}).click();
     // The redirected queue can still be parsing the script before its first form.
     await page.waitForURL(baseURL+'/review?notice=resolved', {waitUntil:'domcontentloaded'});
     const proposals = await (await page.request.get(baseURL+'/api/proposals')).json();
     if(!proposals.some(p=>p.message_id==='demo-robotics' && p.status==='pending' && p.user_approved===true)) throw Error('Approval did not persist');
     const offer = page.locator('.offer-group');
-    if(await offer.getByRole('radio').count() !== 3) throw Error('Incomplete offer options');
+    const [openOffer] = await (await page.request.get(baseURL+'/api/proposal-groups')).json();
+    assert.equal(openOffer.members.length, 3);
+    const expired = openOffer.members.find(option => option.start.startsWith('2030-03-05'));
+    assert.equal(expired.status, 'ignored');
+    const options = offer.getByRole('radio');
+    assert.equal(await options.count(), 2);
+    assert.deepEqual(await options.evaluateAll(inputs => inputs.map(input => input.value).sort()),
+      openOffer.members.filter(option => option.id !== expired.id).map(option => option.id).sort());
     if(await offer.locator('input[type=radio]:checked').count()) throw Error('Offer preselects a date');
-    if(!await offer.getByRole('radio').first().isDisabled()) throw Error('Past option selectable');
-    await offer.getByRole('radio').nth(1).check();
+    await offer.getByRole('radio',{name:/09\.03\.2030/}).check();
     await offer.getByRole('button',{name:/^Dodaj wybrany termin, Szkolenie pierwszej pomocy, pozycja /}).click();
     await page.goto(baseURL+'/messages/demo-training-choice');
     await page.getByText('Wybrano termin',{exact:true}).waitFor();
@@ -178,7 +185,7 @@ async function testLateSummary(page) {
     fs.writeFileSync(path.join(qaOutput,'checks.json'),JSON.stringify({
       browser:browser.version(),desktop:[1440,1080],mobile:[390,844],
       identity:true,nonblank:true,noFrameworkOverlay:true,consoleErrors:errors,evidence:linkEvidence,
-      interactions:['out-of-order status replies keep the latest summary, draft, focus and fixed history window','whole-agenda preview → one trip with three sources → shared action detail; preview has no mutation forms','inbox → source detail → recognized event','review → approve standalone → pending with user_approved=true','offer → no default, past disabled → select future → all siblings closed → same state in message detail','pause writes → paused','check now → demo-only request notice','mobile inbox → detail'],
+      interactions:['out-of-order status replies keep the latest summary, draft, focus and fixed history window','whole-agenda preview → one trip with three sources → shared action detail; preview has no mutation forms','inbox → source detail → recognized event','review → approve standalone → pending with user_approved=true','offer → no default, expired date hidden and stored as ignored → select future → all siblings closed → same state in message detail','pause writes → paused','check now → demo-only request notice','mobile inbox → detail'],
       network:'Only localhost app assets and local illustration; no service/model/calendar calls.',
       blockedRequests,
       screenshots:['inbox.png','message-detail.png','extracurricular-review.png','calendar-week.png']

@@ -1,0 +1,47 @@
+# Rejestr decyzji
+
+[Mapa projektu](README.md) · [Historia i dawne specyfikacje](history.md)
+
+Najnowsze jednoznaczne ustalenie właściciela określa wymaganie. Kod i test pokazują, co rzeczywiście działa. Zatwierdzona specyfikacja pomaga ustalić szczegóły. Dawne plany, propozycje, notatki oraz wyniki eksperymentów służą do wyjaśnienia kontekstu. Zgoda na wcześniejszy koszt, wdrożenie lub dostęp dotyczyła tamtego działania.
+
+Przy zmianie istotnej decyzji dopisz datę, powód, konsekwencję, dowód i odsyłacz do obowiązującego opisu. Wskaż, co straciło moc. Propozycję oznacz jako otwartą. Jeżeli kod odbiega od decyzji, zapisz rozbieżność aż do jej sprawdzonego usunięcia. Poniższe daty wskazują uzgodnienie lub zmianę w repozytorium. Stan konkretnej instalacji wymaga osobnego sprawdzenia.
+
+## Obowiązujące decyzje
+
+### Jedna agenda i trwałe wersje źródeł · 19–23.10.2026
+
+Ta sama sprawa może wracać w wiadomości, ogłoszeniu i terminarzu. Osobna interpretacja każdego źródła utrudniała zachowanie tożsamości sprawy. [Wspólna agenda](https://github.com/pbuchman/librus-calendar/pull/12) zastąpiła rozdzielone silniki. [Przetwarzanie przyrostowe](https://github.com/pbuchman/librus-calendar/pull/17) ograniczyło wielokrotne wysyłanie historii i pozwala dokładnie ustalić, jaka wersja została obsłużona. Pozostaje jedna baza z istniejącymi decyzjami i trwałym dziennikiem. Etap dowodu koncepcji i wymiany silnika jest zakończony. [Mechanizm i testy](contracts.md#źródła-i-checkpoint).
+
+### Rozdzielenie modelu, zapisu i środowisk · 12.12.2026
+
+[Responses API i Google Calendar REST](https://github.com/pbuchman/librus-calendar/pull/27) zastąpiły w aktywnej ścieżce narzędzia dawnego wykonawcy. Model proponuje plan, uprawnienie do zmiany i jej wykonanie pozostają w kodzie. Ułatwia to wykazanie, co wysłano i czy konkretny zapis nastąpił. Kod w testach regresji nadal obsługuje historyczne przypadki. [Wybór agenta do implementacji](https://github.com/pbuchman/librus-calendar/pull/31) jest niezależny od konfiguracji planera. DEV ma odrębne konto, kalendarz, bazę i usługi, aby próby nie zmieniały danych PROD. [Architektura](architecture.md) i [rozdzielenie instancji](operations.md#instancje-i-dostęp).
+
+### Porównywalność wyników · 16–20.12.2026
+
+Zmiana zbioru, czasu dostępności danych albo reguł oceny może wyglądać jak poprawa programu. Dlatego zwykłe porównanie korzysta z istniejącego B i jednego nowego przebiegu na wersję. Oddzielny pełny odbiór wymaga dwóch niezależnych kalendarzy z identycznym wejściem, w formacie B i bez odtwarzania kliknięć. Każdy musi obronić się osobno. Wynik PROD to materiał porównawczy. O poprawności rozstrzygają ówczesne źródła i potrzeby rodzica. Symulacja DEV ma osobny zbiór i budżet. Nie dostrajaj promptu do numeru sprawy, nazwiska lub jednej daty. [Metoda i kryteria](evaluation.md), [testy odtworzenia](../tests/test_calendar_first_replay.py).
+
+### Kalendarz wystarcza rodzicowi · 20.12.2026
+
+Właściciel przyjął, że rodzic może nigdy nie zajrzeć do panelu. Dlatego przy ryzyku pominięcia ważnego działania pierwszeństwo ma użyteczne przypomnienie z widoczną niepewnością. Odrębne obowiązki mogą dać kilka wpisów. Kolejna wiadomość o tym samym wydarzeniu aktualizuje istniejący wpis. Wpis o możliwości udziału nie stanowi zgody. Założenie obejmuje też właściwy dzień przygotowania, realny czas nieobecności i ochronę prywatności. [Przykłady](product.md), [instrukcja modelu](../app/schemas/agenda_plan.md) i [zmiana zachowania agendy](https://github.com/pbuchman/librus-calendar/pull/39).
+
+| Zagadnienie | Co obowiązuje i dlaczego | Jak sprawdzić |
+| --- | --- | --- |
+| Nauka preferencji i historia | [Dawne uczenie na wyborach](https://github.com/pbuchman/librus-calendar/pull/21) wycofano. Decyzja dotyczy konkretnej sprawy, więc kolejna propozycja nie może dziedziczyć zgody. Historia, flagi, przykłady i uzasadnienia pozostają lokalne także po skróceniu wejścia. SQLite chroni wcześniejsze wybory. | [Kontrola obu formatów wejścia](../tests/test_stage14_privacy.py), [granice decyzji](product.md#co-rozstrzyga-rodzic). |
+| Wieloterminowa oferta | Nowa informacja o alternatywach daje jedno przypomnienie z listą. Rezerwowanie kilku terminów sugerowałoby udział. [Istniejące grupy](https://github.com/pbuchman/librus-calendar/pull/7) zachowują jeden wybór i ochronę odrzucenia. Demo zawiera takie grupy. | [Kontrakt wyboru](contracts.md#czas-decyzje-i-oferty), [test grup](../tests/test_offer_groups.py). |
+| Odwołanie i edycja ręczna | Oznaczenie własnego wydarzenia jako odwołanego zachowuje informację dla rodzica. Usunięcie wymaga potwierdzenia. Przy obu operacjach nadal chronimy ręczne zmiany. | [Reguły zapisu](contracts.md#zapis-konflikty-i-odzyskiwanie), [testy edycji](../tests/test_calendar_edits.py). |
+| Spóźniona wiadomość | Przeszły alarm niczego nie przypomni. Obowiązuje harmonogram z ciszą nocną i zbiorczym alarmem. Dawne godziny ze specyfikacji wcześniejszych etapów straciły moc. | [Przykład z godzinami](product.md#alarm-po-opóźnionej-synchronizacji), [testy alarmów](../tests/test_reminder_schedule.py). |
+
+### Dostawa i diagnostyka · 20–23.12.2026
+
+- Wydanie zachowuje stan, kolejkę i zweryfikowane wpisy. [Kontrola szczególnej migracji przyszłych wpisów](https://github.com/pbuchman/librus-calendar/pull/40) nie jest zwykłym krokiem wdrożenia. [CI może ponownie użyć sprawdzonego pakietu](https://github.com/pbuchman/librus-calendar/pull/41) wyłącznie dla zgodnej rewizji. Właściciel określa środowiska. [Dostęp zależy od celu](https://github.com/pbuchman/librus-calendar/pull/43). [Procedura wydania](operations.md#rutynowe-wydanie-dev-i-prod).
+- Alarm ma pozwolić rozpoznać etap, przyczynę i późniejszy powrót do normy bez ujawniania treści. [Diagnostyka SentryBox](https://github.com/pbuchman/librus-calendar/pull/46) i [klasyfikacja błędów uwierzytelnienia](https://github.com/pbuchman/librus-calendar/pull/48) rozdzielają różne przyczyny. Ograniczone ponowienia [odczytu Calendar](https://github.com/pbuchman/librus-calendar/pull/49) i [odczytów Librusa](https://github.com/pbuchman/librus-calendar/pull/50) dotyczą określonych operacji GET. Niepewny zapis wymaga dowodu z odczytu. [Diagnostyka](operations.md#diagnostyka-synchronizacji-i-sentrybox).
+
+### Dokumentacja razem ze zmianą · 24.12.2026
+
+Dawne plany i powielone opisy podawały sprzeczne instrukcje. Utrzymuj jeden polski opis każdego zagadnienia w tym katalogu. Zasady dla agentów i skille kierują do niego. Odpowiedzialność za aktualność spoczywa na autorze i recenzencie każdej zmiany. [Kontrola formalna](development.md#kontrola-dokumentacji) dopuszcza udokumentowany brak wpływu.
+
+## Znane rozbieżności i granice dowodu
+
+- [Pomoc CLI](../app/cli.py) nadal wymienia `reanalyze` i `source-activate`. [Ponowna analiza wybranych wiadomości](../app/sync.py) zwraca `agenda_whole_snapshot_required`, a [aktywacja starego silnika](../app/source_admin.py) odmawia działania. Do podglądu całej agendy służy `agenda-preview`. Na pustej bazie podgląd może zwrócić `agenda_learner_unverified`. Wymaga wcześniejszego [zebrania źródeł](operations.md#pierwsze-uruchomienie-i-zmiany-powiązania-oauth).
+- Prywatne dane i narzędzia do pełnego odbioru nie są częścią klonu. Publiczne testy obejmują kontrakty i fikcyjne przypadki. Brak wyniku na rzeczywistych tekstach oznacz jako brak dowodu, również gdy testy przeszły. [Pełny odbiór](evaluation.md#pełny-odbiór-kalendarza).
+- [Zrzuty demo](testing.md#playwright-i-zrzuty-ekranu) pochodzą z wcześniejszego zestawu danych. Bieżące działanie sprawdzaj w uruchomionym demo i testach.

@@ -3,6 +3,8 @@ name: librus-evaluation
 description: Odtwórz historię Librusa w prywatnej symulacji DEV, porównaj A/B/C, sprawdź status, wznów lub pokaż wyniki.
 ---
 
+Wybierz procedurę według [celu ewaluacji](../../../docs/evaluation.md). Ten skill dotyczy izolowanej symulacji DEV. Lokalne porównanie na zamrożonym zbiorze i pełny odbiór kalendarza mają oddzielne procedury. Zmiany symulacji uwzględnij też w rozdziale o ewaluacji.
+
 Polecenia „Postaw DEV od nowa z ostatnich 60 dni” i „Odtwórz historię od 1 grudnia 2026” znaczą wyłącznie symulację.
 Nie używaj rebuild ani narzędzi resetowania, nie wskazuj czynnej bazy i nie zmieniaj Google.
 

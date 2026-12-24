@@ -135,7 +135,7 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
     for (const [from,to] of bothWays(phone,rotated)) {
       await size(...from);
       await visit('/review');
-      const card = get('.decisions .proposal').nth(1);
+      const card = get('.decisions [data-proposal-id]:has(button[value=approve])');
       const title = card.locator('[name=title]');
       const time = card.locator('[name=start_time]');
       await title.fill('Termin po zmianie');
@@ -155,12 +155,13 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
   }
 
   async function nativeFields() {
-    for (const [type,index] of [['date',3],['time',1]]) {
+    for (const type of ['date','time']) {
       for (const [from,to] of [...bothWays(phone,[760,844]), ...bothWays(wide,narrow),
                                ...bothWays(phone,rotated), ...bothWays([768,1024],[896,1024])]) {
         await size(...from);
         await visit('/review');
-        const card = get('.decisions .proposal').nth(index);
+        const card = get('.decisions [data-proposal-id]:has(button[value=approve])');
+        if (type === 'date') await card.locator('[name=all_day]').check();
         const field = card.locator('input[type=' + type + ']').last();
         const approve = card.locator('button[value=approve]');
         await card.locator('summary').first().focus();

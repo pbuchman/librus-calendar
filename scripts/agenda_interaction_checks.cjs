@@ -6,6 +6,8 @@ const {focusedControl} = require('./agenda_focus_checks.cjs');
 const settle = page => page.evaluate(() => new Promise(done =>
   requestAnimationFrame(() => requestAnimationFrame(done))));
 
+const auditDecision = get => get('.decisions [data-proposal-id]:has(button[value=approve])');
+
 async function earlyActionCheck({page, get, visit, size, report}) {
   await size(320,568);
   await visit('/');
@@ -20,7 +22,7 @@ async function earlyActionCheck({page, get, visit, size, report}) {
     await get('#menu-review').click({noWaitAfter:true});
     await page.waitForURL('**/review',{waitUntil:'commit'});
     await page.waitForFunction(() => document.readyState === 'interactive');
-    const card = get('.decisions .proposal').nth(3);
+    const card = auditDecision(get);
     const reject = card.locator('button[value=reject]');
     await card.locator('button[value=approve]').focus();
     await page.keyboard.press('Tab');
@@ -45,8 +47,7 @@ async function earlyActionCheck({page, get, visit, size, report}) {
 
 async function actionResizeChecks({page, get, visit, size, report, scenario, display}) {
   if (scenario === 'audit') await earlyActionCheck({page,get,visit,size,report});
-  const index = scenario === 'history' ? 0 : 3;
-  const card = get('.decisions .proposal').nth(index);
+  const card = scenario === 'history' ? get('.decisions [data-proposal-id]').first() : auditDecision(get);
   const approve = card.locator('button[value=approve]');
   const reject = card.locator('button[value=reject]');
   const reset = card.locator('button[type=reset]');
@@ -77,7 +78,7 @@ async function actionResizeChecks({page, get, visit, size, report, scenario, dis
           measurements.push([w,h,box.top,box.bottom,box.ring,box.name]);
         }
         report('V07 33 35 46', 'Focused decision and its name stay visible across short windows and turns',
-               {index,tabs,action:await button.innerText(),bar:await page.evaluate(() => innerWidth-document.documentElement.clientWidth),measurements});
+               {tabs,action:await button.innerText(),bar:await page.evaluate(() => innerWidth-document.documentElement.clientWidth),measurements});
         assert.ok(measurements.every(row => row[4] && row[5]), JSON.stringify(measurements));
       }
       await page.keyboard.press('Shift+Tab');
@@ -158,7 +159,7 @@ async function diagnosticChecks({page, get, visit, size, report}) {
 async function validationReturnChecks({scenario, page, get, visit, size, focusIs, submit, report}) {
   const later = scenario === 'history';
   const path = later ? '/review?offset=100' : '/review';
-  const card = get('.decisions .proposal').nth(later ? 0 : 3);
+  const card = later ? get('.decisions [data-proposal-id]').first() : auditDecision(get);
   const field = card.locator('[name=start]');
   const title = card.locator('[name=title]');
   const draft = 'Próbna zmiana tytułu';
@@ -184,7 +185,7 @@ async function validationReturnChecks({scenario, page, get, visit, size, focusIs
     page.on('request',inspect);
     try {
       if (edited) await title.fill(draft);
-      if (later) await field.fill('');
+      await field.fill('');
       await submit(card.locator('button[value=approve]'),422);
       await focusIs(field);
       assert.equal(await field.getAttribute('aria-invalid'),'true');

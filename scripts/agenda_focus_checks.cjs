@@ -53,6 +53,44 @@ async function focusChecks({page, visit, size, report}) {
   const settle = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(done))));
 
+  async function panIssueLabel(point) {
+    if (point.scale <= 1 || !point.control.startsWith('issue-')) return null;
+    const lines = await page.evaluate(() => {
+      const link = document.activeElement;
+      if (!link.matches('#issues a')) return [];
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      return [...range.getClientRects()].map(({left,top,right,bottom}) => ({left,top,right,bottom}));
+    });
+    const [left,top,right,bottom] = point.view;
+    const width = right - left;
+    if (!lines.some(line => line.right - line.left > width)) return null;
+    for (const line of lines) {
+      const readableRight = line.right - line.left > width ? line.left + width / 2 : line.right;
+      assert.ok(line.top >= top && line.bottom <= bottom && line.left >= left && readableRight <= right);
+    }
+
+    // Pinch zoom does not wrap wide issue links. Read the rest by panning
+    // across overlapping windows while the keyboard focus stays on the link.
+    const end = Math.max(...lines.map(line => line.right));
+    const views = [point.view];
+    let reached = right;
+    while (reached < end) {
+      await page.mouse.move(12,12);
+      await page.mouse.wheel(Math.floor(width / 2),0);
+      await page.waitForFunction(right => visualViewport.offsetLeft + visualViewport.width > right, reached);
+      await settle();
+      const next = await page.evaluate(focusedControl);
+      assert.equal(next.control,point.control);
+      assert.equal(next.scale,point.scale);
+      assert.ok(next.view[0] < reached && next.view[2] > reached);
+      assert.ok(lines.every(line => line.top >= next.view[1] && line.bottom <= next.view[3]));
+      views.push(next.view);
+      reached = next.view[2];
+    }
+    return {lines,views};
+  }
+
   async function manualPan(key) {
     const target = await page.evaluateHandle(() => document.activeElement);
     const position = () => page.evaluate(() => [visualViewport.pageLeft,visualViewport.pageTop]);
@@ -73,12 +111,12 @@ async function focusChecks({page, visit, size, report}) {
 
   try {
     for (const [width,height,path,stop,expected,expandSources] of [
-      [1440,900,'/review',18,'all_day'],
+      [1440,900,'/review',null,'all_day'],
       [1280,720,'/sources',14,'filter-substitution'],
       [1210,480,'/sources',14,'filter-substitution'],
-      [1280,520,'/review',18,'all_day'],
-      [390,844,'/review',18,'all_day'],
-      [320,640,'/review',18,'all_day'],
+      [1280,520,'/review',null,'all_day'],
+      [390,844,'/review',null,'all_day'],
+      [320,640,'/review',null,'all_day'],
       [844,390,'/review',null,'all_day',true]
     ]) {
       await size(width,height);
@@ -87,6 +125,7 @@ async function focusChecks({page, visit, size, report}) {
       await settle();
       for (const key of ['Tab','Shift+Tab']) {
         const seen = new Set(), missed = [];
+        const issuePans = [];
         let steps = 0, pans = 0, checks = 0;
         async function press(move) {
           await page.keyboard.press(move);
@@ -95,7 +134,9 @@ async function focusChecks({page, visit, size, report}) {
           checks++;
           assert.equal(point.scale,2);
           assert.notEqual(point.type,'BODY');
-          if (!point.name || !point.ring) missed.push({move,steps,...point});
+          const issuePan = point.ring && !point.name && await panIssueLabel(point);
+          if (issuePan) issuePans.push(issuePan);
+          if (!point.ring || (!point.name && !issuePan)) missed.push({move,steps,...point});
           return point.control;
         }
         for (;;) {
@@ -133,12 +174,17 @@ async function focusChecks({page, visit, size, report}) {
         assert.ok(seen.has(expected));
         if (expandSources) assert.ok([...seen].some(id => id.startsWith('source-')));
         if (path === '/review') {
-          for (const control of ['title','start','start_time','end','end_time','proposal_id','action','decision']) {
+          for (const control of ['title','all_day','start','start_time','end','end_time','proposal_id','action','decision']) {
             assert.ok(seen.has(control),control);
           }
+          const order = [...seen];
+          const formFields = ['title','all_day','start','start_time','end','end_time'];
+          assert.deepEqual(order.filter(control => formFields.includes(control)),
+                           key === 'Tab' ? formFields : formFields.reverse());
+          assert.ok(order.some(control => control.startsWith('issue-')));
         }
-        report('V07 33 35', 'Keep the focused control, its caption and outline in the visible viewport',
-               {path,key,steps,pans,checks,targets:seen.size,missed,pass:!missed.length});
+        report('V07 33 35', 'Reveal the focused control and caption, and read oversized issue labels by panning',
+               {path,key,steps,pans,checks,targets:seen.size,issuePans,missed,pass:!missed.length});
         failures.push(...missed);
       }
       await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:1});
@@ -230,7 +276,7 @@ async function keyboardContextChecks({page, scenario, visit, size, report}) {
         return !deadline || el.form?.elements.due_time ? el.name : null;
       },deadline);
       if (!remaining.has(name)) continue;
-      if (!deadline && name === 'start') assert.equal(step,19);
+      assert.equal(name,[...remaining][0]);
       remaining.delete(name);
       await settle();
       const field = await page.evaluateHandle(() => document.activeElement);
