@@ -1,31 +1,51 @@
 # Librus Calendar
 
-A private school inbox that turns messages, announcements and school-calendar entries from **Librus Synergia** into Google Calendar events and reminders. A parent should be able to plan the day from Calendar alone. The Polish web panel shows sources, decisions, and the outcome of each sync.
+## Jaki problem pomogła mi rozwiązać ta aplikacja?
 
-**[Dokumentacja po polsku](docs/README.md)** · [Product examples](docs/product.md) · [Development](docs/development.md) · [Offline tests and demo](docs/testing.md) · [Running an instance](docs/operations.md)
+Żeby zaplanować tydzień dziecka, musiałem zebrać informacje z wiadomości, ogłoszeń i terminarza w Librusie. Nawet przy jednej wycieczce sprawdzałem kilka miejsc, ręcznie przepisywałem terminy do kalendarza i pilnowałem, czy szkoła czegoś nie zmieniła.
 
-## What needs a decision?
+**Teraz w Kalendarzu Google widzę, do kiedy oddać zgodę, o której jest zbiórka i kiedy dziecko wróci.** Librus Calendar co godzinę sprawdza, co zmieniło się w systemie Librus Synergia. Model AI rozpoznaje w tekście terminy i obowiązki, a aplikacja tworzy lub aktualizuje wydarzenia i przypomnienia.
 
-The planetarium trip on 8 March is already in the demo calendar (**W kalendarzu**). The top of the agenda shows two of four pending decisions. You can choose a first aid session (**Wybierz termin**) and decide whether to add the robotics workshop (**Otwórz decyzję**). The other two decisions cover separate theatre sessions later in March.
+**[Dokumentacja](docs/README.md)** · [Przykłady dla rodziców](docs/product.md) · [Praca nad kodem](docs/development.md) · [Testy i demo](docs/testing.md) · [Uruchomienie aplikacji](docs/operations.md)
 
-![Top of the Polish demo agenda showing three calendar entries and two of four pending decisions](docs/assets/agenda.png)
+## Jak wygląda taki tydzień?
 
-[Follow the school message from inbox to calendar in the screenshot guide](docs/testing.md#demo-na-ekranach).
+Lokalne demo pokazuje na fikcyjnych danych, jak wyglądałby tydzień po synchronizacji. Nie łączy się z Librusem, Kalendarzem Google ani modelem AI.
 
-## Try the offline demo
+- **Czwartek, 7 marca.** Do 18:00 trzeba oddać podpisaną zgodę na wyjście. Przypomnienie wypada w środę wieczorem.
+- **Piątek, 8 marca.** Wiadomość, ogłoszenie i terminarz opisują to samo wyjście do planetarium. W kalendarzu mam jeden wpis od zbiórki o 8:30 do powrotu o 12:00.
 
-Use Python 3.12 from the repository root. See the [environment guide](docs/development.md) for macOS and alternative interpreter paths.
+Jeśli szkoła przesunie zbiórkę na 8:15, aplikacja poprawi godzinę w tym samym wpisie. Gdy źródła podają sprzeczne godziny i nie wiadomo, która jest aktualna, model ma wybrać wcześniejszą, oznaczyć wpis `[Do sprawdzenia]` i pokazać obie godziny w opisie.
+
+## Co wymaga mojej decyzji?
+
+Jeśli wcześniej sam poprawiłem godzinę w kalendarzu, aplikacja poprosi mnie o zgodę na jej zmianę. W panelu mogę też sprawdzić, skąd wziął się termin i czy synchronizacja się udała. Nadal sam odpowiadam szkole i zapisuję dziecko na zajęcia.
+
+Na ekranie poniżej wyjście do planetarium ma już status **W kalendarzu**. Widać też dwie z czterech decyzji. Mogę wybrać termin szkolenia z pierwszej pomocy i zdecydować, czy dodać warsztaty robotyki. Pozostałe dwie decyzje dotyczą osobnych spotkań teatralnych.
+
+![Agenda na danych fikcyjnych z terminem oddania zgody, wyjściem do planetarium i decyzjami o dodatkowych zajęciach](docs/assets/agenda.png)
+
+[Zobacz na zrzutach ekranu, jak wiadomość z Librusa trafia do kalendarza](docs/testing.md#demo-na-ekranach).
+
+## Uruchom demo lokalnie
+
+Potrzebujesz Pythona 3.12. W katalogu głównym repozytorium wykonaj poniższe polecenia. Jeśli używasz macOS lub polecenie `python3.12` jest niedostępne, zacznij od [przygotowania środowiska](docs/development.md#środowisko-lokalne).
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.lock
+.venv/bin/python -m pip install \
+  -r requirements.lock
 .venv/bin/python scripts/ui_fixture.py
 ```
 
-Open [the demo](http://127.0.0.1:8795). It uses fictional school messages, a fixed clock and a temporary database. No accounts or API keys are needed. Stop it with Ctrl+C to discard the demo state.
+Otwórz [panel demo](http://127.0.0.1:8795). Nie potrzebujesz kont ani kluczy API. Zegar wskazuje 6 marca 2030 r. Naciśnij `Ctrl+C` w terminalu, aby zatrzymać serwer i usunąć tymczasową bazę danych.
 
-## Before connecting real accounts
+## Zanim podłączysz prawdziwe konta
 
-This unofficial project uses undocumented Librus interfaces. A real sync can mark messages as read, send school text to the configured AI provider and incur charges. Even a dry run can contact Google and the planner. Keep credentials, database files and real examples outside Git. Review the [architecture and privacy boundaries](docs/architecture.md) and [operating procedures](docs/operations.md) first.
+Librus Calendar to nieoficjalny projekt. Korzysta z nieudokumentowanych interfejsów Librusa. Czyta tekst, pomija załączniki i nie otwiera odnośników. Synchronizacja może oznaczyć wiadomości jako przeczytane.
 
-[Agent instructions](AGENTS.md) · [MIT license](LICENSE)
+**Nawet sam podgląd na prawdziwym koncie może odczytać Kalendarz Google, przesłać treść szkolnych wiadomości do dostawcy modelu AI i wygenerować koszty.**
+
+Dane logowania, pliki bazy i prawdziwe wiadomości przechowuj poza repozytorium. Przed podłączeniem kont przeczytaj [opis przepływu danych i zasad prywatności](docs/architecture.md) oraz [instrukcję obsługi](docs/operations.md).
+
+[Instrukcje dla agentów](AGENTS.md) · [Licencja MIT](LICENSE)
