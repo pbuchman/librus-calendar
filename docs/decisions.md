@@ -44,4 +44,3 @@ Dawne plany i powielone opisy podawały sprzeczne instrukcje. Utrzymuj jeden pol
 
 - [Pomoc CLI](../app/cli.py) nadal wymienia `reanalyze` i `source-activate`. [Ponowna analiza wybranych wiadomości](../app/sync.py) zwraca `agenda_whole_snapshot_required`, a [aktywacja starego silnika](../app/source_admin.py) odmawia działania. Do podglądu całej agendy służy `agenda-preview`. Na pustej bazie podgląd może zwrócić `agenda_learner_unverified`. Wymaga wcześniejszego [zebrania źródeł](operations.md#pierwsze-uruchomienie-i-zmiany-powiązania-oauth).
 - Prywatne dane i narzędzia do pełnego odbioru nie są częścią klonu. Publiczne testy obejmują kontrakty i fikcyjne przypadki. Brak wyniku na rzeczywistych tekstach oznacz jako brak dowodu, również gdy testy przeszły. [Pełny odbiór](evaluation.md#pełny-odbiór-kalendarza).
-- [Zrzuty demo](testing.md#playwright-i-zrzuty-ekranu) pochodzą z wcześniejszego zestawu danych. Bieżące działanie sprawdzaj w uruchomionym demo i testach.

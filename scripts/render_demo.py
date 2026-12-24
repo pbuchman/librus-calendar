@@ -18,6 +18,8 @@ from scripts.ui_fixture import CALENDAR_EVENTS, DEMO_LABEL, SCENARIOS
 def calendar_illustration():
     """Illustration only: this is neither an app calendar route nor Google UI."""
     monday = date(2030, 3, 4)
+    first_hour, last_hour = 8, 20
+    pixels_per_hour = 56
     days = ['Pon / Mon', 'Wt / Tue', 'Śr / Wed', 'Czw / Thu', 'Pt / Fri', 'Sob / Sat', 'Ndz / Sun']
     headings = ''.join(f'<div>{name}<strong>{(monday + timedelta(days=i)).day}</strong></div>' for i, name in enumerate(days))
     events = ''
@@ -27,16 +29,81 @@ def calendar_illustration():
         title = html.escape('[Librus] ' + event['title'])
         if event['all_day']:
             due = datetime.fromisoformat(event['due_at']).strftime('%H:%M')
-            all_day += f'<div class="deadline" style="grid-column:{day_index+2}">{title} — do {due}</div>'
+            all_day += f'<div class="deadline" style="grid-column:{day_index+2}">{title} — do&nbsp;{due}</div>'
         else:
             start, end = (datetime.fromisoformat(event[key]) for key in ('start', 'end'))
-            top = (start.hour + start.minute/60 - 8)*42
-            height = (end-start).total_seconds()/3600*42
-            events += f'<article style="left:calc(64px + (100% - 64px)*{day_index}/7 + 5px);width:calc((100% - 64px)/7 - 10px);top:{top}px;height:{max(height,55)}px"><b>{title}</b><small>{start:%H:%M}–{end:%H:%M}</small></article>'
-    hours = ''.join(f'<div class="hour" style="top:{(hour-8)*42}px"><span>{hour:02}:00</span></div>' for hour in range(8,20))
-    return f'''<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Demo calendar illustration</title><style>
-+*{{box-sizing:border-box}}body{{margin:0;background:#f3f5f5;color:#243831;font:15px system-ui,sans-serif}}main{{max-width:1320px;margin:auto;padding:26px 36px}}.banner{{background:#e7eee8;border:1px solid #bdcec0;border-radius:8px;padding:12px 18px;font-weight:700}}header{{display:flex;justify-content:space-between;align-items:center;padding:22px 0 18px}}h1{{margin:0;font-size:30px;letter-spacing:-1px}}header p{{margin:8px 0;color:#61716a}}.pill{{background:white;padding:10px 16px;border-radius:9px;border:1px solid #d8e0da}}.calendar{{background:white;border:1px solid #d8e0da;border-radius:12px;overflow:hidden}}.headings{{display:grid;grid-template-columns:64px repeat(7,1fr);text-align:center;padding:14px 0;color:#61716a;border-bottom:1px solid #dce4df}}.headings strong{{display:block;color:#243831;font-size:24px;margin-top:5px}}.all-day{{display:grid;grid-template-columns:64px repeat(7,1fr);min-height:55px;align-items:center;border-bottom:1px solid #dce4df}}.all-day>span{{font-size:10px;text-align:center;color:#65786e}}.deadline{{font-size:11px;background:#f3e9bd;border-radius:5px;margin:5px;padding:7px;color:#604b17}}.grid{{height:504px;position:relative;background:repeating-linear-gradient(to right,transparent 0,transparent calc((100% - 64px)/7 - 1px),#edf0ee calc((100% - 64px)/7 - 1px),#edf0ee calc((100% - 64px)/7));background-position:64px 0}}.hour{{position:absolute;width:100%;border-top:1px solid #edf0ee}}.hour span{{position:absolute;left:12px;top:7px;font-size:11px;color:#6d7b74}}article{{position:absolute;background:#dae9e0;border-left:3px solid #4d7660;border-radius:5px;padding:8px;font-size:12px;overflow:hidden}}article small{{display:block;margin-top:7px;color:#4e6b59}}footer{{padding:18px 0;color:#607269;font-size:13px}}footer strong{{color:#3d5547}}
-+</style><main><div class="banner">{DEMO_LABEL}</div><header><div><h1>Kalendarz tygodniowy / Week view</h1><p>4–10 marca / March 2030 · Europe/Warsaw</p></div><span class="pill">calendar@example.test</span></header><section class="calendar"><div class="headings"><div></div>{headings}</div><div class="all-day"><span>cały dzień<br>all-day</span>{all_day}</div><div class="grid">{hours}{events}</div></section><footer><strong>Lokalna ilustracja / Local illustration.</strong> Nie jest funkcją kalendarza aplikacji ani zrzutem Google Calendar.<br>Not an app calendar feature or a Google Calendar screenshot. Optional robotics is awaiting approval and is absent here.</footer></main></html>'''.replace('\n+', '\n')
+            top = (start.hour + start.minute / 60 - first_hour) * pixels_per_hour
+            height = (end - start).total_seconds() / 3600 * pixels_per_hour
+            events += (
+                f'<article style="--day:{day_index};top:{top}px;height:{height}px">'
+                f'<b>{title}</b><small>{start:%H:%M}–{end:%H:%M}</small></article>'
+            )
+    hours = ''.join(
+        f'<div class="hour" style="top:{(hour - first_hour) * pixels_per_hour}px"><span>{hour:02}:00</span></div>'
+        for hour in range(first_hour, last_hour)
+    )
+    grid_height = (last_hour - first_hour) * pixels_per_hour
+    return f'''<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Demo calendar illustration</title>
+<style>
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; background: #f3f5f5; color: #243831; font: 15px system-ui, sans-serif; }}
+main {{ max-width: 1320px; margin: auto; padding: 26px 36px; }}
+.banner {{ background: #e7eee8; border: 1px solid #bdcec0; border-radius: 8px; padding: 12px 18px; font-weight: 700; }}
+header {{ display: flex; justify-content: space-between; align-items: center; padding: 22px 0 18px; }}
+h1 {{ margin: 0; font-size: 30px; letter-spacing: -1px; }}
+header p {{ margin: 8px 0; color: #4a6054; }}
+.pill {{ background: white; padding: 10px 16px; border-radius: 9px; border: 1px solid #d8e0da; }}
+.calendar {{
+    --time-column: 64px;
+    --grid-line: #e0e7e2;
+    background: white; border: 1px solid #d8e0da; border-radius: 12px; overflow: hidden;
+}}
+.headings, .all-day {{
+    display: grid; grid-template-columns: var(--time-column) repeat(7, minmax(0, 1fr));
+    border-bottom: 1px solid #dce4df;
+}}
+.headings {{ text-align: center; padding: 14px 0; color: #4a6054; }}
+.headings strong {{ display: block; color: #243831; font-size: 24px; margin-top: 5px; }}
+.all-day {{ min-height: 55px; align-items: center; }}
+.all-day > span {{ font-size: 12px; text-align: center; color: #4a6054; }}
+.deadline {{ font-size: 13px; background: #f3e9bd; border-radius: 5px; margin: 5px; padding: 6px 8px; color: #604b17; }}
+.grid {{ height: {grid_height}px; position: relative; }}
+.grid::before {{
+    content: ""; position: absolute; inset: 0 0 0 var(--time-column);
+    background: repeating-linear-gradient(to right, var(--grid-line) 0 1px, transparent 1px calc(100% / 7));
+}}
+.hour {{ position: absolute; width: 100%; border-top: 1px solid var(--grid-line); }}
+.hour span {{ position: absolute; left: 12px; top: 5px; font-size: 13px; color: #4a6054; }}
+article {{
+    position: absolute;
+    left: calc(var(--time-column) + (100% - var(--time-column)) * var(--day) / 7 + 5px);
+    width: calc((100% - var(--time-column)) / 7 - 10px);
+    background: #dae9e0; border-left: 3px solid #4d7660; border-radius: 5px;
+    padding: 4px 8px; font-size: 14px; line-height: 16px;
+}}
+article small {{ display: block; margin-top: 2px; color: #345341; font-size: 12px; line-height: 14px; }}
+footer {{ padding: 15px 0 0; color: #4a6054; font-size: 14px; }}
+footer strong {{ color: #344f40; }}
+</style>
+<main>
+    <div class="banner">{DEMO_LABEL}</div>
+    <header>
+        <div><h1>Kalendarz tygodniowy / Week view</h1><p>4–10 marca / March 2030 · Europe/Warsaw</p></div>
+        <span class="pill">calendar@example.test</span>
+    </header>
+    <section class="calendar">
+        <div class="headings"><div></div>{headings}</div>
+        <div class="all-day"><span>cały dzień<br>all-day</span>{all_day}</div>
+        <div class="grid">{hours}{events}</div>
+    </section>
+    <footer><strong>Lokalna ilustracja / Local illustration.</strong> Nie jest funkcją kalendarza aplikacji ani zrzutem Google Calendar.<br>
+        Not an app calendar feature or a Google Calendar screenshot.</footer>
+</main>
+</html>'''
 
 
 def offline_panels(folder):

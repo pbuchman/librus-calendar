@@ -7,7 +7,7 @@ Aplikacja pobiera tekst bezpośrednio z Librusa. Uruchamiany co godzinę proces 
 ## Pierwsze kroki
 
 1. Przeczytaj [instrukcje dla agentów](../AGENTS.md) i [zasady produktu](product.md). Przy zmianie istniejącego zachowania sprawdź też [uzasadnienia decyzji](decisions.md).
-2. Przygotuj [środowisko programistyczne](development.md) i uruchom [demo na danych fikcyjnych](testing.md). Do rozwoju lokalnego wystarcza czysty checkout. Podgląd na rzeczywistym koncie może wysłać dane do modelu.
+2. Obejrzyj [demo na ekranach](testing.md#demo-na-ekranach) lub przygotuj [środowisko programistyczne](development.md) i uruchom [demo na danych fikcyjnych](testing.md#demo-i-szybkie-sprawdzenie-interfejsu). Do rozwoju lokalnego wystarcza czysty checkout. Podgląd na rzeczywistym koncie może wysłać dane do modelu.
 3. Znajdź obszar zadania w tabeli. Sprawdź wskazane dokumenty i odpowiadające im testy. Popraw w tej samej zmianie każdy opis, który przestałby być prawdziwy.
 
 ## Gdzie czytać i co aktualizować

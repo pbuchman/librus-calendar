@@ -7,6 +7,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
+async function captureThrough(page, filename, section, adjacentRows) {
+  const sectionBottom = await section.evaluate(element => element.getBoundingClientRect().bottom + scrollY);
+  let bottom = sectionBottom + 16;
+  if (adjacentRows) {
+    // End between rows so the adjacent column has no partial entry.
+    const rowEnd = await adjacentRows.evaluateAll((rows, minimum) => rows
+      .map(row => row.getBoundingClientRect().bottom + scrollY)
+      .find(end => Math.floor(end) >= minimum), sectionBottom);
+    bottom = rowEnd ?? bottom;
+  }
+  await page.screenshot({path:path.join(output, filename), fullPage:true,
+    clip:{x:0, y:0, width:page.viewportSize().width, height:Math.floor(bottom)}});
+}
+
 async function testLateSummary(page) {
   const endpoint = baseURL + '/activity/summary';
   const fragment = await (await page.request.get(endpoint)).text();
@@ -91,6 +105,9 @@ async function testLateSummary(page) {
     if(await page.title() !== 'Agenda | Szkolny terminarz') throw Error('Wrong app page identity');
     await page.getByText('Demo — dane fikcyjne / fictional data', {exact:true}).waitFor();
     await page.getByRole('heading',{name:'Najbliższe terminy',exact:true}).waitFor();
+    if (scenario === 'default') {
+      await captureThrough(page, 'agenda.png', page.locator('.digest'), page.locator('.planner > .entry'));
+    }
     const linkEvidence = await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests, display,
                                                  scratch:path.dirname(calendarFile)});
     if (scenario !== 'default') return;
@@ -113,7 +130,7 @@ async function testLateSummary(page) {
     await page.getByRole('link').filter({hasText:'Wyjście klasy do planetarium'}).click();
     await page.getByRole('heading',{name:'Wyjście klasy do planetarium',exact:true,level:2}).waitFor();
     await page.getByRole('link',{name:'Wyjście do planetarium',exact:true}).waitFor();
-    await page.screenshot({path:path.join(output,'message-detail.png'),fullPage:true});
+    await captureThrough(page, 'message-detail.png', page.locator('#detail'), page.locator('.directory > li'));
     await page.getByRole('link',{name:/^Decyzje/}).click();
     await page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true}).waitFor();
     const robotics = page.locator('article.proposal').filter({
@@ -126,7 +143,11 @@ async function testLateSummary(page) {
     await evidence.locator('summary').click();
     await page.evaluate(()=>window.scrollTo(0,0));
     assert.equal(await page.locator('blockquote').evaluateAll(items=>items.some(e=>!e.textContent.trim())),false);
-    await page.screenshot({path:path.join(output,'extracurricular-review.png'),fullPage:false});
+    const firstDecision = page.locator('.decisions > article').first();
+    assert.equal(await firstDecision.getByRole('heading', {level:2}).innerText(), 'Cykl teatralny — spotkanie 2');
+    await firstDecision.locator('details.evidence summary').click();
+    assert.ok(await firstDecision.getByText('Uczestnicy biorą udział w obu spotkaniach.', {exact:true}).isVisible());
+    await captureThrough(page, 'extracurricular-review.png', firstDecision);
     await robotics.getByRole('button',{name:/^Tak, dodaj, Dodatkowe warsztaty/}).click();
     // The redirected queue can still be parsing the script before its first form.
     await page.waitForURL(baseURL+'/review?notice=resolved', {waitUntil:'domcontentloaded'});
@@ -188,7 +209,7 @@ async function testLateSummary(page) {
       interactions:['out-of-order status replies keep the latest summary, draft, focus and fixed history window','whole-agenda preview → one trip with three sources → shared action detail; preview has no mutation forms','inbox → source detail → recognized event','review → approve standalone → pending with user_approved=true','offer → no default, expired date hidden and stored as ignored → select future → all siblings closed → same state in message detail','pause writes → paused','check now → demo-only request notice','mobile inbox → detail'],
       network:'Only localhost app assets and local illustration; no service/model/calendar calls.',
       blockedRequests,
-      screenshots:['inbox.png','message-detail.png','extracurricular-review.png','calendar-week.png']
+      screenshots:['agenda.png','inbox.png','message-detail.png','extracurricular-review.png','calendar-week.png']
     },null,2));
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exit(1)});

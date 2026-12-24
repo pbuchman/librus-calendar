@@ -110,16 +110,9 @@ Przy innej lokalizacji Chrome lub Chromium wpisz w `browser` właściwą ścież
 
 Sprawdzenia obejmują nawigację, fokus, kontrast, widoczność i dostępność kontrolek, zachowanie szkicu i ponowne wykonanie decyzji w izolowanej bazie. Renderer przerywa przy nieoczekiwanych żądaniach zewnętrznych lub błędach przeglądarki. Raport `checks.json` i zrzuty z kontroli znajdziesz w katalogu `proof` wariantu. W wariancie `audit` powiększenie gestem do 2× zmniejsza widoczny wycinek bez ponownego ułożenia tekstu. Gdy linia długiego odsyłacza do sprawy jest szersza od tego wycinka, test sprawdza początek, obrys fokusu oraz możliwość odczytania reszty po przesunięciu widoku bez utraty fokusu. Po błędzie sprawdź kod zakończenia i komunikat. Jeśli błąd wystąpił w kontroli agendy, `incomplete.json` i `last-state.png` pokazują ostatni zarejestrowany etap. Wybór kalendarza w wariancie `audit` korzysta z właściwego szablonu z podstawionymi danymi. Osobno `test_google_picker_web.py` sprawdza skutki formularzy z atrapą dostawcy.
 
-Wariant `default` odtwarza cztery obrazy. Jeśli celem jest aktualizacja obrazów w repozytorium, uruchom go z `--output docs/assets`. To także domyślny katalog renderera, więc do sprawdzeń przekazuj jawny `--output` poza repozytorium. `--qa-output` określa katalog oddzielnych zrzutów i raportu. Bez tego argumentu renderer zapisuje je w `librus-demo-qa` w systemowym katalogu tymczasowym.
+Wariant `default` odtwarza [cztery zrzuty panelu i ilustrację tygodnia](#demo-na-ekranach). Aby je zaktualizować, uruchom tylko ten wariant z `--output docs/assets`. To domyślny katalog renderera, więc do sprawdzeń przekazuj jawny `--output` poza repozytorium. `--qa-output` określa katalog oddzielnych zrzutów i raportu. Bez tego argumentu renderer zapisuje je w `librus-demo-qa` w systemowym katalogu tymczasowym.
 
-| Obraz | Zawartość |
-| --- | --- |
-| `inbox.png` | Lista fikcyjnych wiadomości aplikacji. |
-| `message-detail.png` | Szczegóły wiadomości i przygotowane rozpoznanie wyjścia do planetarium. |
-| `extracurricular-review.png` | Kolejka decyzji, w tym dodatkowe zajęcia i oferta z alternatywnymi terminami. |
-| `calendar-week.png` | Osobna ilustracja HTML tygodnia z wyjściem, spotkaniem rodziców i całodniowym terminem dostarczenia zgody. Ilustracja pomija niezatwierdzoną robotykę. |
-
-Grafiki pokazują oznaczenie **Demo — dane fikcyjne / fictional data**. Trzy pierwsze pochodzą z interfejsu aplikacji, a `calendar-week.png` z lokalnej ilustracji. Obrazy w repozytorium pochodzą z wcześniejszego wariantu z siedmioma wiadomościami. Widoki desktopowe mają szerokość 1440 px, a podstawowa próba mobilna używa 390×844 px. Wygląd może się różnić zależnie od czcionek i wersji przeglądarki.
+Przeglądarka ma okno 1440 × 1080 px na komputerze i 390 × 844 px w podstawowej próbie mobilnej. Do dokumentacji trafiają obrazy z komputera. Renderer pokazuje całą skrzynkę, a w agendzie, wiadomości i decyzjach dobiera wysokość kadru do treści. Po odświeżeniu obrazów sprawdź, czy widać oznaczenie danych fikcyjnych, pełne wiersze oraz przyciski decyzji. Wygląd może się różnić zależnie od czcionek i wersji przeglądarki.
 
 ## Typowe problemy
 
@@ -142,3 +135,35 @@ PYTHONPATH=tests .venv/bin/python -m unittest -v \
 - Testy repozytorium, demo i renderer sprawdzają kod oraz przygotowane przypadki bez prawdziwych kont, wiadomości i połączeń z usługami. Fikcyjny ekran wyboru kalendarza i wyniki planu potwierdzają zachowanie interfejsu z podstawionymi danymi. Urządzenie fizyczne, czytnik ekranu, inne silniki przeglądarek i działanie usług wymagają oddzielnego sprawdzenia.
 - Na rzeczywistym profilu `agenda-preview` i `sync --dry-run` korzystają z ostatniego pełnego zapisanego zbioru źródeł i aktualnego odczytu Calendar. Mogą uruchomić skonfigurowany planer i przekazać mu treść. Do prób offline wybierz demo lub test z atrapami. Zgodność kont i działanie wdrożenia sprawdzaj według [instrukcji operacyjnej](operations.md).
 - Porównania jakości planera na zamrożonym zbiorze oraz pomiary modeli mają odrębną procedurę i zakres danych. Opis zawiera [ewaluacja](evaluation.md).
+
+## Demo na ekranach
+
+Wariant `default` pokazuje stan z 6 marca 2030 r. Wszystkie dane są fikcyjne. [Uruchom demo lokalnie](#demo-i-szybkie-sprawdzenie-interfejsu), żeby samodzielnie przejść te kroki.
+
+### Co już jest w kalendarzu?
+
+Przy wyjściu do planetarium widnieje **W kalendarzu**. Na początku **Agendy** widać też dwie z czterech decyzji. Przy szkoleniu pierwszej pomocy możesz wybrać termin, a przy warsztatach robotyki zdecydować, czy dodać je do kalendarza.
+
+![Najbliższe terminy od 7 do 9 marca i licznik czterech decyzji](assets/agenda.png)
+
+### Skąd pochodzi termin?
+
+W **Wiadomościach** otwórz drugą pozycję, **Wyjście klasy do planetarium**. Na liście widać, które wiadomości wymagają sprawdzenia.
+
+![Osiem wiadomości ze statusami, w tym rozpoznany termin wyjścia do planetarium](assets/inbox.png)
+
+Porównaj godziny w tekście nauczycielki z wpisem w sekcji **Powiązane sprawy**. Wyjście 8 marca obejmuje cały czas od zbiórki o 08:30 do powrotu o 12:00.
+
+![Treść wiadomości o wyjściu i powiązany wpis na 8 marca od 08:30 do 12:00](assets/message-detail.png)
+
+### Jak wygląda tydzień?
+
+**To lokalna ilustracja danych demo.** Powstała poza panelem i Google Calendar. Na 7 marca przypadają termin dostarczenia zgody do 18:00 i spotkanie rodziców o 17:30. Następnego dnia widać wyjście do planetarium. Sobota 9 marca jest pusta, bo szkolenie pierwszej pomocy i warsztaty robotyki wciąż czekają na decyzję.
+
+![Tydzień od 4 do 10 marca z terminem zgody, spotkaniem rodziców i wyjściem do planetarium](assets/calendar-week.png)
+
+### Kiedy potrzebna jest decyzja?
+
+Pozostałe dwie decyzje dotyczą czwartej wiadomości na liście, **Cykl zajęć teatralnych — dwa spotkania**. W zakładce **Decyzje** spotkania 11 i 18 marca mają osobne karty. Na karcie drugiego spotkania rozwiń **Źródła i cytaty**, porównaj godziny i wybierz **Tak, dodaj** albo **Nie, pomiń**. Panel nie wysyła odpowiedzi do szkoły.
+
+![Wiadomość o obu spotkaniach i formularz decyzji na 18 marca od 16:00 do 17:00](assets/extracurricular-review.png)
