@@ -40,6 +40,10 @@ Instrukcja modelu określa, jak rozpoznać czynności i logistykę w tekście. K
 
 Standard alarmu całodniowego to 18:00 poprzedniego dnia. Gdy ta pora minęła, aplikacja dodaje pięć minut i zaokrągla wynik w górę do pełnej minuty. Cisza obejmuje 23:10 włącznie do 06:00 wyłącznie w `Europe/Warsaw`. Alarm przypadający w ciszy przesuwa się na 06:00. Jeżeli dopuszczalny alarm wypada już po rozpoczęciu dnia wpisu, jedna synchronizacja grupuje takie sprawy w jednym prywatnym, jednominutowym „🔔 Librus — sprawdź kalendarz”, bez blokowania czasu i bez treści spraw. Gdy wyznaczona pora wypada w chwili terminu lub po nim, wpis może pozostać bez alarmu, a aplikacja pokazuje przyczynę przy sprawie. Potwierdzenie strefy kalendarza jest warunkiem natywnego alarmu całodniowego. Testy sprawdzają godzinę i zapisane ustawienia. Dostarczenie powiadomienia na telefon jest odrębnym wynikiem. Przykładowo przy przetwarzaniu 19.02 o 23:05 sprawy na 20.02 alarm trafiłby na 23:10. Przesuwa się na 06:00 dnia 20.02, o ile termin jeszcze na to pozwala. [Testy harmonogramu](../tests/test_reminder_schedule.py), [widok komunikatu](../app/templates/agenda.html).
 
+## Panel na telefonie i komputerze
+
+Szkolny terminarz dostosowuje jasny lub ciemny motyw do ustawienia urządzenia. Dzień grupuje terminy w agendzie. Stan wpisu odczytasz z tekstu etykiety, także bez rozróżniania kolorów. Na wąskim ekranie szczegóły źródła pojawiają się przed listą, a przyciski decyzji układają się jeden pod drugim. [Widoki demonstracyjne](testing.md#demo-na-ekranach).
+
 ## Co rozstrzyga rodzic
 
 - **„Decyzje”** pokazują bieżące, nierozstrzygnięte przyszłe propozycje. Karta godzinowa znika o początku, całodniowa z godziną graniczną o tej godzinie, a pozostała po swoim dniu. Przykładowo 12 marca o 10:30 karta spotkania rozpoczynającego się o 10:30 znika. Termin do 13:20 jest wtedy wciąż do rozstrzygnięcia. Sprawa bez daty może być widoczna w „Do ustalenia” bez przycisku decyzji. Wygaśnięcie nie zapisuje odrzucenia. Historia i aktywność mają osobne widoki. [Testy granic czasu](../tests/test_decision_expiry.py), [testy widoku](../tests/test_agenda_view.py).

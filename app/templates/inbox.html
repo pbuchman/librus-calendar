@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#172c4b">
+  <meta name="color-scheme" content="light dark">
   <title>{{ {'agenda':'Agenda', 'case':'Szczegóły terminu', 'review':'Decyzje', 'sources':'Źródła', 'messages':'Wiadomości', 'activity':'Aktywność', 'preview':'Podgląd', 'evaluation':'Ewaluacja'}.get(section) }} | Szkolny terminarz</title>
   <link rel="stylesheet" href="/static/style.css">
   {% if position_integrity %}
@@ -26,16 +26,18 @@
       Szkolny terminarz
     </a>
     {% if dev_mode %}<strong class="environment">DEV</strong>{% endif %}
+    {% from 'material.html' import nav_icon %}
     <nav class="tabs" aria-label="Menu główne">
     {% for key, path, title in [('agenda','/','Agenda'),('review','/review','Decyzje'),('activity','/activity','Aktywność'),
                                ('messages','/messages','Wiadomości'),('sources','/sources','Źródła'),('preview','/preview','Podgląd')] %}
-      <a id="menu-{{ key }}" href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
+      <a id="menu-{{ key }}" href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ nav_icon(key) }}{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
     {% endfor %}
-    {% if has_evaluation %}<a id="menu-evaluation" href="/evaluation" {% if section == 'evaluation' %}aria-current="page"{% endif %}>Ewaluacja</a>{% endif %}
+    {% if has_evaluation %}<a id="menu-evaluation" href="/evaluation" {% if section == 'evaluation' %}aria-current="page"{% endif %}>{{ nav_icon('evaluation') }}Ewaluacja</a>{% endif %}
     </nav>
   </div>
 </header>
 <div class="wrap">
+  <section aria-label="Stan usługi">
   {% if demo_mode %}<p class="demo-banner">{{ demo_banner }}</p>{% endif %}
   <div class="service">
     {% include 'summary.html' %}
@@ -43,6 +45,7 @@
       <summary>Połączenie i diagnostyka</summary>
       <div class="service-panel">
         {% if section != 'preview' %}
+        {% from 'controls.html' import button %}
         <div class="controls">
           <section id="sync-control">
             <h2>Sprawdzanie danych</h2>
@@ -52,7 +55,7 @@
             <form action="/sync" method="post">
               <input type="hidden" name="csrf" value="{{ csrf }}">
               <p id="sync-effect">{{ sync_effect }}</p>
-              <button type="submit" aria-describedby="sync-effect">Sprawdź teraz</button>
+              {{ button('Sprawdź teraz', 'primary', 'submit', describedby='sync-effect') }}
             </form>
           </section>
           <section id="write-control" data-initial-pause="{{ 'true' if status.writes_paused else 'false' }}">
@@ -64,7 +67,7 @@
               <form action="/writes" method="post">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
                 <input type="hidden" name="paused" value="{{ 'false' if status.writes_paused else 'true' }}">
-                <button class="subtle" type="submit">{{ 'Wznów zapisy' if status.writes_paused else 'Wstrzymaj zapisy' }}</button>
+                {{ button('Wznów zapisy' if status.writes_paused else 'Wstrzymaj zapisy', 'secondary', 'submit') }}
               </form>
             {% else %}<p id="resume-unavailable">Wznowienie zapisu jest niedostępne w tej konfiguracji.</p>{% endif %}
           </section>
@@ -91,6 +94,7 @@
     <p class="notice" role="status">{{ {'sync':'Zlecono sprawdzenie nowych danych. Poczekaj na wynik w aktywności.',
        'writes':'Zmieniono ustawienie zapisu do kalendarza.', 'resolved':'Zapisano Twoją decyzję. Ewentualne zmiany w kalendarzu wykona synchronizacja.'}[notice] }}</p>
   {% endif %}
+  </section>
   <main id="main" tabindex="-1">
     {% if section == 'agenda' %}{% include 'agenda.html' %}
     {% elif section == 'case' %}{% include 'case.html' %}

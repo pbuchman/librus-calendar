@@ -31,6 +31,7 @@ MARKER = '# Managed by librus-calendar deployment v1\n'
 RESOURCES = ('templates/inbox.html', 'static/style.css', 'schemas/agenda_plan.json', 'schemas/agenda_plan.md',
              'schemas/agenda_internal.json',
              'templates/sources.html', 'templates/source_preview.html', 'templates/google_calendar_panel.html',
+             'templates/material.html', 'templates/controls.html',
              'templates/agenda.html', 'templates/case.html',
              'templates/activity.html', 'templates/activity_macros.html',
              'templates/review.html', 'templates/offer_group.html', 'templates/decisions.html', 'templates/summary.html',

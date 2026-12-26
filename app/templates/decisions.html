@@ -1,9 +1,7 @@
+{% import 'material.html' as ui with context %}
 {% from 'offer_group.html' import offer_card with context %}
 {% from 'case.html' import comparison, reason, offer_scope with context %}
-<header class="page-heading">
-  <h1>Decyzje <span class="muted">{{ review_count }}</span></h1>
-  <a id="decisions-agenda" class="switch" href="/">Wróć do agendy</a>
-</header>
+{% call ui.screen('collection', 'Decyzje', '/', 'Wróć do agendy', 'decisions-agenda', count=review_count) %}
 {% if conflict %}
   <section role="alert" class="error" tabindex="-1">
     <h2>Nie zapisano ponownie decyzji</h2>
@@ -51,3 +49,4 @@
   {% for case in view.issues %}<p><a id="issue-{{ case.id|row_id }}" href="{{ link('/actions', case.id, anchor='detail') }}">{{ case.title|title_text }}</a> {{ case|delivery }}</p>{% endfor %}
 </section>
 {% endif %}
+{% endcall %}

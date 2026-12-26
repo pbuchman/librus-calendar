@@ -1,7 +1,5 @@
-<header class="page-heading">
-  <h1>Podgląd agendy</h1>
-  <a id="preview-decisions" href="/review">Przejdź do decyzji</a>
-</header>
+{% import 'material.html' as ui with context %}
+{% call ui.screen('diagnostic', 'Podgląd agendy', '/review', 'Przejdź do decyzji', 'preview-decisions') %}
 {% set plan = agenda_preview %}
 <section class="paper preview">
   <h2>Podgląd — bez zapisu do kalendarza</h2>
@@ -47,3 +45,4 @@
     {% else %}<p>Podgląd nie zawiera propozycji.</p>{% endfor %}
   {% endif %}
 </section>
+{% endcall %}

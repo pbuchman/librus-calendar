@@ -1,12 +1,13 @@
+{% from 'controls.html' import button, input %}
 {% macro field(name, label, type="text", required=false) %}
   <label class="field">
     <span>{{ label }}</span>
-    <input name="{{ name }}" type="{{ type }}" value="{{ p.fields[name] or '' }}"
-           data-original="{{ p.original[name] or '' }}"
-           {% if type == 'time' %}step="any"{% elif name == 'title' %}maxlength="300"{% endif %}
-           {% if required %}required{% endif %}
-           {% if p.errors.get(name) %}aria-invalid="true" aria-describedby="error-{{ p.id }}-{{ name }}"{% endif %}>
-    {% if p.errors.get(name) %}<span class="field-error" id="error-{{ p.id }}-{{ name }}">{{ p.errors[name] }}</span>{% endif %}
+    {% set error = p.errors.get(name) %}
+    {% set error_id = 'error-' ~ p.id ~ '-' ~ name if error else none %}
+    {{ input(name, type, value=p.fields[name] or '', original=p.original[name] or '', required=required,
+             describedby=error_id, invalid=error_id is not none, maxlength=300 if name == 'title' else none,
+             step='any' if type == 'time' else none) }}
+    {% if error %}<span class="field-error" id="{{ error_id }}">{{ error }}</span>{% endif %}
   </label>
 {% endmacro %}
 {% set case = card.case %}
@@ -15,8 +16,7 @@
 <article class="proposal" data-proposal-id="{{ p.id }}" aria-label="{{ identity }}" {% if card %}id="{{ card.anchor }}" tabindex="-1"{% endif %}>
   <div class="proposal-heading">
     <div>
-      <span class="state {{ case.delivery }}">{{ 'Wybrany termin wymaga sprawdzenia' if p.selected_for_offer else
-          ('Odwołanie wydarzenia' if p.kind == 'cancel' else case|delivery) }}</span>
+      {{ ui.status(case, p) }}
       <h2>{{ p.title|title_text(p.due_at) }}</h2>
       {% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}
     </div>
@@ -71,14 +71,14 @@
           {% if p.temporal_kind == 'deadline' %}{{ field('due_time', 'Godzina graniczna (opcjonalnie)', 'time') }}{% endif %}
         </div>
         {% if p.temporal_kind == 'deadline' %}
-        <label class="checkbox"><input type="checkbox" name="due_end" value="true"
-          data-original="{{ 'true' if p.original.due_end else 'false' }}" {% if p.fields.due_end %}checked{% endif %}>
+        <label class="checkbox">{{ input('due_end', 'checkbox', value='true',
+          original='true' if p.original.due_end else 'false', checked=p.fields.due_end) }}
           Do końca dnia (północ rozpoczynająca następny dzień)</label>
         {% endif %}
         <p class="hint">W kalendarzu będzie to wpis całodniowy.{% if p.temporal_kind == 'deadline' %} Godzina podaje, do kiedy trzeba zdążyć. Obowiązuje czas w Polsce.{% endif %}</p>
       {% else %}
-        <label class="checkbox"><input type="checkbox" name="all_day" value="true"
-            data-original="{{ 'true' if p.original.all_day else 'false' }}" {% if p.fields.all_day %}checked{% endif %}> Termin całodniowy</label>
+        <label class="checkbox">{{ input('all_day', 'checkbox', value='true',
+          original='true' if p.original.all_day else 'false', checked=p.fields.all_day) }} Termin całodniowy</label>
         <div class="form-grid">
           {{ field('start', 'Początek', 'date', true) }}
           {{ field('start_time', 'Godzina rozpoczęcia', 'time') }}
@@ -99,18 +99,21 @@
         {% endif %}
       </p>
       <p class="decision-effect" id="effect-{{ position }}">{% if not blocked %}{{ decision_effect }} {% endif %}Panel nie wysyła odpowiedzi do szkoły.</p>
+      {% set scope_id = 'scope-' ~ position if case.selected_review else none %}
       {% if not blocked %}
         {% set approve_label = {'cancel':'Potwierdź odwołanie', 'update':'Tak, zaktualizuj'}.get(p.kind, 'Tak, dodaj') %}
-        <button class="primary" aria-describedby="effect-{{ position }}{% if case.selected_review %} scope-{{ position }}{% endif %}"
-                aria-label="{{ approve_label }}, {{ identity }}"
-                name="action" value="{{ 'confirm_cancel' if p.kind == 'cancel' else 'approve' }}">
-          {{ approve_label }}
-        </button>
+        {% set effect_id = 'effect-' ~ position %}
+        {{ button(approve_label, 'danger' if p.kind == 'cancel' else 'primary', 'submit',
+                  name='action', value='confirm_cancel' if p.kind == 'cancel' else 'approve',
+                  aria_label=approve_label ~ ', ' ~ identity,
+                  describedby=effect_id ~ ' ' ~ scope_id if scope_id else effect_id) }}
       {% endif %}
       {% set reject_label = 'Odrzuć wybrany termin' if case.selected_review else 'Nie, pomiń' %}
-      <button class="subtle" aria-label="{{ reject_label }}, {{ identity }}" {% if case.selected_review %}aria-describedby="scope-{{ position }}"{% endif %}
-              name="action" value="reject" formnovalidate>{{ reject_label }}</button>
-      {% if not blocked and p.kind != 'cancel' %}<button type="reset" class="subtle" aria-label="Przywróć wartości, {{ identity }}">Przywróć wartości</button>{% endif %}
+      {{ button(reject_label, 'secondary', 'submit', name='action', value='reject',
+                aria_label=reject_label ~ ', ' ~ identity, describedby=scope_id, formnovalidate=true) }}
+      {% if not blocked and p.kind != 'cancel' %}
+        {{ button('Przywróć wartości', 'text', 'reset', aria_label='Przywróć wartości, ' ~ identity) }}
+      {% endif %}
     </div>
   </form>
   {% endif %}

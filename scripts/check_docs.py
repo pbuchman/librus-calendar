@@ -22,6 +22,7 @@ INDEX = 'docs/README.md'
 SECTIONS = (
     'product', 'architecture', 'contracts', 'development', 'testing',
     'evaluation', 'operations', 'decisions', 'history',
+    'material', 'material-controls', 'material-inventory', 'material-audit', 'material-viewer',
 )
 DOCUMENTS = {INDEX, *(f'docs/{name}.md' for name in SECTIONS)}
 REQUIRED = DOCUMENTS | {'README.md', 'AGENTS.md'}

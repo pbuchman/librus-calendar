@@ -77,7 +77,9 @@ class AgendaWebTests(TestCase):
     def test_paused_decisions_keep_their_actions_and_explain_deferred_writes_locally(self):
         self.store.set_writes_paused(True)
         html = self.client.get('/review').text
-        buttons = [a for t, a in Markup(html).nodes if t == 'button' and a.get('class') == 'primary']
+        confirmations = {('action', 'approve'), ('action', 'confirm_cancel'), ('decision', 'select')}
+        buttons = [attrs for tag, attrs in Markup(html).nodes
+                   if tag == 'button' and (attrs.get('name'), attrs.get('value')) in confirmations]
         self.assertTrue(buttons)
         for attrs in buttons:
             self.assertNotIn('disabled', attrs)

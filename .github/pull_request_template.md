@@ -6,6 +6,8 @@
 
 <!-- Podaj uruchomione kontrole i ich wyniki. -->
 
+<!-- Przy zmianie UI sprawdź docs/material.md. Podaj widoki, zrzuty przed i po, miary, wyniki testów i luki. -->
+
 ## Wpływ na dokumentację
 
 <!--

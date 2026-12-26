@@ -122,9 +122,13 @@ W wariantach innych niż `default` **Sprawdź teraz** przesuwa zegar o sekundę 
 .venv/bin/python -m unittest discover -s tests -p 'test_demo.py' -v
 ```
 
+## Spójność widoków
+
+Zacznij od [katalogu Material 3](material.md), [audytu Chrome i axe](material-audit.md) oraz [testów lokalnego podglądu](material-viewer.md). Testy struktury i negatywne przykłady wykonuje również zwykły zestaw offline. Do ruchu klawiaturą, zmiany pozycji i operacji formularzy używaj scenariuszy poniżej.
+
 ## Playwright i zrzuty ekranu
 
-Node.js i Playwright służą wyłącznie do lokalnych testów przeglądarkowych. Poniższy skrypt w Bash lub Zsh używa sprawdzonej wersji Playwright i zainstalowanego Google Chrome na Macu. Gdy plik Chrome jest niedostępny, pobiera Chromium do katalogu próby. Instalację narzędzi i wyniki wszystkich wariantów trzyma poza repozytorium. Jednorazowe pobranie zależności wymaga internetu. Renderer uruchamia własny serwer demo, więc port 8796 musi być wolny.
+Node.js i Playwright służą do testów przeglądarkowych lokalnie i w CI. CI sprawdza osiem stanów panelu w sześciu profilach i cały lokalny podgląd w czterech profilach przy budowie nowego wheel. Poniższy skrypt w Bash lub Zsh używa sprawdzonej wersji Playwright i zainstalowanego Google Chrome na Macu. Gdy plik Chrome jest niedostępny, pobiera Chromium do katalogu próby. Instalację narzędzi i wyniki wszystkich wariantów trzyma poza repozytorium. Jednorazowe pobranie zależności wymaga internetu. Renderer uruchamia własny serwer demo, więc port 8796 musi być wolny.
 
 ```sh
 (
@@ -185,9 +189,9 @@ Wariant `default` pokazuje stan z 6 marca 2030 r. Wszystkie dane są fikcyjne. [
 
 ### Co już jest w kalendarzu?
 
-Przy wyjściu do planetarium widnieje **W kalendarzu**. Na początku **Agendy** widać też dwie z czterech decyzji. Przy szkoleniu pierwszej pomocy możesz wybrać termin, a przy warsztatach robotyki zdecydować, czy dodać je do kalendarza.
+Przy wyjściu do planetarium widnieje **W kalendarzu**. Licznik w **Agendzie** pokazuje cztery decyzje. Przy szkoleniu pierwszej pomocy możesz wybrać termin, a przy warsztatach robotyki zdecydować, czy dodać je do kalendarza.
 
-![Najbliższe terminy od 7 do 9 marca i licznik czterech decyzji](assets/agenda.png)
+![Terminy od 7 do 12 marca i licznik czterech decyzji](assets/agenda.png)
 
 ### Skąd pochodzi termin?
 

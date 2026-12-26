@@ -1,10 +1,9 @@
+{% import 'material.html' as ui with context %}
 {% from 'activity_macros.html' import stat, timeline, fact_line with context %}
 {% set a = activity %}
 {% set slots = timeline_slots(a) %}
-<header class="page-heading">
-  <h1>Aktywność</h1>
-  <a id="refresh-activity" class="switch" href="{{ link('/activity', period=a.period, metric=a.metric) }}">Odśwież wyniki</a>
-</header>
+{% call ui.screen('dashboard', 'Aktywność', link('/activity', period=a.period, metric=a.metric),
+    'Odśwież wyniki', 'refresh-activity') %}
 <nav class="filters" aria-label="Zakres historii">
   {% for key, name in periods.items() %}
     <a id="period-{{ key }}" href="{{ link('/activity', period=key, at=a.at if fixed_time else none, metric=a.metric) }}"
@@ -54,7 +53,7 @@
           <p>{{ triggers[run.trigger] }}{% if run.duration_seconds is number %}, {{ run.duration_seconds|round(1) }} s{% endif %}.</p>
           {% set slot = slots|selectattr('selected')|first %}
           {% if slot and slot.problem %}
-            <aside class="slot-context">
+            <div class="slot-context" role="note">
               <p>Wykrzyknik oznacza, że w przedziale {{ slot.begin|human_date }} – {{ slot.end|human_date }}
                  co najmniej jedna próba zakończyła się problemem. Liczba prób w tym przedziale wynosi {{ slot.count }}.</p>
               {% if slot.problem.id != run.id %}
@@ -63,7 +62,7 @@
               {% if slot.latest.id != run.id and slot.latest.id != slot.problem.id %}
                 <a id="latest-{{ slot.latest.id|row_id }}" data-slot-latest href="{{ link('/activity', period=a.period, at=a.at, metric=a.metric, run_id=slot.latest.id, anchor='run') }}">Zobacz ostatnią próbę w przedziale · {{ slot.latest.started_at|human_date }} · {{ result_labels[slot.latest.result] }}</a>
               {% endif %}
-            </aside>
+            </div>
           {% endif %}
           {% if run.outside %}<p>Próba rozpoczęła się przed początkiem wybranego okresu.</p>{% endif %}
           {% if run.error_code %}<details><summary>Szczegóły błędu</summary><code>{{ run.error_code }}</code></details>{% endif %}
@@ -97,3 +96,4 @@
     </ol>
   </section>
 </div>
+{% endcall %}

@@ -1,0 +1,7 @@
+{% import 'material.html' as ui with context %}
+{% call ui.screen('collection', 'Koła zainteresowań') %}
+  {{ ui.record(dict(title='Fotografia', delivery='confirmed'), 'Zabierz aparat.') }}
+  {% call ui.record(dict(title='Szachy', delivery='review'), 'Wybierz godzinę spotkania.') %}
+    {{ ui.fact('Sala', 'Aula') }}
+  {% endcall %}
+{% endcall %}

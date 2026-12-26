@@ -1,3 +1,4 @@
+{% import 'material.html' as ui with context %}
 {% from 'activity_macros.html' import stat, timeline with context %}
 {% macro row(case, show_day=true) %}
   <li class="entry {{ 'continued' if not show_day }}" id="{{ case.id|row_id }}" data-action-id="{{ case.id }}" tabindex="-1">
@@ -30,7 +31,7 @@
            {% if 'title' in case.changes %}{{ case.proposed.title|title_text(case.proposed.due_at) }}{% endif %}{% endif %}</p>
       {% endif %}
       <div class="entry-footer">
-        <span class="state {{ case.delivery }}">{{ case|delivery }}</span>
+        {{ ui.status(case) }}
         {% if case.decision_url %}
           {% set decision_text = 'Wybierz termin' if case.delivery == 'offer' else 'Otwórz decyzję' %}
           <a id="decide-{{ case.id|row_id }}" class="decision-link" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
@@ -42,15 +43,15 @@
 {% endmacro %}
 <div class="workspace">
   <section aria-labelledby="agenda-title">
-    <header class="page-heading">
-      <h1 id="agenda-title">{{ 'Historia terminów' if history else 'Najbliższe terminy' }}</h1>
-      <a id="agenda-switch" class="switch" href="{{ '/' if history else '/?history=1' }}">{{ 'Nadchodzące' if history else 'Historia terminów' }}</a>
-    </header>
+    {% call ui.screen('collection', 'Historia terminów' if history else 'Najbliższe terminy',
+        '/' if history else '/?history=1', 'Nadchodzące' if history else 'Historia terminów',
+        'agenda-switch', title_id='agenda-title') %}
     {% if view.undated and not history %}
       <a id="jump-undated" class="undated-link" href="#undated">Do ustalenia ({{ view.undated|length }})</a>
     {% endif %}
     {% set entries = view.past if history else view.upcoming %}
     {% if entries %}
+      <h2 class="visually-hidden">Terminy według daty</h2>
       <ol class="planner">
         {% for case in entries %}{{ row(case, loop.changed(case.day, case.ongoing)) }}{% endfor %}
       </ol>
@@ -68,6 +69,7 @@
         <ol class="planner undated">{% for case in view.undated %}{{ row(case) }}{% endfor %}</ol>
       </section>
     {% endif %}
+{% endcall %}
   </section>
   <aside class="digest" aria-label="Podsumowanie">
     <a id="digest-decisions" class="review-count" href="/review"><span>Decyzje do podjęcia</span><strong>{{ review_count }}</strong></a>

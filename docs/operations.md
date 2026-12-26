@@ -69,6 +69,8 @@ Zwykła synchronizacja używa jednego spójnego wejścia planera na zmienioną m
 
 ## Rutynowe wydanie DEV i PROD
 
+Przy zmianie szablonów panelu sprawdź listę zasobów w [instalatorze](../scripts/deploy.py) oraz [test pakietu](../tests/test_deployment.py). Wydanie zawiera także wspólne makra `controls.html` i `material.html`. Lokalny serwer ewaluacji, przykłady i narzędzia audytu pozostają poza wheel.
+
 Obowiązują wyłącznie zamówione środowiska. Dla obu środowisk zweryfikuj DEV przed uruchomieniem PROD i użyj tego samego SHA. PROD można wdrożyć bez DEV. Scalony commit sam nie aktywuje wydania. Sprawdź `codex-ops doctor` i `codex-ops projects list` w środowisku operatora. Rejestr ma osobne wpisy DEV i PROD. Dla każdego celu sprawdź zakres `deploy_targets` i aktualny stan przez `codex-ops verify PROJECT`. Użyj zatwierdzonej ścieżki bez eskalacji, jeśli jest dostępna. Gdy wpis obsługuje samą weryfikację lub brak w nim działania wdrożeniowego dla celu, sprawdź istniejącą autoryzację kanonicznego launchera. [Runbook wdrażania](../.agents/skills/librus-deployment/SKILL.md).
 
 Poniższy launcher aktualizuje już przygotowaną instalację na Linuksie z czystego checkoutu `origin/main` po aktualnym pobraniu referencji. Zgodnie z instrukcjami repozytorium potwierdź tożsamość Git/GitHub, przejrzany pełny SHA oraz zielone CI dla tego SHA na `main`. Launcher pobiera jeden wheel z udanego przebiegu CI tego samego repozytorium i sprawdza integralność artefaktu. Jeśli artefakt wygasł, uruchom `ci.yml` na `main` w ramach uzgodnionego wydania, sprawdź SHA i ukończone CI, a następnie ponów wybór artefaktu. `--dry-run` sprawdza źródło i artefakt. Wynik dry-run nie potwierdza przełączenia usług ani kalendarza.

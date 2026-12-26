@@ -264,7 +264,8 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
     templates.env.filters.update(when=panel.when_label, wall_time=panel.wall_time,
                                  title_text=panel.display_title, delivery=panel.delivery,
                                  row_id=panel.row_id)
-    templates.env.globals.update(link=panel.link, day_heading=panel.day_heading, source_kinds=SOURCE_KINDS,
+    templates.env.globals.update(deliveries=panel.DELIVERIES, delivery_label=panel.delivery,
+                                 link=panel.link, day_heading=panel.day_heading, source_kinds=SOURCE_KINDS,
                                  kinds=panel.KINDS, reason_label=panel.reason_label, decisions=panel.DECISIONS,
                                  result_labels=panel.RESULT_LABELS, periods=panel.PERIOD_LABELS,
                                  metrics=panel.METRIC_LABELS, fact_labels=panel.FACT_LABELS,

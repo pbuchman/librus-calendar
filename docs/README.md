@@ -14,6 +14,7 @@ Aplikacja pobiera tekst bezpośrednio z Librusa. Uruchamiany co godzinę proces 
 
 | Gdy zmieniasz lub sprawdzasz | Tu utrzymujemy ustalenia |
 | --- | --- |
+| Jak dodać lub edytować ekran i sprawdzić jego zgodność | [Material 3](material.md) |
 | Co widzi rodzic, kiedy pojawia się termin lub decyzja, jakie są wyjątki | [Produkt i scenariusze](product.md) |
 | Który moduł odpowiada za pobranie, planowanie, prywatność, zapis lub panel | [Architektura i przepływ danych](architecture.md) |
 | Jakie są pola, stany, warunki zapisu, reguły ponowień, zgodność danych i API | [Kontrakty techniczne](contracts.md) |

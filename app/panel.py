@@ -14,7 +14,7 @@ from .core import WARSAW, as_datetime, digest
 MONTHS = ('stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca',
           'lipca', 'sierpnia', 'września', 'października', 'listopada', 'grudnia')
 WEEKDAYS = ('Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota', 'Niedziela')
-DELIVERIES = {
+DELIVERIES: dict[str, str] = {
     'confirmed': 'W kalendarzu', 'cancelled': 'Odwołano w kalendarzu',
     'review': 'Do sprawdzenia', 'offer': 'Jeden z terminów do wyboru',
     'paused': 'Zapis wstrzymany', 'pending': 'Czeka na zapis', 'ignored': 'Pominięto',
@@ -189,9 +189,9 @@ def activity_window(query, now):
 
 
 def delivery(case):
-    label = DELIVERIES[case['delivery']]
-    if case['delivery'] == 'review':
-        return {'cancel': 'Odwołanie do potwierdzenia', 'update': 'Zmiana do sprawdzenia'}.get(case['kind'], label)
+    label = DELIVERIES.get(case.get('delivery'), DELIVERIES['unconfirmed'])
+    if case.get('delivery') == 'review':
+        return {'cancel': 'Odwołanie do potwierdzenia', 'update': 'Zmiana do sprawdzenia'}.get(case.get('kind'), label)
     return label
 
 

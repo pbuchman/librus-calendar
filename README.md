@@ -6,7 +6,7 @@
 
 **Teraz w Kalendarzu Google widzę, do kiedy oddać zgodę, o której jest zbiórka i kiedy dziecko wróci.** Librus Calendar co godzinę sprawdza, co zmieniło się w systemie Librus Synergia. Model AI rozpoznaje w tekście terminy i obowiązki, a aplikacja tworzy lub aktualizuje wydarzenia i przypomnienia.
 
-**[Dokumentacja](docs/README.md)** · [Przykłady dla rodziców](docs/product.md) · [Praca nad kodem](docs/development.md) · [Testy i demo](docs/testing.md) · [Uruchomienie aplikacji](docs/operations.md)
+**[Dokumentacja](docs/README.md)** · [Przykłady dla rodziców](docs/product.md) · [Praca nad kodem](docs/development.md) · [Material 3](docs/material.md) · [Testy i demo](docs/testing.md) · [Uruchomienie aplikacji](docs/operations.md)
 
 ## Jak wygląda taki tydzień?
 
@@ -21,7 +21,7 @@ Jeśli szkoła przesunie zbiórkę na 8:15, aplikacja poprawi godzinę w tym sam
 
 Jeśli wcześniej sam poprawiłem godzinę w kalendarzu, aplikacja poprosi mnie o zgodę na jej zmianę. W panelu mogę też sprawdzić, skąd wziął się termin i czy synchronizacja się udała. Nadal sam odpowiadam szkole i zapisuję dziecko na zajęcia.
 
-Na ekranie poniżej wyjście do planetarium ma już status **W kalendarzu**. Widać też dwie z czterech decyzji. Mogę wybrać termin szkolenia z pierwszej pomocy i zdecydować, czy dodać warsztaty robotyki. Pozostałe dwie decyzje dotyczą osobnych spotkań teatralnych.
+Na ekranie poniżej wyjście do planetarium ma już status **W kalendarzu**. Licznik pokazuje cztery decyzje. Mogę wybrać termin szkolenia z pierwszej pomocy i zdecydować, czy dodać warsztaty robotyki. Pozostałe dwie decyzje dotyczą osobnych spotkań teatralnych.
 
 ![Agenda na danych fikcyjnych z terminem oddania zgody, wyjściem do planetarium i decyzjami o dodatkowych zajęciach](docs/assets/agenda.png)
 

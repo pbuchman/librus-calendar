@@ -53,6 +53,16 @@ jobs:
       - name: Run offline unit tests with synthetic fixtures
         if: steps.previous.outputs.reuse != 'true'
         run: python scripts/run_tests.py
+      - name: Check Material 3 in Chrome with fictional data
+        if: steps.previous.outputs.reuse != 'true'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --ignore-scripts --no-audit playwright@1.63.0 axe-core@4.10.3
+          export NODE_PATH="$RUNNER_TEMP/ui/node_modules"
+          chrome="$(command -v google-chrome)"
+          python scripts/material_audit.py --browser-executable "$chrome" --output "$RUNNER_TEMP/panel" \
+            --state agenda --state review-invalid --state activity-run-error --state evaluation-case \
+            --state sources --state message-detail --state picker --state preview
+          python scripts/material_viewer.py "$RUNNER_TEMP/reader" --node-modules "$NODE_PATH" --chrome "$chrome"
       - name: Build tested release
         if: steps.previous.outputs.reuse != 'true'
         run: |

@@ -1,10 +1,8 @@
+{% import 'material.html' as ui with context %}
 {% from "offer_group.html" import offer_card with context %}
 {% set inbox = section == 'messages' %}
 {% set s = selected_source %}
-<header class="page-heading">
-  <h1>{{ 'Wiadomości' if inbox else 'Źródła' }}</h1>
-  <span class="total">Łącznie {{ source_total }}</span>
-</header>
+{% call ui.screen('collection', 'Wiadomości' if inbox else 'Źródła', total=source_total) %}
 {% if not inbox %}
 <nav class="filters" aria-label="Rodzaj źródła">
   <a id="filter-all" href="/sources" {% if not source_kind %}aria-current="true"{% endif %}>Wszystkie</a>
@@ -53,7 +51,7 @@
             <a id="open-{{ case.id|row_id }}" data-open-action="{{ case.id }}"
                {% if s.cases|length > 1 %}aria-label="{{ case.title|title_text }}, {{ case|when }}, pozycja {{ loop.index }}"{% endif %}
                href="{{ link('/actions', case.id, source=s.id, via=section, kind=source_kind, offset=source_offset, anchor='detail') }}">{{ case.title|title_text }}</a>
-            <p>{{ case|when }}</p><span class="state {{ case.delivery }}">{{ case|delivery }}</span>
+            <p>{{ case|when }}</p>{{ ui.status(case) }}
             {% if case.decision_url %}<a id="decide-{{ case.id|row_id }}" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
               aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}
           </li>
@@ -99,3 +97,4 @@
     {% include 'source_health.html' %}
   </details>
 {% endif %}
+{% endcall %}

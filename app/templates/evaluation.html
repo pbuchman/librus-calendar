@@ -1,3 +1,5 @@
+{% import 'material.html' as ui with context %}
+{% from 'controls.html' import button, input, select %}
 {% macro term(e) -%}
   {% if e %}
     <strong>{{ e.title }}</strong>
@@ -35,11 +37,10 @@
   {% endif %}
 {% endmacro %}
 <div class="evaluation">
-  <header class="page-heading">
-    <h1>{{ detail.anchor.title if detail else 'Ewaluacja' }}</h1>
-    {% if detail %}<a class="switch" id="eval-back" href="{{ back }}">Wróć do porównania</a>
-    {% elif report %}<a class="switch" href="/evaluation">Wszystkie symulacje</a>{% endif %}
-  </header>
+  {% call ui.screen('dashboard', detail.anchor.title if detail else 'Ewaluacja',
+      back if detail else ('/evaluation' if report else none),
+      'Wróć do porównania' if detail else ('Wszystkie symulacje' if report else none),
+      'eval-back' if detail else none) %}
   <p class="range">Symulacja DEV · Zmiany w tym widoku nie trafiają do Google ani do aktywnego kalendarza.</p>
 {% if not report %}
   <section class="eval-sheet">
@@ -151,9 +152,9 @@
     <p>Wybierz dzień, aby zobaczyć źródła, koszty, zmiany i prognozy w czasie polskim.</p>
     <form method="get" action="{{ root }}#hour-inspector" class="eval-day">
       <input type="hidden" name="filter" value="{{ selected }}">
-      <label>Dzień <input type="date" name="day" required min="{{ progress.start }}" max="{{ last_day }}"
-            value="{{ inspection_day or last_day }}"></label>
-      <button type="submit">Pokaż godziny</button>
+      <label>Dzień {{ input('day', 'date', value=inspection_day or last_day, required=true,
+                           min=progress.start, max=last_day) }}</label>
+      {{ button('Pokaż godziny', 'primary', 'submit') }}
     </form>
     {% if inspection_day %}
       <h3>{{ inspection_day|human_date }} · {{ hour_rows|length }} godzin</h3>
@@ -296,21 +297,31 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="expected_revision" value="{{ detail.label.revision if detail.label else 0 }}">
       <fieldset><legend>Który wynik jest poprawny?</legend>
-        {% for v,event in detail.profiles.items() if event.sources %}<label><input type="radio" name="selection" value="{{ v }}" required> Wariant {{ v }} · {{ event.start|human_date }}</label>{% endfor %}
-        {% if detail.reference and detail.reference.sources %}<label><input type="radio" name="selection" value="PROD" required> Wpis z PROD</label>{% endif %}
-        <label><input type="radio" name="selection" value="none" required> Nie powinno być wpisu</label>
-        {% for k in ('unknown','outside_window','insufficient_evidence') %}<label><input type="radio" name="selection" value="{{ k }}" required> Wyłącz z oceny: {{ reason(k) }}</label>{% endfor %}
+        {% for v,event in detail.profiles.items() if event.sources %}
+          <label>{{ input('selection', 'radio', value=v, required=true) }} Wariant {{ v }} · {{ event.start|human_date }}</label>
+        {% endfor %}
+        {% if detail.reference and detail.reference.sources %}
+          <label>{{ input('selection', 'radio', value='PROD', required=true) }} Wpis z PROD</label>
+        {% endif %}
+        <label>{{ input('selection', 'radio', value='none', required=true) }} Nie powinno być wpisu</label>
+        {% for k in ('unknown','outside_window','insufficient_evidence') %}
+          <label>{{ input('selection', 'radio', value=k, required=true) }} Wyłącz z oceny: {{ reason(k) }}</label>
+        {% endfor %}
         {% if detail.anchor.sources %}
         <details><summary>Własna korekta terminu</summary>
-          <label><input type="radio" name="selection" value="manual"> Własny wpis z tego źródła</label>
-          <label>Tytuł<input type="text" name="title" maxlength="240" value="{{ detail.anchor.title }}"></label>
-          <label>Początek w Polsce<input type="datetime-local" name="start"></label>
-          <label>Koniec w Polsce<input type="datetime-local" name="end"></label>
-          <label>Stan<select name="state"><option value="active">Aktywny</option><option value="cancelled">Odwołany</option></select></label>
+          <label>{{ input('selection', 'radio', value='manual') }} Własny wpis z tego źródła</label>
+          <label>Tytuł{{ input('title', value=detail.anchor.title, maxlength=240) }}</label>
+          <label>Początek w Polsce{{ input('start', 'datetime-local') }}</label>
+          <label>Koniec w Polsce{{ input('end', 'datetime-local') }}</label>
+          <label>Stan
+            {% call select('state') %}
+              <option value="active">Aktywny</option><option value="cancelled">Odwołany</option>
+            {% endcall %}
+          </label>
         </details>
         {% endif %}
       </fieldset>
-      <button type="submit">Zapisz ocenę</button>
+      {{ button('Zapisz ocenę', 'primary', 'submit') }}
     </form>
     {% else %}<p>Ocenę zapiszesz po zakończeniu symulacji.</p>{% endif %}
     <details id="eval-ratings"><summary>Historia ocen · {{ ratings|length }}</summary>
@@ -319,4 +330,5 @@
     <a class="switch" id="eval-return" href="{{ back }}">Wróć do porównania</a>
   </section>
 {% endif %}
+{% endcall %}
 </div>

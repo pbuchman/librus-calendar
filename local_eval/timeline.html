@@ -1,12 +1,15 @@
 {% extends "base.html" %}
+{% import 'material.html' as ui with context %}
+{% from 'controls.html' import button, input, select %}
+{% from 'viewer_components.html' import metric %}
 {% macro source(v) %}{% set s=v.source %}
-<div class="item"><small>{{ stamp(v.visible_at) }} · {{ kinds[s.kind] }} · v{{ v.version }} · {{ 'rekonstrukcja' if v.precision=='reconstructed' else 'obserwacja' }}</small>
+<div class="viewer-row"><small>{{ stamp(v.visible_at) }} · {{ kinds[s.kind] }} · v{{ v.version }} · {{ 'rekonstrukcja' if v.precision=='reconstructed' else 'obserwacja' }}</small>
 <br><a href="{{ url(item=digest(s.id)) }}">{{ s.title or 'Bez tytułu' }}</a>
-{% if not s.text %}<span class="tag warn">brak tekstu</span>{% endif %}{% if not s.published_at %}<span class="tag warn">brak daty publikacji</span>{% endif %}</div>
+{% if not s.text %}<span class="status-tag warning">brak tekstu</span>{% endif %}{% if not s.published_at %}<span class="status-tag warning">brak daty publikacji</span>{% endif %}</div>
 {% endmacro %}
 {% macro decision(s) %}{% set f=s.choice %}
-<div class="item"><a href="{{ link(s.index) }}">{{ stamp(s.stamp) }}</a> · {{ {'approve':'Akceptacja','ignore':'Odrzucenie'}.get(f.decision,f.decision) }}
-<span class="tag {{ 'warn' if s.status!='zgodne źródła' }}">{{ s.status }}</span>
+<div class="viewer-row"><a href="{{ link(s.index) }}">{{ stamp(s.stamp) }}</a> · {{ {'approve':'Akceptacja','ignore':'Odrzucenie'}.get(f.decision,f.decision) }}
+<span class="status-tag {{ 'warning' if s.status!='zgodne źródła' }}">{{ s.status }}</span>
 {% if f.action is defined %}<h3>{{ f.action.get('title','') }}</h3>{{ f.action.get('start') or '' }} {{ f.action.get('end') or '' }}{% endif %}
 <p class="muted">{{ 'Potwierdzona rewizja' if f.verified else 'Niepotwierdzona rewizja' }} · {{ f.revision[:12] if f.revision else 'brak' }}</p>
 {% for ref in s.links %}{% if ref.row %}<p><a href="{{ url(item=ref.row.key) }}">{{ ref.row.source.title or 'Bez tytułu' }}</a> · {{ ref.status }}</p>{% else %}<p>{{ ref.status }}</p>{% endif %}{% endfor %}
@@ -14,35 +17,36 @@
 {% for e in s.related %}<p><a href="{{ url(page='production',event=e.key) }}">{{ e.title }}</a> · {{ e.start }}</p>{% endfor %}</details>{% endif %}
 </div>{% endmacro %}
 {% block main %}
-<h1>Chronologia</h1>
+{% call ui.screen('diagnostic', 'Chronologia') %}
 <p>Stały zestaw porównawczy <code title="{{ bundle.id }}">{{ bundle.id[:12] }}</code> · podgląd bez uruchamiania modelu</p>
 <p class="muted">Od {{ stamp(left.isoformat()) }} do {{ stamp(right.isoformat()) }}{{ ' (koniec wyłączny)' if control.until }}. Godziny dotyczą Warszawy.</p>
-<section><div class="flex"><a href="{{ url(page='timeline') }}">Pełny zbiór</a><a href="{{ url(page='timeline',range='60') }}">60 pełnych dni</a><a href="{{ url(page='timeline',**{'from':pin.data.school_year}) }}">Od początku roku szkolnego</a></div>
-<form><input type="hidden" name="page" value="timeline"><label>Od <input name="from" type="date" required min="{{ first }}" max="{{ last }}" value="{{ control['from'] }}"></label>
-<label>Do (bez tego dnia) <input name="until" type="date" max="{{ last }}" value="{{ control.until }}"></label><button>Zmień zakres</button></form>
+<section class="viewer-panel"><div class="viewer-actions"><a href="{{ url(page='timeline') }}">Pełny zbiór</a><a href="{{ url(page='timeline',range='60') }}">60 pełnych dni</a><a href="{{ url(page='timeline',**{'from':pin.data.school_year}) }}">Od początku roku szkolnego</a></div>
+<form class="viewer-actions" method="get"><input type="hidden" name="page" value="timeline"><label>Od {{ input('from', 'date', value=control['from'], min=first, max=last, required=true) }}</label>
+<label>Do (bez tego dnia) {{ input('until', 'date', value=control.until, max=last) }}</label>{{ button('Zmień zakres', 'primary', 'submit') }}</form>
 <small>Pusty koniec oznacza chwilę zamrożenia. Filtry zmieniają wyłącznie podgląd.</small></section>
-<div class="metrics">{% for n,label in [(ticks,'cykli godzinowych'),(total,'wersji w zakresie'),(dates,'dni z napływem'),(prior|length,'wcześniejszych źródeł'),(choices|length,'decyzji DEV')] %}<div><b>{{ n }}</b>{{ label }}</div>{% endfor %}</div>
-<section><h2>{{ step.time.strftime('%d.%m.%Y %H:%M:%S %Z') }} · {{ {'hour':'cykl godzinowy','choice':'decyzja','stop':'odcięcie'}[step.kind] }}</h2>
-<div class="flex">{% if prev %}<a href="{{ link(prev.index) }}">← Poprzednia zmiana</a>{% endif %}
+<div class="viewer-metrics">{% for n,label in [(ticks,'cykli godzinowych'),(total,'wersji w zakresie'),(dates,'dni z napływem'),(prior|length,'wcześniejszych źródeł'),(choices|length,'decyzji DEV')] %}{% call metric(n) %}{{ label }}{% endcall %}{% endfor %}</div>
+<section class="viewer-panel"><h2>{{ step.time.strftime('%d.%m.%Y %H:%M:%S %Z') }} · {{ {'hour':'cykl godzinowy','choice':'decyzja','stop':'odcięcie'}[step.kind] }}</h2>
+<div class="viewer-actions">{% if prev %}<a href="{{ link(prev.index) }}">← Poprzednia zmiana</a>{% endif %}
 {% if step.index>0 %}<a href="{{ link(step.index-1) }}">Krok wstecz</a>{% endif %}
 {% if step.index+1<seq|length %}<a href="{{ link(step.index+1) }}">Krok dalej</a>{% endif %}
 {% if following %}<a href="{{ link(following.index) }}">Następna zmiana →</a>{% endif %}</div>
-<div class="flex"><form>{% for k,v in control.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-<input aria-label="Dzień" type="date" name="on" value="{{ step.time.date() }}" min="{{ control['from'] }}" max="{{ end_day }}"><button>Idź do dnia</button></form>
-<form>{% for k,v in control.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
-<select aria-label="Godzina" name="step">{% for s in hours %}<option value="{{ s.index }}" {{ 'selected' if step.index==s.index }}>{{ s.time.strftime('%H:%M:%S %Z') }} {{ '· decyzja' if s.choice else '· odcięcie' if s.kind=='stop' else '· +'~s.new|length }}</option>{% endfor %}</select><button>Pokaż godzinę</button></form></div>
+<div class="viewer-split"><form class="viewer-actions" method="get">{% for k,v in control.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<label>Dzień {{ input('on', 'date', value=step.time.date(), min=control['from'], max=end_day) }}</label>{{ button('Idź do dnia', 'primary', 'submit') }}</form>
+<form class="viewer-actions" method="get">{% for k,v in control.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+<label>Godzina {% call select('step') %}{% for s in hours %}<option value="{{ s.index }}" {{ 'selected' if step.index==s.index }}>{{ s.time.strftime('%H:%M:%S %Z') }} {{ '· decyzja' if s.choice else '· odcięcie' if s.kind=='stop' else '· +'~s.new|length }}</option>{% endfor %}{% endcall %}</label>{{ button('Pokaż godzinę', 'primary', 'submit') }}</form></div>
 <p>Znane źródła w zakresie <b>{{ step.count }}</b> · decyzje do tej chwili <b>{{ past_choices|length }}</b></p>
 {% if step.choice %}{{ decision(step) }}{% else %}
 <h3>{{ 'Oczekujące na kolejny cykl' if step.kind=='stop' else 'Nowe i zmienione źródła' }} · {{ step.new|length }}</h3>
 {% for v in step.new %}{{ source(v) }}{% endfor %}{% endif %}
 {% if last_hour %}<small>Ostatni cykl {{ stamp(last_hour.stamp) }}</small>{% endif %}
 {% if pending %}<p>Po ostatnim cyklu poza zakresem następnej godziny · {{ pending|length }}</p>{% endif %}</section>
-<div class="split"><section><h2>Decyzje DEV w wybranym okresie</h2><p class="muted">Indeks do nawigacji. Przyszłe decyzje nie są jeszcze dostępne w wybranym kroku. Zgodność źródeł nie oznacza dopasowania działania.</p>
+<div class="viewer-split"><section class="viewer-panel"><h2>Decyzje DEV w wybranym okresie</h2><p class="muted">Indeks do nawigacji. Przyszłe decyzje nie są jeszcze dostępne w wybranym kroku. Zgodność źródeł nie oznacza dopasowania działania.</p>
 {% for s in choices %}{% if s.index==step.index %}<p>Wybrana decyzja powyżej · {{ stamp(s.stamp) }}</p>{% elif s.index<step.index %}{{ decision(s) }}{% else %}<p><a href="{{ link(s.index) }}">{{ stamp(s.stamp) }}</a> · późniejsza decyzja</p>{% endif %}{% else %}Brak decyzji{% endfor %}</section>
-<div><section><details><summary>Znane wersje · {{ known|length }}</summary>{% for v in known.values()|list|reverse %}{{ source(v) }}{% endfor %}</details></section>
-<section><details><summary>Przed zakresem · {{ prior|length }}</summary><p>Tylko kontekst historyczny.</p>{% for v in prior.values() %}{{ source(v) }}{% endfor %}</details></section>
-<section><details><summary>Luki w pełnym zbiorze · {{ gaps|length }}</summary><p>Bez publikacji {{ gaps|selectattr('reason','eq','unknown_publication')|list|length }} · bez tekstu {{ gaps|selectattr('reason','eq','empty_body')|list|length }}</p>
+<div><section class="viewer-panel"><details><summary>Znane wersje · {{ known|length }}</summary>{% for v in known.values()|list|reverse %}{{ source(v) }}{% endfor %}</details></section>
+<section class="viewer-panel"><details><summary>Przed zakresem · {{ prior|length }}</summary><p>Tylko kontekst historyczny.</p>{% for v in prior.values() %}{{ source(v) }}{% endfor %}</details></section>
+<section class="viewer-panel"><details><summary>Luki w pełnym zbiorze · {{ gaps|length }}</summary><p>Bez publikacji {{ gaps|selectattr('reason','eq','unknown_publication')|list|length }} · bez tekstu {{ gaps|selectattr('reason','eq','empty_body')|list|length }}</p>
 {% for g in gaps if g.source_id is defined %}<p><a href="{{ url(item=digest(g.source_id)) }}">{{ 'Bez daty' if g.reason=='unknown_publication' else 'Bez tekstu' }} · {{ kinds[g.kind] }}</a></p>{% endfor %}</details></section>
-<section><details><summary>Operacje PROD do tej chwili · {{ prod|length }}</summary><p>Wyłącznie punkt odniesienia poza wejściem modelu. Link prowadzi do stanu końcowego.</p>
+<section class="viewer-panel"><details><summary>Operacje PROD do tej chwili · {{ prod|length }}</summary><p>Wyłącznie punkt odniesienia poza wejściem modelu. Link prowadzi do stanu końcowego.</p>
 {% for op in prod|reverse %}<p>{{ stamp(op.at) }} · <a href="{{ url(page='production',event=op.event.key) }}">{{ {'create':'utworzenie','update':'zmiana','cancel':'anulowanie'}.get(op.action,op.action) }} · {{ op.event.key[:8] }}</a></p>{% endfor %}</details></section></div></div>
+{% endcall %}
 {% endblock %}

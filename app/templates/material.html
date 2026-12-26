@@ -1,0 +1,51 @@
+{# Screen owns the heading and navigation. The caller supplies only the body. #}
+{% macro screen(kind, title, action_url=none, action_label=none, action_id=none,
+                count=none, total=none, title_id=none, decision=none) -%}
+  {% if kind not in ('collection', 'detail', 'dashboard', 'diagnostic', 'form', 'settings') or
+        (action_url and not action_label) or (action_label and not action_url) or
+        (decision and not action_url) %}
+    {{ invalid_screen_contract() }}
+  {% endif %}
+  <header class="page-heading" data-screen="{{ kind }}">
+    <h1{% if title_id %} id="{{ title_id }}"{% endif %}>{{ title }}{% if count is not none %} <span class="muted">{{ count }}</span>{% endif %}</h1>
+    {% if total is not none %}<span class="total">Łącznie {{ total }}</span>{% endif %}
+    {% if action_url %}
+      <a{% if action_id %} id="{{ action_id }}"{% endif %} class="{{ 'button' if decision else 'switch' }}" href="{{ action_url }}"
+         {% if decision %}data-decision="{{ decision.id }}" aria-label="{{ action_label }}, {{ decision.identity }}"{% endif %}>{{ action_label }}</a>
+    {% endif %}
+  </header>
+  {{ caller() }}
+{%- endmacro %}
+
+{% macro status(case, proposal=none) -%}
+  {% set code = case.get('delivery') %}
+  {% set state = code if code in deliveries else 'unconfirmed' %}
+  <span class="state {{ state }}">{% if proposal and proposal.selected_for_offer %}Wybrany termin wymaga sprawdzenia{% elif proposal and proposal.kind == 'cancel' %}Odwołanie wydarzenia{% else %}{{ delivery_label(case) }}{% endif %}</span>
+{%- endmacro %}
+
+{% macro record(case, description) -%}
+  <details class="record">
+    <summary>{{ case.title }}</summary>
+    {{ status(case) }}
+    <p>{{ description }}</p>
+    {% if caller is defined %}{{ caller() }}{% endif %}
+  </details>
+{%- endmacro %}
+
+{% macro fact(label, value) -%}
+  <p class="fact-line"><strong>{{ label }}</strong> {{ value }}</p>
+{%- endmacro %}
+
+{# Original line symbols. Text supplies the accessible name. #}
+{% macro nav_icon(key) -%}
+  {% set paths = {
+    'agenda': 'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 3v4m10-4v4M3 10h18M8 15h3',
+    'review': 'M10 5H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-6M8 11l4 4 9-11',
+    'activity': 'M2 12h5l3-9 4 18 3-9h5',
+    'messages': 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 6l9 7 9-7',
+    'sources': 'M4 3h7l3 3h6v15H4ZM8 11h8m-8 4h6',
+    'preview': 'M2 12Q12-4 22 12 12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+    'evaluation': 'M4 3v18h17M9 10v6m5-12v12m5-8v8'
+  } %}
+  <svg aria-hidden="true" viewBox="0 0 24 24" class="nav-icon"><path d="{{ paths[key] }}"/></svg>
+{%- endmacro %}

@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% import 'material.html' as ui with context %}
 {% set grades = {'ok':'zgodne','wrong':'niezgodne','unknown':'nierozstrzygnięte'} %}
 {% set dims = {'behavior':'Reakcja','event':'Kalendarz'} %}
 {% set sides = {'prod':'PROD','sol':'SOL High'} %}
 {% block main %}
-<h1>Ocena decyzji i wpisów</h1>
+{% call ui.screen('diagnostic', 'Ocena decyzji i wpisów') %}
 {% if not report %}
 <p>Brak ocen dla tej serii. <a href="{{ url(page='baseline') }}">Wróć do porównania</a></p>
 {% else %}
@@ -11,21 +12,21 @@
 {% if latest>1 %}<p>{% for n in range(1,latest+1) %}<a href="{{ url(page='assessment',rev=n) }}">Wersja {{ n }}</a> {% endfor %}</p>{% endif %}
 <p>Wybrane rozbieżności z kompletem źródeł · {{ cases|length }}. Próba celowa. Wynik dotyczy tylko tych przypadków.</p>
 <p>Reakcja obejmuje wybór działania i moment decyzji. Kalendarz oceniamy na końcu okresu, z uwzględnieniem późniejszych potwierdzeń. Brak dowodów pozostawiamy bez rozstrzygnięcia.</p>
-<section><div class="scroll"><table>
-<thead><tr><th>Co oceniamy</th><th>Wariant</th><th>Zgodne</th><th>Niezgodne</th><th>Bez oceny</th></tr></thead>
+<section class="viewer-panel viewer-score"><div class="viewer-scroll" role="region" aria-label="Zestawienie ocen" tabindex="0"><table>
+<thead><tr><th scope="col">Co oceniamy</th><th scope="col">Wariant</th><th scope="col">Zgodne</th><th scope="col">Nie<wbr>zgodne</th><th scope="col">Bez oceny</th></tr></thead>
 <tbody>{% for dim,name in dims.items() %}{% for side,label in sides.items() %}
 <tr><td>{{ name }}</td><td>{{ label }}</td>{% for grade in grades %}<td>{{ scores[side][dim][grade] }}</td>{% endfor %}</tr>
 {% endfor %}{% endfor %}</tbody></table></div></section>
 {% for c in cases %}<p><a href="#case-{{ loop.index }}">{{ loop.index }}. {{ c.title }}</a></p>{% endfor %}
 {% for c in cases %}
-<article id="case-{{ loop.index }}">
+<article class="viewer-panel" id="case-{{ loop.index }}">
 <h2>{{ loop.index }}. {{ c.title }}</h2>
 <p>{{ c.evidence }}</p>
 <p><strong>Rekomendacja</strong> · {{ c.recommendation }}</p>
 <p><strong>Decyzja właściciela</strong> · {{ c.expected.detail if c.expected else 'Nierozstrzygnięte' }}</p>
-<div class="split">
+<div class="viewer-split">
 {% for side,label in sides.items() %}<div><h3>{{ label }}</h3>
-{% for dim,name in dims.items() %}<p>{{ name }} · <span class="tag {{ 'warn' if c[side][dim]!='ok' }}">{{ grades[c[side][dim]] }}</span></p>{% endfor %}
+{% for dim,name in dims.items() %}<p>{{ name }} · <span class="status-tag {{ 'warning' if c[side][dim]!='ok' }}">{{ grades[c[side][dim]] }}</span></p>{% endfor %}
 <p>{{ c[side].reason }}</p></div>{% endfor %}
 </div>
 <h3>Przebieg sprawy</h3>
@@ -34,12 +35,13 @@
 <p><strong>Test regresji</strong> · {{ c.regression }}</p>
 <p><a href="{{ url(page='baseline',case=c.key) }}">Porównanie {{ loop.index }}</a>
 {% for entry in c.related %} · <a href="{{ url(page='baseline',case=entry.key) }}">{{ entry.label }}</a>{% endfor %}</p>
-{% for r in c.rows %}<div class="item"><a href="{{ url(item=r.key) }}">Źródło {{ loop.index }} · {{ r.source.title or 'Bez tytułu' }}</a>
+{% for r in c.rows %}<div class="viewer-row"><a href="{{ url(item=r.key) }}">Źródło {{ loop.index }} · {{ r.source.title or 'Bez tytułu' }}</a>
 <p class="muted">Dostępne od {{ stamp(r.visible) }} · {{ 'rekonstrukcja' if r.precision=='reconstructed' else 'obserwacja' }} · {{ r.signature[:12] }}</p>
-<details><summary>Oryginalna treść</summary><div class="text">{{ r.source.text }}</div></details></div>{% endfor %}
+<details><summary>Oryginalna treść</summary><div class="viewer-evidence">{{ r.source.text }}</div></details></div>{% endfor %}
 </article>
 {% endfor %}
-<section><h2>Wnioski i dalsze testy</h2><ol>{% for line in report.next_steps %}<li>{{ line }}</li>{% endfor %}</ol>
+<section class="viewer-panel"><h2>Wnioski i dalsze testy</h2><ol>{% for line in report.next_steps %}<li>{{ line }}</li>{% endfor %}</ol>
 <small>Identyfikator oceny {{ assessment_id }}</small></section>
 {% endif %}
+{% endcall %}
 {% endblock %}

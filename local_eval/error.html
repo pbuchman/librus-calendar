@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% import 'material.html' as ui with context %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+{% call ui.screen('diagnostic', title, '/', 'Wróć do archiwum') %}
+<p class="error">{{ message }}</p>
+{% endcall %}
+{% endblock %}

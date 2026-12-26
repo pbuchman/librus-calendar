@@ -44,6 +44,10 @@ Listę poleceń sprawdzisz offline przez `.venv/bin/python -m app.cli --help`. P
 4. Uzupełnij obowiązujący opis w tej samej zmianie. Przy zmianie sposobu pracy popraw też instrukcje i skille. Nie zapisuj rozmowy jako nowej specyfikacji. Uzasadnienie istotnej decyzji i jej poprzedniczkę wpisz do rejestru.
 5. Uruchom testy celowane, następnie pełne kontrole. Obejrzyj także nowe pliki poza indeksem Git. Przy istotnej zmianie poproś innego agenta o przegląd rzeczywistego diffu, testów i dokumentacji. Po poprawkach ponów właściwe kontrole i sprawdzenie końcowej rewizji.
 
+## Interfejs
+
+[Przewodnik Material 3](material.md) obejmuje panel, prywatny DEV i lokalną ewaluację. Testy Pythona sprawdzają rejestr z kodem, a krok Chrome w CI bada syntetyczne stany bez kont. Przed zmianą wspólnej roli odtwórz też wszystkich jej odbiorców w pełnym audycie lokalnym.
+
 ## Jak dobrać dowód
 
 | Zadanie | Zacznij w | Co wykazać |

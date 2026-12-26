@@ -1,3 +1,4 @@
+{% import 'material.html' as ui with context %}
 {% macro reason(case, fallback='Brak zapisanego uzasadnienia.') %}
   {% if case.closed_offer and case.reason %}
     <details class="past-reason">
@@ -65,12 +66,11 @@
 {% if section == 'case' %}
 <article id="detail" class="case" tabindex="-1" data-action-id="{{ case.id }}">
   <a id="case-back" class="back" data-return-row href="{{ back }}">{{ back_label }}</a>
-  <header class="page-heading">
-    <h1>{{ case.title|title_text }}</h1>
-    {% if case.decision_url %}<a id="decide-{{ case.id|row_id }}" class="button" href="{{ case.decision_url }}" data-decision="{{ case.id }}"
-         aria-label="Otwórz decyzję, {{ case.title|title_text }}, {{ case|when }}, pozycja {{ view.positions[case.id] + 1 }}">Otwórz decyzję</a>{% endif %}
-  </header>
-  <p class="state {{ case.delivery }}">{{ case|delivery }}</p>
+  {% call ui.screen('detail', case.title|title_text, case.decision_url,
+      'Otwórz decyzję' if case.decision_url else none, 'decide-' ~ (case.id|row_id),
+      decision=dict(id=case.id, identity=(case.title|title_text) ~ ', ' ~ (case|when) ~ ', pozycja ' ~
+                    (view.positions[case.id] + 1)) if case.decision_url else none) %}
+  {{ ui.status(case) }}
   {% if case.selected_review %}<p>{{ offer_scope() }}</p>{% endif %}
   {% if case.delivery == 'unknown' %}<p>Odpowiedź nie potwierdziła zapisu. Najpierw sprawdzimy wpis w kalendarzu.</p>
   {% elif case.delivery == 'missing' %}<p class="warning">Nie można potwierdzić aktualnej wersji propozycji. Sprawdź materiał w Librusie.</p>
@@ -120,5 +120,6 @@
       {% else %}<p>Brak dostępnego źródła dla tego wpisu.</p>{% endfor %}
     </section>
   </div>
+{% endcall %}
 </article>
 {% endif %}

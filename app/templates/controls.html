@@ -1,0 +1,51 @@
+{# Jinja raises UndefinedError when an undefined value is called. #}
+{% macro _require_choice(argument, value, choices) -%}
+  {%- if value not in choices -%}
+    {{ {}['Niedozwolona wartość ' ~ argument ~ ': ' ~ value]() }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro button(label, intent, type='button', name=none, value=none, aria_label=none,
+                describedby=none, formnovalidate=false, disabled=false) -%}
+  {%- set classes = {'primary': 'primary', 'secondary': 'subtle', 'danger': 'primary', 'text': 'subtle'} -%}
+  {{- _require_choice('button intent', intent, classes) -}}
+  {{- _require_choice('button type', type, ('button', 'submit', 'reset')) -}}
+  <button class="{{ classes[intent] }}" type="{{ type }}" data-control="button" data-intent="{{ intent }}"
+    {%- if name is not none %} name="{{ name }}"{% endif %}
+    {%- if value is not none %} value="{{ value }}"{% endif %}
+    {%- if aria_label is not none %} aria-label="{{ aria_label }}"{% endif %}
+    {%- if describedby is not none %} aria-describedby="{{ describedby }}"{% endif %}
+    {%- if formnovalidate %} formnovalidate{% endif %}
+    {%- if disabled %} disabled{% endif %}>{{ label }}</button>
+{%- endmacro %}
+
+{% macro input(name, type='text', value=none, original=none, required=false, checked=false,
+               describedby=none, invalid=false, maxlength=none, step=none, min=none, max=none) -%}
+  {{- _require_choice('input type', type, ('text', 'search', 'date', 'time', 'datetime-local', 'checkbox', 'radio')) -}}
+  <input type="{{ type }}" name="{{ name }}" data-control="input"
+    {%- if value is not none %} value="{{ value }}"{% endif %}
+    {%- if original is not none %} data-original="{{ original }}"{% endif %}
+    {%- if required %} required{% endif %}
+    {%- if checked %} checked{% endif %}
+    {%- if describedby is not none %} aria-describedby="{{ describedby }}"{% endif %}
+    {%- if invalid %} aria-invalid="true"{% endif %}
+    {%- if maxlength is not none %} maxlength="{{ maxlength }}"{% endif %}
+    {%- if step is not none %} step="{{ step }}"{% endif %}
+    {%- if min is not none %} min="{{ min }}"{% endif %}
+    {%- if max is not none %} max="{{ max }}"{% endif %}>
+{%- endmacro %}
+
+{% macro select(name, required=false, describedby=none) -%}
+  <select name="{{ name }}" data-control="select"
+    {%- if required %} required{% endif %}
+    {%- if describedby is not none %} aria-describedby="{{ describedby }}"{% endif %}>{{ caller() }}</select>
+{%- endmacro %}
+
+{% macro textarea(name, value='', required=false, describedby=none, maxlength=none) -%}
+  {# HTML consumes the first newline so the initial value keeps its own leading newline. -#}
+  <textarea name="{{ name }}" data-control="textarea"
+    {%- if required %} required{% endif %}
+    {%- if describedby is not none %} aria-describedby="{{ describedby }}"{% endif %}
+    {%- if maxlength is not none %} maxlength="{{ maxlength }}"{% endif %}>
+{{ value }}</textarea>
+{%- endmacro %}

@@ -1,20 +1,30 @@
-<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ pages[page] }} · Librus lokalnie</title>
-<style>
-*{box-sizing:border-box}body{margin:auto;padding:16px clamp(14px,4vw,48px) 60px;max-width:1180px;background:#f4f6f9;color:#152a42;font:16px/1.48 -apple-system,system-ui,sans-serif;overflow-wrap:anywhere}
-a{color:#00685e;text-underline-offset:3px}nav,form,.flex{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-nav{border-bottom:1px solid #cbd6e1;padding-bottom:14px}nav strong{margin-right:auto}nav a,button,.btn{padding:9px 14px;text-decoration:none;border:0;border-radius:8px;cursor:pointer}
-.active,button,.btn{background:#005e55;color:white}section,article,.metrics>*{padding:18px;border:1px solid #dae2eb;background:white;border-radius:14px;margin:12px 0}
-h1,h2,h3,p{margin:8px 0}h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.04em}h2{font-size:20px}h3{font-size:17px}
-small,.muted,label{color:#506077;font-size:14px}summary{cursor:pointer;color:#00685e;font-weight:600}
-form,label,.split>*{min-width:0;max-width:100%}input,select,button{font:inherit;max-width:100%}input,select{border:1px solid #b6c4d2;background:white;border-radius:7px;padding:8px}
-.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px}.metrics b{display:block;font-size:27px;font-variant-numeric:tabular-nums}
-.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:14px}
-td,th{padding:7px 4px;border-bottom:1px solid #e3eaf1;text-align:left}th{color:#506077}.bars{height:94px;display:flex;gap:1px;align-items:end;margin:18px 0 4px}.bars a{flex:1;background:#087f71;min-height:2px}.bars a:hover{background:#d98130}
-.item{display:block;padding:13px 0;border-top:1px solid #dde5ed}.tag{background:#e2f5ee;color:#035848;border-radius:5px;padding:3px 6px;font-size:13px}.warn{color:#884509;background:#fff2db}
-.text{white-space:pre-wrap;max-width:78ch;margin-top:12px}.between{justify-content:space-between}
-@media(max-width:780px){.split{display:block}nav strong{width:100%}nav{gap:4px}nav a{padding:7px}section,article,.metrics>*{padding:12px}}
-</style>
-<nav><strong>Librus / lokalnie</strong>{% for key,name in pages.items() %}<a class="{{ 'active' if page==key }}" href="{{ url(page=key) }}">{{ name }}</a>{% endfor %}</nav>
-<p><small>Zamrożono {{ stamp(pin.data.cutoff) }} · źródła <code title="{{ pin.id }}">{{ pin.id[:12] }}</code></small></p><main>{% block main %}{% endblock %}</main>
-<footer><small>Tylko odczyt · Europe/Warsaw · dane lokalne</small></footer></html>
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ pages[page] }}{% endblock %} · Librus lokalnie</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="material-viewer">
+<header class="masthead">
+  <div class="wrap mast">
+    <strong class="brand">Librus / lokalnie</strong>
+    {% if pages is defined %}
+    <nav class="tabs" aria-label="Widoki lokalne">
+      {% for key, name in pages.items() %}
+      <a{% if page == key %} aria-current="page"{% endif %} href="{{ url(page=key) }}">{{ name }}</a>
+      {% endfor %}
+    </nav>
+    {% endif %}
+  </div>
+</header>
+<main class="wrap">
+  {% if pin is defined %}
+  <p class="viewer-meta"><small>Zamrożono {{ stamp(pin.data.cutoff) }} · źródła <code title="{{ pin.id }}">{{ pin.id[:12] }}</code></small></p>
+  {% endif %}
+  {% block main %}{% endblock %}
+</main>
+<footer class="wrap"><small>Tylko odczyt · Europe/Warsaw · dane lokalne</small></footer>
+</body>
+</html>

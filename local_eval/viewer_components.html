@@ -1,0 +1,24 @@
+{% macro metric(value) -%}
+<div class="viewer-metric"><strong>{{ value }}</strong>{{ caller() }}</div>
+{%- endmacro %}
+
+{% macro calendar(month, grid, days=('Pon', 'Wt', 'Śr', 'Czw', 'Pt', 'Sob', 'Ndz')) -%}
+<div class="viewer-calendar">
+  {% for name in days %}<div class="viewer-calendar-weekday">{{ name }}</div>{% endfor %}
+  {% for day, items in grid %}
+  <div class="viewer-calendar-day{% if not items %} viewer-calendar-empty{% endif %}"{% if day.strftime('%Y-%m') != month %} data-outside{% endif %}>
+    <time class="viewer-calendar-date" datetime="{{ day.isoformat() }}">{{ day.day }} <span class="viewer-comparison-label">{{ days[day.weekday()] }}</span></time>
+    {% for item in items %}{{ caller(item) }}{% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{% if not grid|map(attribute=1)|select|list %}<p class="muted">Brak wpisów w tym miesiącu.</p>{% endif %}
+{%- endmacro %}
+
+{% macro calendar_event(url, title, cancelled=false, side=none, label=none, time=none) -%}
+<a class="viewer-calendar-event" href="{{ url }}"{% if side %} data-side="{{ side }}"{% endif %}>
+  {% if label %}<em>{{ label }}</em>{% endif %}
+  {% if time %}{{ time }} {% endif %}
+  {% if cancelled %}<s>{{ title }}</s> <small>anulowano</small>{% else %}{{ title }}{% endif %}
+</a>
+{%- endmacro %}

@@ -21,8 +21,10 @@ KINDS = dict(
     school_event="Terminarz",
     substitution="Zastępstwa",
 )
+APP = Path(__file__).resolve().parents[1] / "app"
+STYLE = APP / "static/style.css"
 env = Environment(
-    loader=FileSystemLoader(Path(__file__).parent),
+    loader=FileSystemLoader([Path(__file__).parent, APP / "templates"]),
     autoescape=True,
     undefined=StrictUndefined,
 )
@@ -134,7 +136,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        target = urlsplit(self.path)
         if (
             self.headers.get("Host") != "127.0.0.1:" + str(self.server.server_port)
             or (
@@ -142,9 +143,24 @@ class Handler(BaseHTTPRequestHandler):
                 not in ("none", "same-origin")
                 and self.headers.get("Sec-Fetch-Dest") != "document"
             )
-            or target.path != "/"
         ):
-            self.send_error(404)
+            self.error_page(404)
+            return
+        try:
+            target = urlsplit(self.path)
+        except ValueError:
+            self.error_page(400)
+            return
+        if target.path == "/static/style.css":
+            try:
+                css = STYLE.read_bytes()
+            except OSError:
+                self.error_page(404)
+            else:
+                self.respond(200, css, "text/css; charset=utf-8")
+            return
+        if target.path != "/":
+            self.error_page(404)
             return
         try:
             params = dict(parse_qsl(target.query, max_num_fields=16))
@@ -152,16 +168,28 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN")
                 data = render(db, params).encode()
         except (ValueError, KeyError, OSError):
-            self.send_error(400)
+            self.error_page(400)
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.respond(200, data, "text/html; charset=utf-8")
+
+    def error_page(self, status):
+        title, message = {
+            400: ("Nie można otworzyć widoku", "Sprawdź zakres, filtr lub dostępność zapisanych danych."),
+            404: ("Nie znaleziono strony", "Ten adres jest niedostępny w lokalnym podglądzie."),
+        }[status]
+        data = env.get_template("error.html").render(title=title, message=message).encode()
+        self.respond(status, data, "text/html; charset=utf-8")
+
+    def respond(self, status, data, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+            "default-src 'none'; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
         )
         self.end_headers()
         self.wfile.write(data)

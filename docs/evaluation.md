@@ -1,5 +1,7 @@
 # Ocena planera i kalendarza
 
+Lokalne widoki korzystają z [Material 3](material.md). Ich [testy na fikcyjnych danych](material-viewer.md) nie wymagają prywatnego archiwum i nie są porównaniem historycznym.
+
 [Dokumentacja](README.md) · [Testy](testing.md) · [Zasady produktu](product.md) · [Operacje](operations.md) · [Historia](history.md)
 
 | Cel | Dane i przebieg |

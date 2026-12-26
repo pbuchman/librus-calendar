@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{% import 'material.html' as ui with context %}
+{% from 'controls.html' import button, input, select %}
+{% from 'viewer_components.html' import calendar, calendar_event, metric %}
 {% set labels={'same':'Zgodne','different':'Zmienione','missing':'Tylko PROD','extra':'Tylko SOL','ambiguous':'Niejednoznaczne','gap':'Luki w źródłach'} %}
 {% set names={'wrong_title':'tytuł','wrong_date':'data','wrong_time':'godzina','cancellation':'status','wrong_source':'źródło','wrong_version':'wersja źródła','missing':'brak w SOL','extra':'dodatkowy wpis SOL'} %}
 {% set proof={'no_snapshot':'brak wersji historycznej','available':'dostępne źródła','missing_version':'brak zgodnej wersji źródła','late':'źródło dostępne później'} %}
@@ -9,60 +12,59 @@
 {% endmacro %}
 {% macro pairlink(p,e) %}<a href="{{ url(page='baseline',case=p.key) }}">{{ e.title or 'Bez tytułu' }}</a>{% endmacro %}
 {% block main %}
-<style>
-progress{width:100%;height:13px;accent-color:#00685e}.smalltabs{margin:18px 0}.grid{min-width:660px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:1px;background:#d7e1eb}
-.grid div{background:white;padding:6px;min-height:65px;font-size:13px}.grid a{display:block;background:#e6f4f0;padding:4px;margin:2px 0;border-radius:4px}
-.grid .outside{background:#f2f5f8}.grid b{background:#e8eef5;text-align:center;padding:5px}.metrics b{font-size:23px}
-</style>
-<h1>Baseline · SOL High</h1>
-{% if stats.status=='absent' %}<section>Brak rozpoczętego przebiegu.</section>
+{% macro body() %}
+{% if stats.status=='absent' %}<section class="viewer-panel">Brak rozpoczętego przebiegu.</section>
 {% else %}
-<section><div class="flex between"><b>{{ {'running':'Trwa odtwarzanie','interrupted':'Przerwano','failed':'Zatrzymano','uncertain':'Nieznany wynik wysyłki','complete':'Zakończono'}.get(stats.status,stats.status) }} · {{ stats.ticks }} / {{ stats.hours }} godzin</b>
+<section class="viewer-panel"><div class="viewer-actions viewer-between"><b>{{ {'running':'Trwa odtwarzanie','interrupted':'Przerwano','failed':'Zatrzymano','uncertain':'Nieznany wynik wysyłki','complete':'Zakończono'}.get(stats.status,stats.status) }} · {{ stats.ticks }} / {{ stats.hours }} godzin</b>
 <a href="{{ url(page='baseline') }}">Odśwież</a></div>
-<progress value="{{ stats.ticks }}" max="{{ stats.hours }}"></progress>
+<progress aria-label="Odtworzone godziny" value="{{ stats.ticks }}" max="{{ stats.hours }}"></progress>
 <p>Ostatni ukończony krok {{ stamp(stats.instant) }} · model {{ stats.model }} / {{ stats.effort }}</p>
-{% if stats.validation_errors %}<p class="tag warn">Odpowiedzi odrzucone przez walidator czasu · {{ stats.validation_errors }}. Godziny oczekiwania na zmianę · {{ stats.deferred_hours }}.{% if ready %} <a href="{{ url(page='baseline',tab='history') }}#validation">Zobacz przebieg</a>{% endif %}</p>{% endif %}
+{% if stats.validation_errors %}<p class="status-tag warning">Odpowiedzi odrzucone przez walidator czasu · {{ stats.validation_errors }}. Godziny oczekiwania na zmianę · {{ stats.deferred_hours }}.{% if ready %} <a href="{{ url(page='baseline',tab='history') }}#validation">Zobacz przebieg</a>{% endif %}</p>{% endif %}
 {% if stats.unhandled is defined %}<p>Źródła oczekujące na przetworzenie · {{ stats.unhandled }}</p>{% endif %}
-{% if stats.reason %}<p class="tag warn">{{ stats.reason }}</p>{% endif %}
-<div class="metrics">{% for n,label in [(stats.sources,'źródeł'),(stats.events,'aktywnych wydarzeń'),(stats.completed,'zapisanych odpowiedzi'),(stats.input_tokens,'tokenów wejścia'),(stats.output_tokens,'tokenów wyjścia'),(('$%.4f'|format(stats.known_usd|float)) if stats.known_usd else '—','koszt wg zużycia')] %}<div><b>{{ n }}</b>{{ label }}</div>{% endfor %}</div>
+{% if stats.reason %}<p class="status-tag warning">{{ stats.reason }}</p>{% endif %}
+<div class="viewer-metrics">{% for n,label in [(stats.sources,'źródeł'),(stats.events,'aktywnych wydarzeń'),(stats.completed,'zapisanych odpowiedzi'),(stats.input_tokens,'tokenów wejścia'),(stats.output_tokens,'tokenów wyjścia'),(('$%.4f'|format(stats.known_usd|float)) if stats.known_usd else '—','koszt wg zużycia')] %}{% call metric(n) %}{{ label }}{% endcall %}{% endfor %}</div>
 <small>Żądania {{ stats.calls }} · bez danych o zużyciu {{ stats.unknown_calls }} · odczyt cache {{ stats.cached_tokens if stats.cached_tokens!=none else '—' }} · zapis cache {{ stats.cache_write_tokens if stats.cache_write_tokens!=none else '—' }} · czas API {{ stats.seconds }} s. Saldo kredytów rozlicza dostawca.</small>
 {% if stats.get('forecast') and not ready %}<p>Po 10 wywołaniach · {{ '%.4f'|format(stats.first10|float) }} USD. Prognoza z uwzględnieniem wzrostu agendy {{ stats.forecast[0] }}–{{ stats.forecast[1] }} USD.</p>{% endif %}
 </section>
 {% if not ready %}<p>Porównanie z produkcją będzie dostępne po zapisaniu pełnego wyniku. Odświeżenie strony nie wywołuje modelu.</p>
 {% else %}
-<nav class="smalltabs">{% for k,v in [('diff','Porównanie'),('calendar','Kalendarz SOL'),('history','Chronologia SOL'),('choices','Decyzje DEV')] %}<a class="{{ 'active' if q.get('tab','diff')==k and not selected }}" href="{{ url(page='baseline',tab=k) }}">{{ v }}</a>{% endfor %}</nav>
+<nav class="filters" aria-label="Widoki baseline">{% for k,v in [('diff','Porównanie'),('calendar','Kalendarz SOL'),('history','Chronologia SOL'),('choices','Decyzje DEV')] %}<a {% if q.get('tab','diff')==k and not selected %}aria-current="page"{% endif %} href="{{ url(page='baseline',tab=k) }}">{{ v }}</a>{% endfor %}</nav>
 {% if selected %}
 {% set p=selected %}<h2>{{ labels[p.outcome] }} · {{ proof[p.evidence] }}</h2>
 {% if p.outcome=='different' %}<p>Różnice · {% for key in p.diff %}{{ names.get(key,key) }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
-<div class="split">{% for side,label in [('prod','Produkcja'),('sol','SOL High')] %}{% set e=p[side] %}
-<section><h2>{{ label }}</h2>{% if e %}<h3>{{ e.title }}</h3><p>{{ period(e) }}</p>
-<span class="tag">{{ 'anulowane' if e.state=='cancelled' else 'aktywne' }}</span>
+<div class="viewer-split">{% for side,label in [('prod','Produkcja'),('sol','SOL High')] %}{% set e=p[side] %}
+<section class="viewer-panel"><h2>{{ label }}</h2>{% if e %}<h3>{{ e.title }}</h3><p>{{ period(e) }}</p>
+<span class="status-tag">{{ 'anulowane' if e.state=='cancelled' else 'aktywne' }}</span>
 {{ links(p.links[side]) }}
 {% if side=='prod' %}<p><a href="{{ url(page='production',event=digest(e.id)) }}">Historia w produkcji</a></p>{% endif %}
-{% for ch in e.changes %}<div class="item"><small>{{ stamp(ch.at) }} · {{ action_names.get(ch.action,ch.action) }}</small><br>{{ ch.title }} · {{ period(ch) }}</div>{% endfor %}
+{% for ch in e.changes %}<div class="viewer-row"><small>{{ stamp(ch.at) }} · {{ action_names.get(ch.action,ch.action) }}</small><br>{{ ch.title }} · {{ period(ch) }}</div>{% endfor %}
 {% else %}Brak jednoznacznego odpowiednika{% endif %}</section>{% endfor %}</div>
-{% if p.history %}<section><h2>Możliwość reakcji w chwili operacji PROD</h2>{% for op in p.history %}<p>{{ stamp(op.at) }} · {{ action_names.get(op.action,op.action) }} · {{ proof[op.evidence] }}{% if op.delay!=none %} · różnica SOL względem PROD {{ op.delay }} s{% endif %}</p>{% endfor %}</section>{% endif %}
-<section><h2>Jak SOL przetworzył te źródła</h2>
+{% if p.history %}<section class="viewer-panel"><h2>Możliwość reakcji w chwili operacji PROD</h2>{% for op in p.history %}<p>{{ stamp(op.at) }} · {{ action_names.get(op.action,op.action) }} · {{ proof[op.evidence] }}{% if op.delay!=none %} · różnica SOL względem PROD {{ op.delay }} s{% endif %}</p>{% endfor %}</section>{% endif %}
+<section class="viewer-panel"><h2>Jak SOL przetworzył te źródła</h2>
 <p class="muted">Jedna wiadomość może zawierać kilka spraw. Poniższe działania mają wspólne wersje źródeł z tym wpisem.</p>
-{% for a in p.actions %}<div class="item"><small>{{ stamp(a.stamp) }} · {{ action_names.get(a.item.operation,a.item.operation) }}</small><br>{{ (a.item.action or {}).get('title','') }} {{ (a.item.action or {}).get('start') or '' }}<p>{{ a.item.reason or '' }}</p></div>{% else %}<p>Brak rekomendacji dla tej wersji źródła.</p>{% endfor %}
+{% for a in p.actions %}<div class="viewer-row"><small>{{ stamp(a.stamp) }} · {{ action_names.get(a.item.operation,a.item.operation) }}</small><br>{{ (a.item.action or {}).get('title','') }} {{ (a.item.action or {}).get('start') or '' }}<p>{{ a.item.reason or '' }}</p></div>{% else %}<p>Brak rekomendacji dla tej wersji źródła.</p>{% endfor %}
 <h3>Decyzje DEV z tych samych źródeł</h3>
 {% for d in p.choices %}<p>{{ stamp(d.stamp) }} · {{ 'Akceptacja' if d.decision=='approve' else 'Odrzucenie' }} · {{ d.get('action',{}).get('title','') }} · <a href="{{ url(page='baseline',tab='choices') }}">Wynik dopasowania</a></p>{% else %}Brak powiązanej decyzji.{% endfor %}</section>
 {% elif q.get('tab')=='calendar' %}
-<section class="scroll"><h2>Kalendarz SOL · {{ month }}</h2><p class="flex">{% for m in months %}<a href="{{ url(page='baseline',tab='calendar',month=m) }}">{{ m }}</a>{% endfor %}</p>
-<div class="grid">{% for name in ['Pon','Wt','Śr','Czw','Pt','Sob','Ndz'] %}<b>{{ name }}</b>{% endfor %}
-{% for d,items in grid %}<div class="{{ 'outside' if d.strftime('%Y-%m')!=month }}">{{ d.day }}
-{% for p in items %}{% if p.sol.state=='cancelled' %}<s>{{ pairlink(p,p.sol) }}</s>{% else %}{{ pairlink(p,p.sol) }}{% endif %}{% endfor %}</div>{% endfor %}</div></section>
+<section class="viewer-panel"><h2>Kalendarz SOL · {{ month }}</h2>
+<nav class="filters" aria-label="Miesiąc kalendarza SOL">
+{% for m in months %}<a href="{{ url(page='baseline',tab='calendar',month=m) }}"{% if m==month %} aria-current="page"{% endif %}>{{ m }}</a>{% endfor %}
+</nav>
+{% call(p) calendar(month, grid) %}
+  {{ calendar_event(url(page='baseline', case=p.key), p.sol.title or 'Bez tytułu', cancelled=p.sol.state=='cancelled') }}
+{% endcall %}
+</section>
 {% elif q.get('tab')=='history' %}
 <h2>Zmiany i rekomendacje SOL</h2><p>{{ result.interventions }} pytań do rodzica · {{ result.repeated_interventions }} powtórzonych · {{ result.pending|length }} oczekujących propozycji</p>
-{% if result.pending %}<section><details><summary>Otwarte propozycje</summary>{% for proposal in result.pending %}<p>{{ proposal.title or 'Bez tytułu' }} · {{ proposal.start or 'bez daty' }} · {{ 'do sprawdzenia' if proposal.status=='review' else 'w kolejce' }}</p>{% endfor %}</details></section>{% endif %}
+{% if result.pending %}<section class="viewer-panel"><details><summary>Otwarte propozycje</summary>{% for proposal in result.pending %}<p>{{ proposal.title or 'Bez tytułu' }} · {{ proposal.start or 'bez daty' }} · {{ 'do sprawdzenia' if proposal.status=='review' else 'w kolejce' }}</p>{% endfor %}</details></section>{% endif %}
 {% set flagged = namespace(first=true) %}
-{% for h in hist %}<section{% if h.error and flagged.first %} id="validation"{% set flagged.first=false %}{% endif %}><h3>{{ stamp(h.stamp) }} · {{ h.new|length }} nowych wersji · {{ h.calls }} wywołań</h3>
-{% if h.error %}<p class="tag warn">Odrzucono odpowiedź z niespójnymi danymi czasu. Kalendarz pozostał bez zmian.</p>{% if h.inputs %}<p>Nowe źródła w tej godzinie. Powodem odrzucenia może być też wcześniejsze źródło oczekujące w kolejce.</p>{{ links(h.inputs) }}{% endif %}
+{% for h in hist %}<section class="viewer-panel"{% if h.error and flagged.first %} id="validation"{% set flagged.first=false %}{% endif %}><h3>{{ stamp(h.stamp) }} · {{ h.new|length }} nowych wersji · {{ h.calls }} wywołań</h3>
+{% if h.error %}<p class="status-tag warning">Odrzucono odpowiedź z niespójnymi danymi czasu. Kalendarz pozostał bez zmian.</p>{% if h.inputs %}<p>Nowe źródła w tej godzinie. Powodem odrzucenia może być też wcześniejsze źródło oczekujące w kolejce.</p>{{ links(h.inputs) }}{% endif %}
 {% elif h.status=='deferred' %}<p>Brak nowych danych{% if h.hours > 1 %} do {{ stamp(h.until) }} włącznie{% endif %}. Godziny oczekiwania na ponowne rozpatrzenie · {{ h.hours }}.</p>{% endif %}
-{% for a in h.actions %}<div class="item"><b>{{ action_names.get(a.operation,a.operation) }}</b> {{ (a.action or {}).get('title','') }}<p>{{ a.reason or '' }}</p>{{ links(a.links) }}</div>{% endfor %}</section>{% endfor %}
+{% for a in h.actions %}<div class="viewer-row"><b>{{ action_names.get(a.operation,a.operation) }}</b> {{ (a.action or {}).get('title','') }}<p>{{ a.reason or '' }}</p>{{ links(a.links) }}</div>{% endfor %}</section>{% endfor %}
 {% elif q.get('tab')=='choices' %}
 <h2>Historyczne decyzje DEV · {{ choices|length }}</h2>
-{% for d in choices %}<section><h3>{{ stamp(d.stamp) }} · {{ 'Akceptacja' if d.decision=='approve' else 'Odrzucenie' }}</h3><p>{{ d.get('action',{}).get('title','') }}</p>
+{% for d in choices %}<section class="viewer-panel"><h3>{{ stamp(d.stamp) }} · {{ 'Akceptacja' if d.decision=='approve' else 'Odrzucenie' }}</h3><p>{{ d.get('action',{}).get('title','') }}</p>
 <p>Przed decyzją · {{ {'review':'do sprawdzenia','pending':'oczekuje na wykonanie','ignored':'pominięte','applied':'wykonane'}.get(d.recommendation,d.recommendation or 'brak potwierdzonej rekomendacji') }}</p>
 <p>{{ {'matched':'Dopasowano działanie','missing':'Brak dokładnego dopasowania','ambiguous':'Kilka możliwych działań','missing_revision':'Brak rewizji','source_unavailable':'Niedostępne źródło','uncertain_order':'Nieznana kolejność'}.get(d.status,d.status) }} · {{ {'applied':'zastosowano','not_applied':'nie zastosowano','already_applied':'już wykonane','conflict':'konflikt','edit_unavailable':'brak możliwości edycji'}.get(d.effect,d.effect) }}</p>
 {{ links(d.links) }}{% if d.related %}<h3>Wpisy z tych samych źródeł</h3>{% for p in d.related %}<p>{{ pairlink(p,p.sol or p.prod) }} · {{ labels[p.outcome] }}</p>{% endfor %}{% endif %}</section>{% endfor %}
@@ -71,12 +73,18 @@ progress{width:100%;height:13px;accent-color:#00685e}.smalltabs{margin:18px 0}.g
 <details><summary>Co obejmuje porównanie?</summary>
 <p>Porównujemy tytuły, daty, godziny, statusy i wersje źródeł. Zamrożony kalendarz Google nie zawiera opisów. Każdy wpis trafia do jednej kategorii. Niejednoznaczne wpisy liczymy osobno po obu stronach.</p>
 <p>Operacje PROD · {{ timing.available }} z kompletem danych · {{ timing.late }} ze źródłem dostępnym później · {{ timing.missing_version }} bez właściwej wersji źródła · {{ timing.no_snapshot }} bez historycznej wersji wpisu.</p></details>
-<div class="metrics">{% for k,v in labels.items() if k!='gap' %}<div><b>{{ outcomes[k] }}</b><a href="{{ url(page='baseline',filter=k) }}">{{ v }}</a></div>{% endfor %}</div>
-<section><form><input type="hidden" name="page" value="baseline"><input type="search" name="q" placeholder="Szukaj wydarzenia" value="{{ q.get('q','') }}"><select name="filter"><option value="">Wszystkie wpisy</option>{% for k,v in labels.items() %}<option value="{{ k }}" {{ 'selected' if q.get('filter')==k }}>{{ v }}</option>{% endfor %}</select><button>Filtruj</button></form>
+<div class="viewer-metrics">{% for k,v in labels.items() if k!='gap' %}{% call metric(outcomes[k]) %}<a href="{{ url(page='baseline',filter=k) }}">{{ v }}</a>{% endcall %}{% endfor %}</div>
+<section class="viewer-panel"><form class="viewer-actions" method="get"><input type="hidden" name="page" value="baseline"><label>Szukaj wydarzenia {{ input('q', 'search', value=q.get('q', '')) }}</label><label>Stan porównania {% call select('filter') %}<option value="">Wszystkie wpisy</option>{% for k,v in labels.items() %}<option value="{{ k }}" {{ 'selected' if q.get('filter')==k }}>{{ v }}</option>{% endfor %}{% endcall %}</label>{{ button('Filtruj', 'primary', 'submit') }}</form>
 <h2>Wyniki · {{ found|length }}</h2>
-{% for p in found %}{% set e=p.prod or p.sol %}<div class="item"><small>{{ period(e) }}</small><br>{{ pairlink(p,e) }}
-<span class="tag {{ 'warn' if p.outcome!='same' }}">{{ labels[p.outcome] }}</span>
-{% if p.evidence!='available' %}<span class="tag warn">{{ proof[p.evidence] }}</span>{% endif %}
+{% for p in found %}{% set e=p.prod or p.sol %}<div class="viewer-row"><small>{{ period(e) }}</small><br>{{ pairlink(p,e) }}
+<span class="status-tag {{ 'warning' if p.outcome!='same' }}">{{ labels[p.outcome] }}</span>
+{% if p.evidence!='available' %}<span class="status-tag warning">{{ proof[p.evidence] }}</span>{% endif %}
 {% if p.outcome=='different' %}<p>Różnice · {% for key in p.diff %}{{ names.get(key,key) }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}</div>{% endfor %}</section>
 {% endif %}<small>Wynik {{ result_id[:12] }} · źródła PROD nie były wejściem modelu</small>
-{% endif %}{% endif %}{% endblock %}
+{% endif %}{% endif %}{% endmacro %}
+{% if selected|default(false) %}
+{% call ui.screen('detail', 'Baseline · SOL High') %}{{ body() }}{% endcall %}
+{% else %}
+{% call ui.screen('dashboard', 'Baseline · SOL High') %}{{ body() }}{% endcall %}
+{% endif %}
+{% endblock %}

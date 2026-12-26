@@ -9,6 +9,10 @@
 
 W Codex przy pierwszym zleceniu w nowym czacie użyj `set_thread_title`. Polski tytuł ma format `[Librus] Kontekst • Temat` i do 65 znaków. Zachowuj tytuły nadane ręcznie.
 
+## Zmiana widoku
+
+Przed edycją panelu lub lokalnej ewaluacji przeczytaj [przewodnik Material 3](docs/material.md). Znajdź właściciela w rejestrze, użyj wspólnych makr i uruchom testy spójności. Prototyp bez trasy wykonaj zgodnie z sekcją „Przykład bez trasy”.
+
 ## Obowiązek aktualizacji dokumentacji
 
 **Zadanie pozostaje otwarte, dopóki dokumentacja nie odpowiada wprowadzonej zmianie.** Uzupełniaj ją razem z kodem, również przy poprawkach po review. Ta zasada dotyczy także uzgodnionych trwałych zmian procesu i wymagań bez zmiany kodu.
