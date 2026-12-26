@@ -596,10 +596,11 @@ a.viewer-row:hover, a.viewer-comparison:hover { color: var(--primary); backgroun
 .viewer-callout { padding: var(--row); border-radius: var(--medium); background: var(--surface-container-high); }
 @media (max-width: 45rem) {
   .viewer-split, .viewer-calendar, .viewer-comparison { grid-template-columns: minmax(0, 1fr); }
-  .viewer-score { padding: var(--related); }
-  .viewer-score table { font: var(--support); overflow-wrap: normal; }
+  .viewer-score { padding: var(--related) var(--tight); }
+  .viewer-score table { font: var(--support); min-inline-size: 20em; hyphens: auto; }
   .viewer-score th { font: var(--support); font-weight: 650; }
   .viewer-score :is(td, th) { padding-inline: 0 var(--tight); }
+  .viewer-score :is(td, th):last-child { padding-inline-end: 0; }
   .viewer-calendar-empty, .viewer-calendar-weekday, .viewer-comparison-header { display: none; }
   .viewer-comparison-label { position: static; clip-path: none; width: auto; height: auto; overflow: visible; }
 }
