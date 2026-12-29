@@ -314,6 +314,7 @@ class SentryBoxTests(unittest.TestCase):
         self.assertIn('Gaps blocking: 1', partial['message'])
         self.assertIn('Confirmed calendar writes: 2', partial['message'])
 
+    @isolated_test_environment()
     def test_real_sync_groups_login_timeouts_by_operation_and_transport(self):
         from test_source_incidents import response
 
