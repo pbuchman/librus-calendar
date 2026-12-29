@@ -36,6 +36,8 @@ Po przejściu krótkiego testu otwórz [panel demo](http://127.0.0.1:8795). Zatr
 
 Listę poleceń sprawdzisz offline przez `.venv/bin/python -m app.cli --help`. Pomoc oznacza wycofane polecenia `reanalyze` i `source-activate` jako `Retired`. Przed rzeczywistym `sync`, `sync --dry-run` lub `agenda-preview` sprawdź [warunki i skutki](operations.md#pierwsze-uruchomienie-i-zmiany-powiązania-oauth). Nawet podgląd może wywołać płatny model.
 
+W testach CLI stosuj [izolację konfiguracji instancji](testing.md#testy-jednostkowe-i-integracyjne) również przy uruchamianiu pojedynczego testu. Samo przekazanie fikcyjnego `AppConfig` lub ścieżki `--state` pozostawia domyślną lokalizację plików Google i SentryBox.
+
 ## Praca nad zmianą
 
 1. Sprawdź repozytorium, gałąź i lokalny stan. Uszanuj cudze zmiany. Ustal oczekiwany efekt według [produktu](product.md) i [decyzji](decisions.md). Wskaż bieżący wynik, potrzebne dowody i rozdziały, które mogą się zmienić.
