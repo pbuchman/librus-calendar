@@ -11,6 +11,7 @@ from unittest.mock import patch
 from app import incidents
 from app.cli import main
 from app.core import AppStore
+from scripts.run_tests import isolated_test_environment
 from test_support import TEST_CONFIG
 
 
@@ -155,6 +156,7 @@ class IncidentReports(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), {'status': 'unavailable', 'stage': 'incident_read'})
         self.assertFalse(missing.exists())
 
+    @isolated_test_environment()
     def test_pre_run_journal_never_interpolates_error(self):
         from app.config import ConfigurationError
         with patch('app.instance.load_instance',side_effect=ConfigurationError('private-canary')), redirect_stdout(io.StringIO()) as output:

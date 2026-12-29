@@ -9,6 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
+from scripts.run_tests import isolated_test_environment
 from legacy_codex_runtime import RuntimeFailure
 from app.core import AppStore, digest
 from app.metadata_refresh import MetadataRefreshController
@@ -319,6 +320,7 @@ class MetadataRefreshTests(unittest.TestCase):
             self.store.db.execute("UPDATE events SET state='cancelled' WHERE id='existing-0'")
         self.assertEqual(self.controller.run(['existing-0'], apply=True)['status'], 'refused')
 
+    @isolated_test_environment()
     def test_lock_precedes_cli_database_open_and_runtime_initialization(self):
         from app.cli import main
         with (self.store.path.parent/'sync.lock').open('w') as held:

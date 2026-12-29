@@ -13,6 +13,7 @@ from unittest.mock import patch
 from app.core import AppStore, WARSAW, digest
 from app.data_admin import migrate_decisions, prune_state
 from app.offer_groups import group_existing
+from scripts.run_tests import isolated_test_environment
 from test_support import TEST_CONFIG
 
 NOW = datetime(2030, 3, 6, 12, tzinfo=WARSAW)
@@ -560,6 +561,7 @@ class ExistingGroupPlanTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.preview()
         self.assertFalse(self.plan.exists())
 
+    @isolated_test_environment()
     def test_cli_private_request_and_plan_do_not_initialize_any_external_client(self):
         from app.cli import main
         request=Path(self.temp.name)/'request.json'
