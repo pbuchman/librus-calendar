@@ -92,12 +92,13 @@ class SourceFactsTests(unittest.TestCase):
                 headers={}, status_code=200, raise_for_status=lambda: None, content=b'')
             with self.assertRaises(PocError) as raised:
                 LibrusClient(PRIVATE, PRIVATE)
-        self.assertEqual(source_facts(raised.exception), {'reason': 'login_redirect_missing'})
+        self.assertEqual(source_facts(raised.exception),
+                         {'reason': 'login_redirect_missing', 'login_operation': 'login_entry'})
 
-    def test_network_and_http_failures_only_keep_classification(self):
+    def test_network_and_http_failures_only_keep_bounded_diagnostics(self):
         for error, expected in (
-            (requests.Timeout(PRIVATE), {'reason': 'timeout'}),
-            (requests.ConnectionError(PRIVATE), {'reason': 'connection_failure'}),
+            (requests.Timeout(PRIVATE), {'reason': 'timeout', 'transport_cause': 'timeout'}),
+            (requests.ConnectionError(PRIVATE), {'reason': 'connection_failure', 'transport_cause': 'connection_other'}),
             (requests.HTTPError(PRIVATE, response=SimpleNamespace(status_code=503, content=PRIVATE)),
              {'reason': 'http_failure', 'http_status': 503}),
             (requests.HTTPError(PRIVATE, response=SimpleNamespace(status_code=600)), {'reason': 'http_failure'}),

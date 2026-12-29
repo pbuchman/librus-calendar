@@ -12,6 +12,8 @@ from urllib.parse import urlunsplit
 
 from fastapi.testclient import TestClient
 import httpx
+import requests
+from urllib3.exceptions import ReadTimeoutError
 
 from app.cli import main
 from app.google_oauth import CalendarPanel, GoogleOAuthError
@@ -251,7 +253,10 @@ class SentryBoxTests(unittest.TestCase):
                 self.assertNotEqual(event['title'], code)
                 self.assertNotEqual(event['message'], event['title'])
                 self.assertIn('SYNC / worker', event['message'])
-                self.assertEqual(event['fingerprint'], ['librus-calendar', 'sync', code, 'worker'])
+                fingerprint = ['librus-calendar', 'sync', code, 'worker']
+                if code == 'login_failed':
+                    fingerprint += ['unknown', 'unexpected_failure']
+                self.assertEqual(event['fingerprint'], fingerprint)
 
     def test_calendar_timeout_tags_are_bounded_and_do_not_change_grouping(self):
         reporter = self.enable()
@@ -305,6 +310,120 @@ class SentryBoxTests(unittest.TestCase):
         self.assertIn('School event: complete=11', partial['message'])
         self.assertIn('Gaps blocking: 1', partial['message'])
         self.assertIn('Confirmed calendar writes: 2', partial['message'])
+
+    def test_real_sync_groups_login_timeouts_by_operation_and_transport(self):
+        from test_source_incidents import response
+
+        self.enable()
+        config = replace(TEST_CONFIG, state_path=self.directory / 'state.sqlite3')
+        entry = response(headers={'Location': '/fictional-authorize?token=' + PRIVATE}, status_code=302)
+        bootstrap = response()
+        attempts = (
+            ((requests.ReadTimeout(PRIVATE),), requests.ConnectTimeout, 'login_entry', 'connect_timeout', 'GET'),
+            ((requests.ConnectTimeout(PRIVATE),), requests.ReadTimeout, 'login_entry', 'read_timeout', 'GET'),
+            ((entry, bootstrap), requests.ConnectTimeout, 'login_submit', 'connect_timeout', 'POST'),
+            ((ConnectionResetError(PRIVATE),), requests.ConnectTimeout, 'login_entry', 'connect_timeout', 'GET'),
+        )
+        events = []
+        for index, (preceding, error_type, operation, cause, method) in enumerate(attempts):
+            with (
+                self.subTest(operation=operation, cause=cause),
+                patch('requests.Session') as session,
+                patch('app.librus_client.sleep') as delay,
+                patch('app.instance.build_runtime', return_value=object()),
+                patch('app.librus_client.load_credentials', return_value={'login': PRIVATE, 'password': PRIVATE}),
+                patch('app.sentrybox._release', return_value=str(index) * 40),
+                patch.dict('os.environ', {'LIBRUS_INSTANCE': 'production'}),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                request = session.return_value.request
+                request.side_effect = [*preceding, error_type(f'{PRIVATE}-{index}')]
+                self.assertEqual(main(['--config', str(self.directory / 'config.json'), 'sync'], config=config), 1)
+                result = json.loads(output.getvalue())
+                self.assertNotIn(PRIVATE, output.getvalue())
+                self.assertEqual((result['status'], result['error_code']), ('failed', 'login_failed'))
+                self.assertEqual(request.call_count, len(preceding) + 1)
+                self.assertEqual(request.call_args.args[0], method)
+                if operation == 'login_entry':
+                    delay.assert_called_once_with(2)
+                else:
+                    delay.assert_not_called()
+                self.assertEqual(len(self.requests), index + 1)
+                event = self.event(self.requests[-1])
+                events.append(event)
+                self.assertEqual(event['tags'], {'component': 'sync', 'code': 'login_failed', 'stage': 'login',
+                                                 'status': 'failed', 'impact': 'librus_login', 'reason': 'timeout',
+                                                 'login_operation': operation, 'transport_cause': cause})
+                self.assertEqual(event['fingerprint'], ['librus-calendar', 'sync', 'login_failed', 'login',
+                                                        operation, cause])
+                self.assertEqual(event['extra'], {'request_id': result['run_id']})
+        self.assertEqual(len({tuple(event['fingerprint']) for event in events}), 3)
+        self.assertEqual(len({event['extra']['request_id'] for event in events}), 4)
+
+    def test_login_grouping_uses_bounded_reason_and_falls_back_for_missing_operation(self):
+        from app.source_incidents import classified
+
+        reporter = self.enable()
+        result = {'status': 'failed', 'error_code': 'login_failed'}
+        base = ['librus-calendar', 'sync', 'login_failed', 'login']
+        for reason in ('login_target_missing', 'json_decode_failed'):
+            error = classified(ValueError(PRIVATE), reason, actual=PRIVATE, transport_cause='connect_timeout')
+            error._login_operation = 'login_submit'
+            reporter.observe_sync_failure(error)
+            reporter.capture_sync(result, stage='login')
+            event = self.event(self.requests[-1])
+            self.assertEqual(event['fingerprint'], [*base, 'login_submit', reason])
+            self.assertEqual(event['tags']['login_operation'], 'login_submit')
+            self.assertNotIn('transport_cause', event['tags'])
+
+        for invalid_operation in (None, 'message_list', PRIVATE, [PRIVATE]):
+            with self.subTest(operation=invalid_operation):
+                error = requests.ReadTimeout(PRIVATE)
+                error._login_operation = invalid_operation
+                reporter.observe_sync_failure(error)
+                reporter.capture_sync(result, stage='login')
+                event = self.event(self.requests[-1])
+                self.assertEqual(event['fingerprint'], [*base, 'unknown', 'read_timeout'])
+                self.assertNotIn('login_operation', event['tags'])
+
+        error = classified(ValueError(PRIVATE), PRIVATE, transport_cause=PRIVATE)
+        error._login_operation = PRIVATE
+        reporter.observe_sync_failure(error)
+        reporter.capture_sync(result, stage='login')
+        event = self.event(self.requests[-1])
+        self.assertEqual(event['fingerprint'], [*base, 'unknown', 'unexpected_failure'])
+        self.assertFalse({'login_operation', 'transport_cause', 'reason'} & event['tags'].keys())
+
+    def test_login_read_timeout_group_ignores_request_exception_wrapper(self):
+        reporter = self.enable()
+        result = {'status': 'failed', 'error_code': 'login_failed'}
+        failures = (
+            (requests.ReadTimeout(PRIVATE), 'timeout'),
+            (requests.ConnectionError(ReadTimeoutError(None, '/' + PRIVATE, PRIVATE)), 'connection_failure'),
+        )
+        for error, reason in failures:
+            error._login_operation = 'login_entry'
+            reporter.observe_sync_failure(error)
+            reporter.capture_sync(result, stage='login')
+            event = self.event(self.requests[-1])
+            self.assertEqual(event['tags']['reason'], reason)
+            self.assertEqual(event['tags']['transport_cause'], 'read_timeout')
+        direct, wrapped = map(self.event, self.requests)
+        self.assertEqual(direct['fingerprint'], wrapped['fingerprint'])
+
+    def test_login_facts_are_scoped_to_sync_login_reports(self):
+        reporter = self.enable()
+        error = requests.ReadTimeout(PRIVATE)
+        error._login_operation = 'login_entry'
+        reporter.observe_sync_failure(error)
+        reporter.capture_sync({'status': 'failed', 'error_code': 'fetch_failed'}, stage='fetch')
+        reporter.capture('web', 'login_failed', stage='request', error=error)
+        fetch, web = map(self.event, self.requests)
+        self.assertEqual(fetch['fingerprint'], ['librus-calendar', 'sync', 'fetch_failed', 'fetch'])
+        self.assertEqual(web['fingerprint'], ['librus-calendar', 'web', 'login_failed', 'request'])
+        for event in (fetch, web):
+            self.assertEqual(event['tags']['reason'], 'timeout')
+            self.assertFalse({'login_operation', 'transport_cause'} & event['tags'].keys())
 
     def test_calendar_rejection_reaches_reporter_through_sync_without_changing_journal_result(self):
         from app.core import AppStore
