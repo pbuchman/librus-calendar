@@ -3,7 +3,7 @@ from collections import Counter
 
 from .collection_gaps import COUNTS, GAP_CODES, OUTAGES, _coverage
 from .health_state import RESULTS, SOURCE_KINDS
-from .source_incidents import _REASONS, _failure
+from .source_incidents import LOGIN_OPERATIONS, TRANSPORT_CAUSES, _REASONS, _failure, transport_cause
 
 
 MAX_COUNT = 10**12
@@ -100,7 +100,7 @@ def sync_facts(result, collection=None, *, impact=None):
 
 
 def source_facts(error):
-    """Reuse Librus failure categories and keep only allowlisted reason and HTTP status."""
+    """Project Librus failures onto bounded source and sign-in diagnostics."""
     if not isinstance(error, BaseException):
         return {}
     try:
@@ -108,6 +108,12 @@ def source_facts(error):
     except Exception:
         reason, evidence = 'unexpected_failure', {}
     facts = {'reason': _enum(reason, _REASONS, 'unexpected_failure')}
+    operation = _enum(getattr(error, '_login_operation', None), LOGIN_OPERATIONS)
+    if operation is not None:
+        facts['login_operation'] = operation
+    cause = _enum(transport_cause(error), TRANSPORT_CAUSES)
+    if cause is not None:
+        facts['transport_cause'] = cause
     status = _object(evidence).get('http_status')
     if type(status) is int and 100 <= status <= 599:
         facts['http_status'] = status

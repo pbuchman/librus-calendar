@@ -148,9 +148,16 @@ class Reporter:
                 details, facts = self._sync_details(code, stage)
             if result is not None:
                 facts = {**facts, **sync_facts(result, collection, impact=impact)}
+            if component == 'sync' and code == 'login_failed':
+                cause = facts.get('transport_cause') or facts.get('reason', 'unexpected_failure')
+                fingerprint.extend((facts.get('login_operation', 'unknown'), cause))
+            else:
+                facts.pop('login_operation', None)
+                facts.pop('transport_cause', None)
             title, message = describe(code, tags, facts)
             # Keep high-cardinality counts in the message, outside search facets.
-            for key in ('status', 'impact', 'reason', 'http_status', 'provider', 'provider_reason',
+            for key in ('status', 'impact', 'reason', 'http_status', 'login_operation', 'transport_cause',
+                        'provider', 'provider_reason',
                         'calendar_operation', 'calendar_cause', 'calendar_timeout_phase',
                         'calendar_retry_timeout_phase', 'calendar_retry_outcome', 'authorization_reason', 'budget_scope'):
                 if key in facts:

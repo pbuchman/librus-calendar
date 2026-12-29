@@ -34,9 +34,12 @@ Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy poz
 | Walidacja i materializacja agendy, wersje źródeł, ponowne użycie planu i podgląd | `test_agenda*.py`, `test_responses_planner.py` |
 | Bezpośrednia synchronizacja, tożsamość kalendarza i rozliczanie niepewnych zapisów | `test_direct_worker.py`, `test_google_calendar.py`, `test_google_binding.py`, `test_google_oauth.py` |
 | Decyzje rodzica, oferty i formularze, w tym wybór kalendarza z atrapą Google | `test_human_event_decisions.py`, `test_offer*.py`, `test_review_form*.py`, `test_google_picker_web.py` |
+| Logowanie, ponowienie pierwszego GET i grupowanie błędów | `test_login_retry.py`, `test_source_incidents.py`, `test_sentry*.py` |
 | Stan aplikacji, historia prób i monitoring | `test_health_state.py`, `test_activity*.py`, `test_sync_incidents.py`, `test_monitoring.py` |
 | Izolacja i powtarzalność demo, widoki agendy, panel porównań | `test_demo.py`, `test_agenda_web.py`, `test_evaluation_panel.py` |
 | Zabezpieczenia instalatorów i wdrożeń w sztucznym środowisku | `test_installers.py`, `test_deployment.py`, `test_release_dev.py` |
+
+Na fikcyjnym transporcie sprawdź, czy po timeoutcie pierwszego GET i poprawnej odpowiedzi klient wysyła dane logowania tylko raz. Przy dwóch awariach odróżnij przyczynę pierwszej próby od końcowego incydentu. Timeout przy wysyłaniu danych logowania ma zakończyć próbę bez ponowienia POST. W raportach SentryBox porównaj klucze grupowania dla różnych kroków logowania i dla obu faz timeoutu. Wartości poświadczeń, adresy żądań i tekst wyjątków muszą pozostać poza raportem.
 
 Część starszych testów, m.in. `test_codex_diagnostics.py` i `test_runtime.py`, korzysta z implementacji `tests/legacy_codex_runtime.py` przechowywanej na potrzeby regresji. Nazwa metody zaczynająca się od `test_legacy` może również oznaczać przypadek zgodności ze starszymi danymi w aktualnej ścieżce. Bezpośredni przepływ z Librusa przez Responses API do Google Calendar sprawdzają m.in. `test_direct_worker.py`, `test_responses_planner.py` i `test_google_calendar.py`. Testy podmieniają transport lub klientów.
 

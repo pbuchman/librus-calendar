@@ -126,12 +126,9 @@ class LibrusClient:
         self.session.max_redirects = 10
         self.session.headers.update({'User-Agent': 'Librus-Personal-POC/0.1', 'Accept': 'application/json,text/html'})
         with source_step('login_entry', 'abort_login'):
-            initial = self.request('GET', LOGIN_URL)
+            initial = _retry_safe_read(self.request, 'GET', LOGIN_URL, check_response=self._login_redirect_target)
             note_http_response(initial, 'GET')
-            target = initial.headers.get('Location')
-            if not target:
-                raise classified(PocError('Synergia did not provide the expected OAuth redirect.'),
-                                 'login_redirect_missing', expected='redirect_location', actual='missing')
+            target = self._login_redirect_target(initial)
         with source_step('login_oauth_bootstrap', 'abort_login'):
             self.request('GET', urljoin(LOGIN_URL, target))
         with source_step('login_submit', 'abort_login'):
@@ -162,6 +159,14 @@ class LibrusClient:
             if not any(c.domain.lstrip('.') == 'wiadomosci.librus.pl' for c in self.session.cookies):
                 raise classified(PocError('Login did not create a messages-domain session.'),
                                  'login_message_session_missing', expected='messages_cookie', actual='missing')
+
+    @staticmethod
+    def _login_redirect_target(response):
+        target = response.headers.get('Location')
+        if not target:
+            raise classified(PocError('Synergia did not provide the expected OAuth redirect.'),
+                             'login_redirect_missing', expected='redirect_location', actual='missing')
+        return target
 
     def request(self, method, url, *, check_response=None, **kwargs):
         note_http_request(method)

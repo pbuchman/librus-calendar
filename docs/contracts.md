@@ -26,6 +26,13 @@ zapisem siedmiu kolumn nie może zapisywać do tak zaktualizowanej tabeli.
 
 ## Źródła i checkpoint
 
+- Podczas logowania [klient Librusa](../app/librus_client.py) może powtórzyć tylko
+  pierwszy GET do Synergii (`login_entry`). Po rozpoznanym przekroczeniu czasu,
+  resecie połączenia lub przedwczesnym rozłączeniu czeka dwie sekundy i ponawia
+  odczyt raz. Błąd DNS, TLS lub proxy, odrzucony status HTTP i brak wymaganego
+  przekierowania kończą próbę. Klient nie powtarza wysyłki danych logowania
+  ani kolejnych kroków OAuth i otwierania sesji wiadomości. Nieudane logowanie
+  zatrzymuje przebieg przed pobraniem źródeł i zapisem do Calendar.
 - Kolektor pobiera tekst wiadomości, ogłoszeń, terminarza i zastępstw, wraz z potrzebnymi
   metadanymi. Treść załączników, obrazów i zewnętrznych linków pozostaje poza zbiorem.
   Kontekst ucznia i klasy jest sprawdzany przed zebraniem źródeł i po nim, także przy

@@ -48,6 +48,10 @@ Dawne plany i powielone opisy podawały sprzeczne instrukcje. Utrzymuj jeden pol
 
 Osobne style panelu i lokalnej ewaluacji oraz ręcznie powielane kontrolki zastępujemy [wspólnymi rolami i makrami](material.md). Zachowujemy granatowy znak terminarza, polskie etykiety, adresy, natywne formularze i odrębne serwery. Współdzielenie dotyczy prezentacji. Prywatne dane i lokalny podgląd ewaluacji pozostają poza pakietem aplikacji.
 
+### Logowanie do Librusa · 29.12.2026
+
+Przejściowy błąd pierwszego GET mógł opóźnić pobranie danych do kolejnej synchronizacji. Dotychczasowe wyłączenie całego logowania z ponowień zastępuje [wyjątek dla wejścia do Synergii](contracts.md#źródła-i-checkpoint). Na tym etapie klient nie wysłał jeszcze poświadczeń. Wspólna grupa błędów logowania łączyła różne awarie, dlatego [grupowanie w SentryBox](operations.md#diagnostyka-synchronizacji-i-sentrybox) rozróżnia operację i przyczynę.
+
 ### Odczyt ogłoszeń · 29.12.2026
 
 Pojedynczy błąd połączenia przy pobieraniu ogłoszeń mógł pozostawić całą listę niezweryfikowaną do następnej synchronizacji. Dlatego rozszerzamy [regułę ponowienia wybranych odczytów Librusa](contracts.md#źródła-i-checkpoint) na listę ogłoszeń. Ponowienie dotyczy tylko tego żądania. Pozostałe źródła i zapisy zachowują własne zasady.

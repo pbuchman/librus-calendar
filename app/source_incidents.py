@@ -33,6 +33,7 @@ _DECISIONS = {
     'source_ingest': {'reject_batch'},
 }
 OPERATIONS = frozenset(_DECISIONS)
+LOGIN_OPERATIONS = frozenset(operation for operation, decisions in _DECISIONS.items() if 'abort_login' in decisions)
 
 _REASONS = SOURCE_ERROR_CODES | FORM_DIAGNOSTIC_CODES | {
     'http_failure', 'timeout', 'connection_failure', 'request_failed', 'unexpected_failure', 'database_failure',
@@ -75,8 +76,9 @@ _STEPS = {'open_view', 'read_profile', 'read_announcement', 'read_calendar', 'se
           'read_detail', 'verify_learner', 'restore_view'}
 _COUNT_FIELDS = {'expected_count', 'observed_count', 'unknown_count', 'limit'}
 RETRYABLE_READ_CAUSES = frozenset({'connection_reset', 'peer_closed', 'connect_timeout', 'read_timeout', 'timeout'})
-_TRANSPORT_CAUSES = RETRYABLE_READ_CAUSES | {'connection_other', 'dns', 'tls', 'proxy'}
-_RETRY_STEPS = {'message_list': None, 'learner_profile': 'read_profile', 'learner_recheck': 'verify_learner',
+TRANSPORT_CAUSES = RETRYABLE_READ_CAUSES | {'connection_other', 'dns', 'tls', 'proxy'}
+_RETRY_STEPS = {'login_entry': None, 'message_list': None, 'learner_profile': 'read_profile',
+                'learner_recheck': 'verify_learner',
                 'announcement': 'read_announcement',
                 'calendar_scan': 'verify_learner', 'calendar_restore': 'verify_learner'}
 _RETRY_DECISIONS = {'retry_succeeded': 'recovered', 'retry_failed': 'stopped'}
@@ -116,7 +118,7 @@ def validate_event(operation, reason, decision, evidence):
         elif key == 'method':
             valid = isinstance(value, str) and value in {'get', 'post', 'other'}
         elif key == 'transport_cause':
-            causes = RETRYABLE_READ_CAUSES if is_retry else _TRANSPORT_CAUSES
+            causes = RETRYABLE_READ_CAUSES if is_retry else TRANSPORT_CAUSES
             valid = isinstance(value, str) and value in causes
         elif key == 'content_type':
             valid = isinstance(value, str) and value in {'json', 'html', 'plain_text', 'xml', 'other', 'unknown'}
@@ -314,7 +316,8 @@ def source_step(operation, decision, **context):
     """Report the innermost source failure and the outcome of any retried read."""
     from .incidents import active, checkpoint, observe
 
-    if not active():
+    is_login = operation in LOGIN_OPERATIONS
+    if not is_login and not active():
         yield
         return
     current = _current_source.get()
@@ -330,6 +333,8 @@ def source_step(operation, decision, **context):
         yield
         succeeded = True
     except Exception as error:
+        if is_login:
+            error._login_operation = operation
         observe_source_failure(error)
         raise
     finally:
@@ -351,8 +356,10 @@ def observe_source_failure(error, *, decision=None):
         return
     try:
         reason, evidence = _failure(error)
-        if _is_retry_step(current.operation, current.context) and (cause := transport_cause(error)) is not None:
-            evidence = evidence | {'transport_cause': cause}
+        if current.operation in LOGIN_OPERATIONS or _is_retry_step(current.operation, current.context):
+            cause = transport_cause(error)
+            if cause is not None:
+                evidence = evidence | {'transport_cause': cause}
         response = getattr(error, 'response', None)
         if response is not None:
             note_http_response(response, 'OTHER')
