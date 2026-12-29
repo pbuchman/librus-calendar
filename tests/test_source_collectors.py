@@ -832,8 +832,8 @@ class SourceCollectionTests(unittest.TestCase):
 
         for path, error in (
             ('/informacja', ConnectionError()),
-            ('/ogloszenia', TimeoutError()),
-            ('/ogloszenia', ConnectionResetError()),
+            ('/terminarz', TimeoutError()),
+            ('/terminarz/szczegoly/87001', ConnectionResetError()),
             ('/rodzic/index', SSLError()),
             ('/rodzic/index', ProxyError()),
             ('/rodzic/index', HTTPError()),
@@ -846,9 +846,8 @@ class SourceCollectionTests(unittest.TestCase):
         sleep.assert_called_once_with(2)
 
     @patch('app.librus_client.sleep')
-    def test_only_profile_get_retries_a_timeout_reading_the_response_body(self, sleep):
+    def test_profile_and_announcement_gets_retry_a_timeout_reading_the_response_body(self, sleep):
         from requests import Response
-        from requests.exceptions import ConnectionError
         from urllib3.exceptions import ReadTimeoutError
 
         for path, html in (('/informacja', profile()), ('/ogloszenia', page(announcement()))):
@@ -869,14 +868,9 @@ class SourceCollectionTests(unittest.TestCase):
 
                 with patch.object(client, 'session', create=True) as session:
                     session.request.side_effect = [failed, accepted]
-                    if path == '/informacja':
-                        self.assertEqual(_read(client, path), html)
-                        self.assertEqual([call.args for call in session.request.call_args_list], [('GET', url)] * 2)
-                    else:
-                        with self.assertRaises(ConnectionError):
-                            _read(client, path)
-                        self.assertEqual([call.args for call in session.request.call_args_list], [('GET', url)])
-        sleep.assert_called_once_with(2)
+                    self.assertEqual(_read(client, path), html)
+                    self.assertEqual([call.args for call in session.request.call_args_list], [('GET', url)] * 2)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(2,), (2,)])
 
     def test_client_entrypoint_delegates_without_new_login(self):
         client = object.__new__(LibrusClient)

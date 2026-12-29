@@ -32,6 +32,14 @@ zapisem siedmiu kolumn nie może zapisywać do tak zaktualizowanej tabeli.
   zmianie i przywracaniu miesiąca w terminarzu. Zmiana kontekstu unieważnia partię.
   Dowód widoku klasy może nadać kolektor po weryfikacji formularza i sesji. Zastosowanie
   wpisu do ucznia i treść dowodu są sprawdzane niezależnie od deklaracji modelu.
+- Po rozpoznanym przekroczeniu czasu, resecie połączenia lub przedwczesnym rozłączeniu
+  klient ponawia raz po dwóch sekundach ten sam GET listy wiadomości, profilu ucznia
+  (`/informacja`) lub listy ogłoszeń (`/ogloszenia`). Nie ponawia żądania przy błędzie
+  DNS, TLS, proxy, nierozpoznanym błędzie połączenia, odrzuconym statusie HTTP,
+  nieprawidłowej sesji ani błędzie parsowania. Znane odrzucenie odpowiedzi ma
+  pierwszeństwo nawet przy przerwanym pobieraniu jej treści. Po drugiej awarii
+  odczytu ogłoszeń pozostaje jedna blokująca luka listy. Kolektor nadal sprawdza
+  pozostałe źródła. [Diagnostyka ponowień](operations.md#diagnostyka-synchronizacji-i-sentrybox).
 - Niekompletny odczyt zachowuje luki na poziomie listy, rekordu lub pola. Buforowany
   fakt może pomóc zrozumieć historię, a brak bieżącego potwierdzenia ogranicza prawo
   zapisu. Wyjątek dla nowego całodniowego terminu z częściowego wpisu terminarza

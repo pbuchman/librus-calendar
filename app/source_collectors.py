@@ -19,7 +19,7 @@ from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from .core import as_datetime
-from .librus_client import MAX_BODY, PocError, TextOnly, _retry_safe_read, clean_text, html_to_text
+from .librus_client import MAX_BODY, RETRYABLE_SOURCE_PATHS, PocError, TextOnly, _retry_safe_read, clean_text, html_to_text
 from .source_incidents import classified, note_http_request, note_http_response, observe_source_failure, shape, source_step
 
 ORIGIN = 'https://synergia.librus.pl'
@@ -785,7 +785,7 @@ def _get_source_response(client, path):
 
 
 def _read(client, path):
-    if path == '/informacja':
+    if path in RETRYABLE_SOURCE_PATHS:
         response = _retry_safe_read(_get_source_response, client, path)
     elif path == '/rodzic/index':
         from requests.exceptions import ConnectionError

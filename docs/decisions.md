@@ -48,6 +48,10 @@ Dawne plany i powielone opisy podawały sprzeczne instrukcje. Utrzymuj jeden pol
 
 Osobne style panelu i lokalnej ewaluacji oraz ręcznie powielane kontrolki zastępujemy [wspólnymi rolami i makrami](material.md). Zachowujemy granatowy znak terminarza, polskie etykiety, adresy, natywne formularze i odrębne serwery. Współdzielenie dotyczy prezentacji. Prywatne dane i lokalny podgląd ewaluacji pozostają poza pakietem aplikacji.
 
+### Odczyt ogłoszeń · 29.12.2026
+
+Pojedynczy błąd połączenia przy pobieraniu ogłoszeń mógł pozostawić całą listę niezweryfikowaną do następnej synchronizacji. Dlatego rozszerzamy [regułę ponowienia wybranych odczytów Librusa](contracts.md#źródła-i-checkpoint) na listę ogłoszeń. Ponowienie dotyczy tylko tego żądania. Pozostałe źródła i zapisy zachowują własne zasady.
+
 ## Znane rozbieżności i granice dowodu
 
 - [Pomoc CLI](../app/cli.py) oznacza `reanalyze` i `source-activate` jako wycofane. [Ponowna analiza wybranych wiadomości](../app/sync.py) zwraca `agenda_whole_snapshot_required`, a [aktywacja starego silnika](../app/source_admin.py) odmawia działania. Do podglądu całej agendy służy `agenda-preview`. Korzysta z dostępnych w SQLite źródeł zweryfikowanego ucznia, również z danych zapisanych podczas częściowego pobrania. Blokujący brak może wyłączyć z planowania starszą treść, której pobranie nie potwierdziło. Na pustej bazie podgląd może zwrócić `agenda_learner_unverified`. Podgląd może odczytać Google Calendar i wywołać płatny model. [Warunki podglądu](operations.md#pierwsze-uruchomienie-i-zmiany-powiązania-oauth).

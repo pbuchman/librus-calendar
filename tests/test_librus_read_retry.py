@@ -18,12 +18,13 @@ from app.source_incidents import validate_event
 from app.sync import SyncController
 from test_agenda_integration import Calendar
 from test_resilient_sync_flow import School, school_plan
-from test_source_collectors import CURRENT
+from test_source_collectors import CURRENT, page
 from test_support import TEST_CONFIG
 from test_sync import FakeClient, FakeRuntime, NOW
 
 
 PRIVATE = 'fictional-private-retry-canary'
+ANNOUNCEMENT_URL = ORIGIN + '/ogloszenia'
 
 
 def response(url, *, status=200, payload=None, html=None):
@@ -61,6 +62,21 @@ class Inbox(FakeClient, LibrusClient):
         # The fixture records successful list calls itself; retain only the transport trace.
         self.pages.pop()
         return response(url, payload={'data': snippets, 'total': total})
+
+
+class AnnouncementSchool(School):
+    def __init__(self, *initial_outcomes):
+        super().__init__()
+        self.announcement_client = object.__new__(LibrusClient)
+        self.announcement_request = Mock(side_effect=[
+            *initial_outcomes, response(ANNOUNCEMENT_URL, html=self.announcements),
+        ])
+        self.announcement_client.session = SimpleNamespace(request=self.announcement_request)
+
+    def read_source(self, path):
+        if path == '/ogloszenia':
+            return self.announcement_client.read_source(path)
+        return self.follow(ORIGIN + path)
 
 
 class RetryTests(unittest.TestCase):
@@ -185,6 +201,56 @@ class RetryTests(unittest.TestCase):
                                   cause='connection_reset', recovered=True)
         self.assertEqual(retry['evidence']['step'], 'verify_learner')
 
+    def test_announcement_retry_collects_list_in_same_run(self):
+        school = AnnouncementSchool(reset())
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result.get('error_code')), ('ok', None))
+        self.assertEqual([call.args for call in school.announcement_request.call_args_list],
+                         [('GET', ANNOUNCEMENT_URL)] * 2)
+        self.sleep.assert_called_once_with(2)
+        report = self.report(result)
+        self.assertEqual(report['collection']['open'], 0)
+        self.assertTrue(report['collection']['coverage']['announcement']['list_complete'])
+        self.assertEqual(report['collection']['coverage']['announcement']['complete'], 1)
+        retry = self.assert_retry(report, operation='announcement', cause='connection_reset', recovered=True)
+        self.assertEqual(retry['evidence']['step'], 'read_announcement')
+        self.assertFalse(any(event['kind'] == 'incident' and event['operation'] == 'announcement'
+                             for event in report['report']['events']))
+
+    def test_exhausted_announcement_retry_keeps_blocking_list_gap_and_final_cause(self):
+        school = AnnouncementSchool(reset(), requests.ReadTimeout(PRIVATE))
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result['error_code']), ('partial', 'agenda_collection_incomplete'))
+        self.assertEqual([call.args for call in school.announcement_request.call_args_list],
+                         [('GET', ANNOUNCEMENT_URL)] * 2)
+        self.sleep.assert_called_once_with(2)
+        report = self.report(result)
+        self.assertFalse(report['collection']['coverage']['announcement']['list_complete'])
+        self.assertTrue(report['collection']['coverage']['school_event']['list_complete'])
+        gap, = [gap for gap in report['collection']['gaps'] if gap['kind'] == 'announcement']
+        self.assertEqual((gap['scope'], gap['code'], gap['blocking']),
+                         ('list', 'announcement_collection_failed', True))
+        retry = self.assert_retry(report, operation='announcement', cause='connection_reset', recovered=False)
+        self.assertEqual(retry['evidence']['step'], 'read_announcement')
+        incident, = [event for event in report['report']['events']
+                     if event['kind'] == 'incident' and event['operation'] == 'announcement']
+        self.assertEqual((incident['reason'], incident['decision']), ('timeout', 'skip_kind'))
+        self.assertEqual(incident['evidence']['transport_cause'], 'read_timeout')
+        self.assertEqual(incident['evidence']['step'], 'read_announcement')
+
+    def test_announcement_markup_failure_does_not_repeat_the_read(self):
+        school = AnnouncementSchool(response(ANNOUNCEMENT_URL, html=page(f'<p>{PRIVATE}</p>')))
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result['error_code']), ('partial', 'agenda_collection_incomplete'))
+        school.announcement_request.assert_called_once()
+        self.sleep.assert_not_called()
+        report = self.report(result)
+        incident, = [event for event in report['report']['events'] if event['operation'] == 'announcement']
+        self.assertEqual((incident['kind'], incident['reason']), ('incident', 'announcement_markup_invalid'))
+
     def test_inbox_retry_rejects_an_invalid_second_response_without_a_third_get(self):
         for invalid, reason, error_code in (
             (response(INBOX_URL, status=302), 'source_session_invalid', 'discovery_failed'),
@@ -207,22 +273,22 @@ class RetryTests(unittest.TestCase):
                              if event['kind'] == 'incident' and event['operation'] == 'message_list']
                 self.assertEqual(incident['reason'], reason)
 
-    def test_message_list_and_profile_do_not_retry_nontransient_failures(self):
-        for path in (INBOX_URL, ORIGIN + '/informacja'):
+    def test_opted_in_reads_do_not_retry_nontransient_failures(self):
+        for url in (INBOX_URL, ORIGIN + '/informacja', ANNOUNCEMENT_URL):
             client = object.__new__(LibrusClient)
             client.session = Mock()
-            inbox = path == INBOX_URL
-            read = client.messages if inbox else lambda: _read(client, '/informacja')
+            inbox = url == INBOX_URL
+            read = client.messages if inbox else lambda: _read(client, url.removeprefix(ORIGIN))
             for name, failure, error in (
                 ('unclassified connection', requests.ConnectionError('Connection reset ' + PRIVATE),
                  requests.ConnectionError),
                 ('DNS', requests.ConnectionError(gaierror(PRIVATE)), requests.ConnectionError),
                 ('TLS', requests.exceptions.SSLError(reset()), requests.exceptions.SSLError),
                 ('proxy', requests.exceptions.ProxyError(reset()), requests.exceptions.ProxyError),
-                ('HTTP 503', response(path, status=503), requests.HTTPError),
-                ('redirect', response(path, status=302), PocError if inbox else SourceCollectionError),
+                ('HTTP 503', response(url, status=503), requests.HTTPError),
+                ('redirect', response(url, status=302), PocError if inbox else SourceCollectionError),
             ):
-                with self.subTest(path=path, failure=name):
+                with self.subTest(url=url, failure=name):
                     client.session.request.reset_mock(side_effect=True, return_value=True)
                     client.session.request.side_effect = [failure]
                     with self.assertRaises(error):
@@ -231,7 +297,7 @@ class RetryTests(unittest.TestCase):
 
             if inbox:
                 client.session.request.reset_mock(side_effect=True, return_value=True)
-                client.session.request.return_value = response(path, html=PRIVATE)
+                client.session.request.return_value = response(url, html=PRIVATE)
                 with self.assertRaises(DiscoveryParsingError):
                     read()
                 client.session.request.assert_called_once()
@@ -261,18 +327,23 @@ class RetryTests(unittest.TestCase):
         self.assertEqual([int(post['miesiac']) for post in school.posts], [4, 5, 6, 5])
         self.assert_delays(0)
 
-    def test_bad_http_status_is_not_retried_when_its_body_times_out(self):
+    def test_rejected_response_is_not_retried_when_its_body_times_out(self):
         client = object.__new__(LibrusClient)
-        for path, read, redirect_error in (
+        for url, read, invalid_session in (
             (INBOX_URL, client.messages, PocError),
             (ORIGIN + '/informacja', lambda: _read(client, '/informacja'), SourceCollectionError),
+            (ANNOUNCEMENT_URL, lambda: _read(client, '/ogloszenia'), SourceCollectionError),
         ):
-            for status, error in ((302, redirect_error), (503, requests.HTTPError)):
-                with self.subTest(path=path, status=status), requests.Session() as session:
-                    reply = response(path, status=status)
+            request_url = url + '?page=1&limit=10' if url == INBOX_URL else url
+            rejections = [(response(url, status=302), invalid_session),
+                          (response(url, status=503), requests.HTTPError)]
+            if url != INBOX_URL:
+                rejections.append((response(url + '?unexpected=' + PRIVATE), invalid_session))
+            for reply, error in rejections:
+                with self.subTest(url=url, status=reply.status_code), requests.Session() as session:
                     reply._content = False  # Leave body consumption to requests.
                     reply.raw = SimpleNamespace(
-                        stream=Mock(side_effect=ReadTimeoutError(None, path, PRIVATE)),
+                        stream=Mock(side_effect=ReadTimeoutError(None, url, PRIVATE)),
                         close=Mock(),
                     )
 
@@ -285,13 +356,16 @@ class RetryTests(unittest.TestCase):
                     with self.assertRaises(error):
                         read()
                     adapter.send.assert_called_once()
-                    self.assertEqual(adapter.send.call_args.args[0].method, 'GET')
+                    prepared = adapter.send.call_args.args[0]
+                    self.assertEqual((prepared.method, prepared.url), ('GET', request_url))
+                    reply.raw.close.assert_called_once()
 
         self.assert_delays(0)
 
     def test_retry_evidence_rejects_private_values_and_unsupported_steps(self):
         evidence = {'method': 'get', 'transport_cause': 'connection_reset'}
         validate_event('message_list', 'retry_succeeded', 'recovered', evidence)
+        validate_event('announcement', 'retry_failed', 'stopped', evidence | {'step': 'read_announcement'})
 
         for operation, details in (
             ('message_list', evidence | {'transport_cause': PRIVATE}),
@@ -299,6 +373,8 @@ class RetryTests(unittest.TestCase):
             ('message_list', evidence | {'transport_cause': 'dns'}),
             ('calendar_scan', evidence | {'step': 'verify_learner', 'method': 'post'}),
             ('calendar_scan', evidence | {'step': 'read_calendar'}),
+            ('announcement', evidence),
+            ('announcement', evidence | {'step': 'read_calendar'}),
             ('message_body', evidence),
         ):
             with self.subTest(operation=operation, details=details):

@@ -26,7 +26,7 @@ Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy poz
 
 | Obszar | Wzorce plików do osobnych uruchomień |
 | --- | --- |
-| Pobieranie i prezentacja źródeł oraz luki w pobieraniu | `test_source_collectors.py`, `test_sources_web.py`, `test_collection_gap_history.py` |
+| Pobieranie i prezentacja źródeł, ponowienia odczytu i luki w pobieraniu | `test_source_collectors.py`, `test_librus_read_retry.py`, `test_sources_web.py`, `test_collection_gap_history.py` |
 | Walidacja i materializacja agendy, wersje źródeł, ponowne użycie planu i podgląd | `test_agenda*.py`, `test_responses_planner.py` |
 | Bezpośrednia synchronizacja, tożsamość kalendarza i rozliczanie niepewnych zapisów | `test_direct_worker.py`, `test_google_calendar.py`, `test_google_binding.py`, `test_google_oauth.py` |
 | Decyzje rodzica, oferty i formularze, w tym wybór kalendarza z atrapą Google | `test_human_event_decisions.py`, `test_offer*.py`, `test_review_form*.py`, `test_google_picker_web.py` |
@@ -35,6 +35,8 @@ Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy poz
 | Zabezpieczenia instalatorów i wdrożeń w sztucznym środowisku | `test_installers.py`, `test_deployment.py`, `test_release_dev.py` |
 
 Część starszych testów, m.in. `test_codex_diagnostics.py` i `test_runtime.py`, korzysta z implementacji `tests/legacy_codex_runtime.py` przechowywanej na potrzeby regresji. Nazwa metody zaczynająca się od `test_legacy` może również oznaczać przypadek zgodności ze starszymi danymi w aktualnej ścieżce. Bezpośredni przepływ z Librusa przez Responses API do Google Calendar sprawdzają m.in. `test_direct_worker.py`, `test_responses_planner.py` i `test_google_calendar.py`. Testy podmieniają transport lub klientów.
+
+Przy [ponowieniu odczytu ogłoszeń](contracts.md#źródła-i-checkpoint) sprawdź na fikcyjnych odpowiedziach trzy sytuacje. Po resecie i poprawnej odpowiedzi lista ma być kompletna. Po dwóch awariach ma pozostać jedna blokująca luka listy z diagnostyką obu prób. Gdy serwer odrzuci żądanie, klient ma zakończyć odczyt po pierwszej próbie, także przy przerwanym pobieraniu treści błędu.
 
 ## Odtwarzanie błędu terminarza
 

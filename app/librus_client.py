@@ -26,6 +26,7 @@ LOGIN_URL = 'https://synergia.librus.pl/loguj/portalRodzina'
 OAUTH_URL = 'https://api.librus.pl/OAuth/Authorization?client_id=46'
 INBOX_URL = 'https://wiadomosci.librus.pl/api/inbox/messages'
 MAX_BODY = 2_000_000
+RETRYABLE_SOURCE_PATHS = frozenset({'/informacja', '/ogloszenia'})
 
 
 class PocError(Exception):
@@ -217,13 +218,13 @@ class LibrusClient:
         raise classified(PocError('Authentication redirect limit exceeded.'), 'redirect_limit', actual='above_limit', limit=11)
 
     def read_source(self, path):
-        """Use a single authenticated read of a known source route."""
+        """Use a single authenticated request to a known source route."""
         if path not in {'/rodzic/index', '/informacja', '/ogloszenia', '/terminarz'} and not re.fullmatch(
                 r'/terminarz/(?:szczegoly|szczegoly_wolne)/[0-9]+', path):
             raise classified(PocError('Refused an unexpected source route.'), 'unexpected_destination',
                              expected='trusted_endpoint', actual='unexpected_destination')
         url = urljoin(LOGIN_URL, path)
-        if path == '/informacja':
+        if path in RETRYABLE_SOURCE_PATHS:
             from .source_collectors import _check_source_session
 
             return self.request('GET', url, check_response=partial(_check_source_session, path=path))
