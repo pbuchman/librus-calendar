@@ -12,11 +12,15 @@ Uruchamiaj polecenia z katalogu głównego repozytorium po przygotowaniu środow
 .venv/bin/python scripts/run_tests.py
 ```
 
-Tego polecenia używa CI na Linuksie. Uruchamia cały zestaw `unittest` w dwóch niezależnych procesach. Przy diagnozowaniu błędu można uruchomić cały zestaw kolejno w jednym procesie.
+Tego polecenia używa CI na Linuksie. [Skrypt](../scripts/run_tests.py) uruchamia dwie grupy testów w osobnych procesach. Każda grupa przed wykryciem testów dostaje własny tymczasowy katalog `HOME` i środowisko bez odziedziczonych zmiennych `LIBRUS_*`. Dotyczy to też pojedynczej grupy wybranej przez `--group 0` lub `--group 1`.
+
+Przy diagnozowaniu błędu można uruchomić cały zestaw kolejno w jednym procesie.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+Bezpośredni `unittest` omija skrypt. Do testu CLI, który korzysta z domyślnej lokalizacji konfiguracji, dodaj dekorator `@isolated_test_environment()` z `scripts.run_tests`. Jest to ważne także przy celowo wywołanym błędzie startu, bo `sync` wczytuje ustawienia raportowania przed sprawdzeniem profilu Google. W [testach SentryBox](../tests/test_sentrybox.py) używaj jawnie wskazanego katalogu z fikcyjną konfiguracją i atrapy transportu HTTP.
 
 Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy pozostawiają rozwinięcie wzorca programowi `unittest`.
 

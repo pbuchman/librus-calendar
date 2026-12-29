@@ -11,6 +11,7 @@ from test_agenda import AgendaTests, NOW, action, item, plan
 from app.agenda import AgendaPlanner, assemble_agenda_snapshot, materialize_plan, agenda_prompt, model_snapshot, MAX_INPUT_BYTES
 from legacy_codex_runtime import event_fingerprint, RuntimeFailure
 from app.sync import SyncController
+from scripts.run_tests import isolated_test_environment
 from test_support import TEST_CONFIG
 
 
@@ -1303,6 +1304,7 @@ class AgendaIntegrationTests(AgendaTests):
         self.assertEqual(len(self.store.list_actions()), 1)
         self.assertEqual(len(self.store.list_proposals()), 1)
 
+    @isolated_test_environment()
     def test_cli_preview_and_sync_summary_never_print_private_planned_items(self):
         from app.cli import main
         self.ready()

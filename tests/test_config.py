@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from dataclasses import replace
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import subprocess
@@ -13,8 +14,10 @@ from unittest.mock import Mock, patch
 from app.cli import main
 from app.config import AppConfig, ConfigurationError, load_config
 from app.core import AppStore, has_external_attendees
+from app.protected_files import read_protected_bytes
 from legacy_codex_runtime import CodexRuntime, RuntimeFailure, external_attendees, event_fingerprint
 from app.web import create_app
+from scripts.run_tests import isolated_test_environment
 from test_support import TEST_CONFIG
 
 
@@ -180,17 +183,43 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_cli_unconfigured_sync_never_reads_credentials_or_logs_input(self):
         with tempfile.TemporaryDirectory() as folder:
-            config = AppConfig(state_path=Path(folder) / 'state.sqlite3')
-            with patch('app.librus_client.load_credentials', side_effect=AssertionError('No credentials')) as credentials, \
-                 patch('app.librus_client.LibrusClient', side_effect=AssertionError('No login')) as client, \
-                 patch('legacy_codex_runtime.subprocess.Popen', side_effect=AssertionError('No Codex process')) as process, \
-                 redirect_stdout(io.StringIO()) as output:
-                code = main(['sync'], config=config)
-            self.assertEqual(code, 1)
-            self.assertEqual(json.loads(output.getvalue())['error_code'], 'configuration_required')
-            credentials.assert_not_called()
-            client.assert_not_called()
-            process.assert_not_called()
+            root = Path(folder).resolve()
+            parent_home = root / 'parent-home'
+            default = parent_home / '.config/librus-calendar'
+            alternate = root / 'alternate'
+            for profile in (default, alternate):
+                profile.mkdir(mode=0o700, parents=True)
+                for name, payload in (
+                    ('sentrybox.json', {'dsn': 'https://FictionalIngress@collector.example.test/1', 'environment': 'staging'}),
+                    ('google-account.json', {'expected_account_email': 'fictional-owner@example.test'}),
+                ):
+                    path = profile / name
+                    path.write_text(json.dumps(payload))
+                    path.chmod(0o600)
+
+            for profile in (default, alternate):
+                environment = {'HOME': str(parent_home)}
+                if profile == alternate:
+                    environment.update(LIBRUS_CONFIG_FILE=str(alternate / 'config.json'), LIBRUS_REQUIRE_CALENDAR_PIN='1')
+                config = AppConfig(state_path=root / f'{profile.name}.sqlite3')
+                with (self.subTest(profile=profile.name), patch.dict(os.environ, environment, clear=True),
+                      patch('app.sentrybox.read_protected_bytes', wraps=read_protected_bytes) as reporter_file,
+                      patch('app.instance.read_protected_bytes', wraps=read_protected_bytes) as instance_files,
+                      patch('app.sentrybox.httpx.Client', side_effect=AssertionError('No network')) as network,
+                      patch('app.librus_client.load_credentials', side_effect=AssertionError('No credentials')) as credentials,
+                      patch('app.librus_client.LibrusClient', side_effect=AssertionError('No login')) as client,
+                      patch('legacy_codex_runtime.subprocess.Popen', side_effect=AssertionError('No Codex process')) as process,
+                      redirect_stdout(io.StringIO()) as output):
+                    with isolated_test_environment():
+                        code = main(['sync'], config=config)
+                    reporter_file.assert_not_called()
+                    network.assert_not_called()
+                    self.assertFalse(any(call.args[0].is_relative_to(root) for call in instance_files.call_args_list))
+                    self.assertEqual(code, 1)
+                    self.assertEqual(json.loads(output.getvalue())['error_code'], 'configuration_required')
+                    credentials.assert_not_called()
+                    client.assert_not_called()
+                    process.assert_not_called()
 
     def test_state_cannot_be_retargeted_to_another_calendar_or_owner(self):
         with tempfile.TemporaryDirectory() as folder:

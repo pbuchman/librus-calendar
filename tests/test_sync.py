@@ -16,6 +16,7 @@ from app.incidents import read_incident
 from app.sync import SyncController, SyncInterrupted
 from test_core import NOW, QUOTE, proposal
 import test_runtime as runtime_fixtures
+from scripts.run_tests import isolated_test_environment
 from legacy_codex_runtime import CodexRuntime, RuntimeFailure
 import json
 
@@ -581,6 +582,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual({(gap['kind'], gap['code'], tuple(gap['fields'])) for gap in incident['collection']['gaps']},
                          {('message', 'source_fields_ambiguous', ('title',))})
 
+    @isolated_test_environment()
     def test_sync_cli_succeeds_when_missing_topic_replaces_malformed_topic(self):
         from app.cli import main
         from app.librus_client import LibrusClient
@@ -663,6 +665,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.store.pending_operations(), [])
         self.assertTrue(self.store.reconcile_operations()[0]['reconcile_only'])
 
+    @isolated_test_environment()
     def test_cli_returns_nonzero_for_partial_and_records_login_failure(self):
         from app.cli import main
         from contextlib import redirect_stdout

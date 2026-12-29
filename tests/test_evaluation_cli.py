@@ -13,6 +13,7 @@ from app.core import WARSAW
 from app.evaluation_cli import parse_request, launch, status, run_series
 from app.evaluation_history import Archive
 from app.evaluation_state import Workspace
+from scripts.run_tests import isolated_test_environment
 from test_evaluation_history import LEARNER, source, START, END
 from test_evaluation_replay import Fiction
 from test_agenda import item
@@ -50,9 +51,13 @@ class CommandTests(unittest.TestCase):
                      ['status','--run','../other'],['resume','--run','bad']):
             with self.assertRaises((SystemExit,ValueError)),redirect_stderr(io.StringIO()):
                 parse_request(args,END)
-        with patch('app.cli.AppStore',side_effect=AssertionError('live store')), patch('pathlib.Path.home',return_value=self.home):
-            code,_=self.call(['preflight','--last-days','60','--profiles','A,B,C'])
-            self.assertNotEqual(code,0)
+        with (isolated_test_environment(),
+              patch('app.cli.AppStore', side_effect=AssertionError('live store')),
+              patch('pathlib.Path.home', return_value=self.home),
+              patch('app.librus_client.read_private_json', side_effect=AssertionError('private configuration')) as read_config):
+            code, _ = self.call(['preflight', '--last-days', '60', '--profiles', 'A,B,C'])
+        self.assertNotEqual(code, 0)
+        read_config.assert_not_called()
         self.assertFalse(self.workspace.root.exists())
 
     def test_e14_sequential_launch_status_read_only_resume_exact_id_and_no_double_execution(self):

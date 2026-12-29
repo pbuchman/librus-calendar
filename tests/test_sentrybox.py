@@ -21,6 +21,7 @@ from app.sentrybox import SAFE_CODES, load_reporter
 from app.runtime_contract import RuntimeFailure
 from app.sync import sync_lock
 from app.web import create_app
+from scripts.run_tests import isolated_test_environment
 from test_support import TEST_CONFIG
 from test_web import FakeStore
 
@@ -165,6 +166,7 @@ class SentryBoxTests(unittest.TestCase):
             self.assertEqual((result.status_code, result.headers['location']), (303, f'/?notice={notice}#google-calendar'))
         self.assertEqual([self.event(request)['tags']['stage'] for request in self.requests], ['grant_save', 'binding_commit'])
 
+    @isolated_test_environment()
     def test_cli_reports_final_run_after_unlock_and_preserves_output_when_delivery_fails(self):
         self.enable()
         config = replace(TEST_CONFIG, state_path=self.directory / 'state.sqlite3')
@@ -209,6 +211,7 @@ class SentryBoxTests(unittest.TestCase):
         self.assertEqual(event['tags']['stage'], 'configuration')
         self.assertNotIn('extra', event)
 
+    @isolated_test_environment()
     def test_partial_message_collection_reports_even_with_discovery_backlog(self):
         self.enable()
         config = replace(TEST_CONFIG, state_path=self.directory / 'state.sqlite3')

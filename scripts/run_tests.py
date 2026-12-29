@@ -2,10 +2,14 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +22,16 @@ SLOW_MODULE_GROUPS = {
     'test_demo': 1,
     'test_holiday_batch_recovery': 1,
 }
+
+
+@contextmanager
+def isolated_test_environment():
+    """Keep default instance files and inherited overrides out of offline tests."""
+    with tempfile.TemporaryDirectory(prefix='librus-offline-') as home:
+        environment = {key: value for key, value in os.environ.items() if not key.startswith('LIBRUS_')}
+        environment['HOME'] = home
+        with patch.dict(os.environ, environment, clear=True):
+            yield
 
 
 class DiscoveryLoader(unittest.TestLoader):
@@ -67,7 +81,8 @@ def main():
     parser.add_argument('--group', type=int, choices=(0, 1), help='run a single test group')
     args = parser.parse_args()
     if args.group is not None:
-        result = unittest.TextTestRunner(verbosity=2).run(discover_groups()[args.group])
+        with isolated_test_environment():
+            result = unittest.TextTestRunner(verbosity=2).run(discover_groups()[args.group])
         return int(not result.wasSuccessful())
 
     print('Running both unittest groups concurrently.', flush=True)
