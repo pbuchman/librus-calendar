@@ -28,7 +28,12 @@ async function panelReturnChecks({scenario, page, get, visit, size, report, exam
       await settle();
       const activate = async link => {
         if (method === 'keyboard') await link.press('Enter');
-        else await link.click();
+        else if (await link.evaluate(el => !!el.closest('.app-nav'))) {
+          // A sticky link is already visible. Locator.click can move the
+          // document before clicking and would change the departure position.
+          const box = await link.boundingBox();
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        } else await link.click();
       };
       if (expand) await activate(get(expand).last());
       const links = get(selector);
