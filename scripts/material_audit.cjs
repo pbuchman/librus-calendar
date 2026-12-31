@@ -203,6 +203,12 @@ async function runProfile(browser, profile, fixtures, staticFiles) {
       axe: axe.version, errors: errors.map(r => r.capture), overflow: overflow.map(r => r.capture),
       serious: serious.map(r => r.capture), results }, null, 2) + '\n');
     console.log(`${results.length} captures: ${errors.length} errors, ${overflow.length} overflow, ${serious.length} serious/critical axe`);
+    for (const {capture, measures} of overflow) {
+      const {overflowPx, clipped} = measures;
+      console.error(JSON.stringify({capture, overflowPx,
+        clipped: clipped.map(({selector, x, width, clientWidth, scrollWidth}) =>
+          ({selector, x, width, clientWidth, scrollWidth}))}));
+    }
     if (errors.length || (mode === 'check' && (overflow.length || serious.length))) process.exitCode = 1;
   } finally {
     await browser.close();

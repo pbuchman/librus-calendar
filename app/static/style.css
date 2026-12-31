@@ -560,7 +560,10 @@ footer a { display: inline-flex; align-items: center; min-height: var(--target);
   background: var(--primary-container); text-decoration: none;
 }
 .review-count:hover { background: var(--surface-container-highest); color: var(--on-primary-container); text-decoration: underline; }
-.review-count strong { font: var(--day); font-variant-numeric: tabular-nums; }
+.review-count strong {
+  flex: none; max-inline-size: 50%;
+  font: var(--day); font-variant-numeric: tabular-nums;
+}
 .digest .muted { margin-block-start: var(--tight); }
 .digest .more {
   display: inline-flex; align-items: center; min-block-size: var(--target); margin-block-start: var(--related);
