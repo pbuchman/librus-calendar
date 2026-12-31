@@ -886,7 +886,7 @@ async function checkAgenda(page, {baseURL, scenario, probe, qaOutput, scratch, b
       assert.ok((await get('.material-body').innerText()).trim());
       if (source.id.startsWith('message:')) {
         const targets = await links('#detail [data-open-action]');
-        messages.set(source.id, {actions:targets.map(e => e.id),result:await get('#detail h3').first().innerText()});
+        messages.set(source.id, {actions:targets.map(e => e.id),result:await get('#detail .source-lead strong').innerText()});
       }
       if (source.id === 'message:audit-5') {
         assert.equal(messages.get(source.id).actions.length, 2);
@@ -911,7 +911,7 @@ async function checkAgenda(page, {baseURL, scenario, probe, qaOutput, scratch, b
       assert.equal(await get('#detail').getAttribute('data-selected-source'), letter.id);
       const current = (await links('#detail [data-open-action]')).map(e => e.id);
       assert.deepEqual(current, messages.get(letter.id).actions);
-      assert.equal(await get('#detail h3').first().innerText(), messages.get(letter.id).result);
+      assert.equal(await get('#detail .source-lead strong').innerText(), messages.get(letter.id).result);
       const expected = {
         'message:audit-7':'Brak treści tekstowej', 'message:audit-8':'tylko załącznik',
         'message:audit-9':'Treść niedostępna', 'message:demo-expired':'Treść usunięto po okresie przechowywania'
