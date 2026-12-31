@@ -136,9 +136,11 @@ async function checkAgenda(page, {baseURL, scenario, probe, qaOutput, scratch, b
         await evidencePaths();
         await directories();
         await physicalControls();
-        await refresh();
+        const reviewSnapshot = await page.request.get(baseURL + '/review');
+        assert.equal(reviewSnapshot.status(), 200);
         await deadline();
         await resolvePriority();
+        await refresh(reviewSnapshot);
       }
     }
     assert.deepEqual(errors, []);
@@ -1075,7 +1077,7 @@ async function checkAgenda(page, {baseURL, scenario, probe, qaOutput, scratch, b
     return ratios;
   }
 
-  async function refresh() {
+  async function refresh(reviewSnapshot) {
     const endpoint = baseURL + '/activity/summary';
     const fetchVariant = async (name, type='text/html') => {
       const html = fs.readFileSync(path.join(scratch, name + '.html'),'utf8');
@@ -1088,7 +1090,10 @@ async function checkAgenda(page, {baseURL, scenario, probe, qaOutput, scratch, b
       if (type === 'text/html') await get('#sync-summary[data-as-of="' + stamp + '"]').waitFor();
       return stamp;
     };
+    // The test clock removes native Navigation Timing entries. Exercise Back
+    // first and replay the unchanged queue here for the live refresh checks.
     await page.clock.install();
+    await page.route(baseURL + '/review', route => route.fulfill({response:reviewSnapshot}), {times:1});
     await visit('/review');
     const root = get('#sync-summary');
     const title = get('.decision-form input[name=title]').first();
