@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -556,9 +557,18 @@ class DeploymentTests(unittest.TestCase):
             '--no-deps', '--wheel-dir', str(wheels), str(source)], cwd=self.home,
             text=True, capture_output=True)
         self.assertEqual(built.returncode, 0, built.stderr)
+        version = tomllib.loads((source / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
+        wheel, = wheels.glob('*.whl')
+        self.assertEqual(wheel.name, f'librus_calendar-{version}-py3-none-any.whl')
+        with zipfile.ZipFile(wheel) as package:
+            metadata = f'librus_calendar-{version}.dist-info/METADATA'
+            self.assertIn(f'Version: {version}', package.read(metadata).decode().splitlines())
+            self.assertFalse(any(path.startswith(('local_eval/', 'tests/', 'scripts/')) for path in package.namelist()))
+            for name in deploy.RESOURCES:
+                self.assertEqual(package.read(f'app/{name}'), (source / 'app' / name).read_bytes(), name)
         target = self.release / '.venv/lib/python3.12/site-packages'
         installed = subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-deps',
-            '--target', str(target), str(next(wheels.glob('*.whl')))], cwd=self.home,
+            '--target', str(target), str(wheel)], cwd=self.home,
             text=True, capture_output=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         shutil.rmtree(source)
@@ -570,7 +580,6 @@ class DeploymentTests(unittest.TestCase):
         probe = subprocess.run([sys.executable, '-I', '-c', code], cwd=self.home,
                                text=True, capture_output=True)
         self.assertEqual(probe.returncode, 0, probe.stderr)
-        wheel = next(wheels.glob('*.whl'))
         artifact = self.release / 'artifacts' / wheel.name
         deploy.private_mkdir(artifact.parent)
         shutil.copyfile(wheel, artifact)

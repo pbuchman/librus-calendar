@@ -48,7 +48,7 @@ W testach CLI stosuj [izolację konfiguracji instancji](testing.md#testy-jednost
 
 ## Interfejs
 
-[Przewodnik Material 3](material.md) obejmuje panel, prywatny DEV i lokalną ewaluację. Testy Pythona sprawdzają rejestr z kodem, a krok Chrome w CI bada syntetyczne stany bez kont. Przed zmianą wspólnej roli odtwórz też wszystkich jej odbiorców w pełnym audycie lokalnym.
+[Przewodnik Material 3 Expressive](material.md) obejmuje panel, prywatny DEV i lokalną ewaluację. Testy Pythona sprawdzają rejestr z kodem, a krok Chrome w CI bada syntetyczne stany bez kont. Przed zmianą wspólnej roli odtwórz też wszystkich jej odbiorców w pełnym audycie lokalnym.
 
 ## Jak dobrać dowód
 
@@ -105,3 +105,13 @@ Jeżeli uzasadniasz brak zmiany dokumentacji, użyj przy tej kontroli również 
 - **CI.** [Testy i prywatność](../.github/workflows/ci.yml) weryfikują źródła, historię, tożsamości i instalatory. Po testach powstaje wheel dla konkretnego SHA. [Dokumentacja](../.github/workflows/docs.yml) działa osobno na PR, także po edycji opisu. Na `main` i przy ręcznym uruchomieniu sprawdza strukturę.
 - **Scalanie.** Oprzyj PR na aktualnym `main`. Przed scaleniem rozwiąż wszystkie wątki recenzji i potwierdź sukces zadań `validate` oraz `Sprawdź dokumentację` dla tego samego aktualnego SHA gałęzi PR. Akceptacja drugiej osoby na GitHub jest opcjonalna. Jeśli masz autoryzację i reguły ochrony gałęzi na to pozwalają, preferuj zwykły push fast-forward zrecenzowanego i sprawdzonego SHA na `main`. Zachowuje to tożsamość autora i zatwierdzającego wymaganą przez [skaner źródeł](../scripts/check_public_tree.py) i umożliwia [ponowne użycie wheel](../scripts/ci_artifact.py) dla tej rewizji.
 - **Zakończenie.** Przy zleconej publikacji potwierdź, że GitHub oznaczył PR jako scalony, a `main` wskazuje oczekiwany SHA. Sprawdź oba zadania CI dla tego SHA na `main`. Wskaż zmienione rozdziały, wyniki, ograniczenia i czynności wymagające odrębnej zgody. Zakres wdrożenia wynika z polecenia właściciela i [procedury wydania](operations.md#rutynowe-wydanie-dev-i-prod).
+
+## Wersja pakietu i GitHub Release
+
+Przy zleceniu wersjonowanego wydania sprawdź bieżące tagi i publikacje. W PR ustaw nowy numer w [metadanych pakietu](../pyproject.toml). Dla nowej funkcji zwiększ drugą liczbę i wyzeruj trzecią, dla poprawki zwiększ trzecią. Użyj wolnego numeru. Nie przesuwaj opublikowanych tagów.
+
+1. Po scaleniu i zielonym CI dla końcowego SHA na `main` zweryfikuj [archiwum z CI](../scripts/ci_artifact.py), nazwę, wersję w metadanych wheel, listę zasobów i SHA-256 samego pliku wheel. Suma archiwum pobranego z Actions i suma pliku wewnątrz dotyczą dwóch różnych obiektów.
+2. Utwórz tag `vX.Y.Z` na tym samym SHA i opublikuj GitHub Release z opisem dla użytkownika, odnośnikiem do PR i zweryfikowanym pakietem. Przed publikacją sprawdź treść, metadane i pliki pod kątem prywatności. Nie publikuj danych instalacji ani prywatnych raportów.
+3. Odczytaj z GitHuba cel tagu, status i adres wydania. Sprawdź nazwę oraz sumę kontrolną udostępnionego pakietu względem CI. Po niepewnym wyniku najpierw sprawdź, co już istnieje. Poprawkę wydanego kodu opublikuj pod nowym numerem.
+
+[Instalacja na serwerze](operations.md#rutynowe-wydanie-dev-i-prod) nadal korzysta z kontrolowanego przez CI pakietu dla pełnego SHA. Odbiór wdrożenia zapisz oddzielnie od potwierdzenia publikacji.

@@ -17,6 +17,12 @@ Backups are disabled intentionally (`backup_enabled=false`, `LIBRUS_BACKUP_ENABL
 
 ## Routine upgrades
 
+When a versioned GitHub Release is requested, follow the
+[publication procedure](../../../docs/development.md#wersja-pakietu-i-github-release).
+Match the tag commit and the wheel's SHA-256 to the reviewed main commit
+and CI wheel. Keep using the launcher below. Check the same bytes on
+each installation. A published release alone does not verify a deployment.
+
 Use the requested targets only. An explicit deployment request covers delivery
 through verification without repeated confirmation. First check the live
 operations registry for each requested target. DEV and PROD have separate
