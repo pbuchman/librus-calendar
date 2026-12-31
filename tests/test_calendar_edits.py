@@ -2,7 +2,6 @@
 from contextlib import ExitStack, closing, nullcontext
 from dataclasses import replace
 import json
-import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,7 +16,7 @@ from app.web import create_app
 from test_core import NOW, message, proposal
 from test_google_calendar import CALENDAR, OWNER, TOKEN, Wire, resource
 from test_review_forms import ProposalInputs
-from test_support import TEST_CONFIG
+from test_support import TEST_CONFIG, calendar_comparison_rows
 
 
 def legacy_event_body(item, source, marker, stamp, **kwargs):
@@ -155,12 +154,12 @@ class CalendarRetentionTests(CalendarScenario):
     def check_comparison(self):
         detail, card = self.pages()
         for page in (detail, card):
-            changes = page.split('<div class="changes">', 1)[1].split('</div>', 1)[0]
-            self.assertEqual(re.findall(r'<strong>(.*?)</strong>', changes), ['Początek', 'Koniec'])
-            self.assertIn('09:00 → 10.11.2030, 12:00', changes)
-            self.assertIn('10:00 → 10.11.2030, 13:00', changes)
-            self.assertIn('Opis pozostanie bez zmian', changes)
-            self.assertNotIn('Brama szkoły', changes)
+            changes = calendar_comparison_rows(page)
+            self.assertEqual([label for label, _ in changes], ['Początek', 'Koniec'])
+            self.assertIn('09:00 → 10.11.2030, 12:00', changes[0][1])
+            self.assertIn('10:00 → 10.11.2030, 13:00', changes[1][1])
+            self.assertIn('Opis pozostanie bez zmian', page)
+            self.assertFalse(any('Brama szkoły' in change for _, change in changes))
             self.assertNotIn(self.original_description, page)
             self.assertNotIn('Pierwszy etap', page)
             self.assert_no_footer(page)
@@ -216,7 +215,7 @@ class CalendarRetentionTests(CalendarScenario):
 
     def test_expiry_after_approval_requires_new_consent_to_time_only_change(self):
         _, card = self.pages()
-        self.assertIn(self.original_description + ' → Brama szkoły', card)
+        self.assertEqual(dict(calendar_comparison_rows(card)).get('Opis'), self.original_description + ' → Brama szkoły')
         self.assertEqual(self.submit(card), 303)
         self.expire()
         self.restart()
@@ -248,9 +247,8 @@ class CalendarRetentionTests(CalendarScenario):
             self.store.db.execute("UPDATE sources SET deleted=0 WHERE id='message:1'")
         self.restart()
         detail, _ = self.pages()
-        changes = detail.split('<div class="changes">', 1)[1].split('</div>', 1)[0]
-        self.assertEqual(re.findall(r'<strong>(.*?)</strong>', changes), ['Początek', 'Koniec'])
-        self.assertIn('Opis pozostanie bez zmian', changes)
+        self.assertEqual([label for label, _ in calendar_comparison_rows(detail)], ['Początek', 'Koniec'])
+        self.assertIn('Opis pozostanie bez zmian', detail)
         after = self.readback()
         self.assertEqual(self.wire.writes[-1][-1], frozen['event'])
         self.assertEqual(after['description'], before['description'])
@@ -267,7 +265,8 @@ class CalendarRetentionTests(CalendarScenario):
         self.assertFalse(self.store.pending_operations())
         detail, card = self.pages()
         for page in (detail, card):
-            self.assertIn(self.original_description + ' → Brama szkoły', page)
+            self.assertEqual(dict(calendar_comparison_rows(page)).get('Opis'),
+                             self.original_description + ' → Brama szkoły')
         self.assertEqual(self.submit(card), 303)
         self.assertIn('Brama szkoły', self.readback()['description'])
 
@@ -283,7 +282,7 @@ class CalendarEditTests(CalendarScenario):
         for page in (detail, review):
             self.assertIn(self.note, page)
             self.assertIn('Brama szkoły', page)
-            self.assertNotIn('Opis</strong> brak →', page)
+            self.assertFalse(dict(calendar_comparison_rows(page)).get('Opis', '').startswith('brak →'))
             self.assert_no_footer(page)
         self.assertEqual(self.submit(review), 303)
         updated = self.readback()

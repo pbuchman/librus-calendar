@@ -157,11 +157,20 @@ def offline_panels(folder):
             bad_plan = dict(latest_plan=dict(error_code='agenda_context_overflow',
                                              metadata=dict(input_bytes=100001, input_limit_bytes=100000)))
             with fixed_time(current):
-                store.start_sync_run(trigger='manual')
+                attempt = store.start_sync_run(trigger='manual')
             with patch.object(store, 'status', side_effect=lambda: dict(configured(), agenda=bad_plan)):
                 running = client.get('/')
                 running.raise_for_status()
                 (folder / 'running.html').write_text(running.text, encoding='utf-8')
+            current += timedelta(seconds=13)
+            with fixed_time(current):
+                store.finish_sync_run(attempt, 'failed', error_code='login_failed')
+            for name, response in (
+                ('attempt-refresh', client.get('/activity/summary')),
+                ('attempt-reload', client.get('/activity?settings=diagnostics')),
+            ):
+                response.raise_for_status()
+                (folder / (name + '.html')).write_text(response.text, encoding='utf-8')
 
     # Rare link contexts, rendered without sending an invalid or repeated decision.
     with closing(seed_store(folder / 'links.sqlite3', scenario='audit')) as store:
@@ -199,9 +208,13 @@ def main():
     parser.add_argument('--browser-executable', default='', help='Optional existing Chromium/Chrome executable')
     parser.add_argument('--port', type=int, default=8796)
     parser.add_argument('--scenario', choices=SCENARIOS, default='default')
+    parser.add_argument('--probe', choices=('mobile-focus', 'priority', 'covered-decision'),
+                        help='Run one focused browser check instead of the full scenario')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error('Use an unprivileged local port between 1024 and 65535.')
+    if args.probe and args.scenario != ('history' if args.probe == 'covered-decision' else 'audit'):
+        parser.error('Use audit for mobile-focus and priority, history for covered-decision.')
     try:
         with socket.create_server(('127.0.0.1', args.port)):
             pass
@@ -210,14 +223,16 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     args.qa_output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='librus-demo-render-') as scratch:
-        if args.scenario == 'audit':
+        if args.scenario == 'audit' and args.probe is None:
             offline_panels(Path(scratch))
         calendar = Path(scratch)/'calendar.html'
         calendar.write_text(calendar_illustration(), encoding='utf-8')
         with subprocess.Popen([sys.executable, str(Path(__file__).with_name('ui_fixture.py')), '--port', str(args.port), '--scenario', args.scenario], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as server:
             try:
                 url = f'http://127.0.0.1:{args.port}'
-                for _ in range(100):
+                # The history fixture builds over a hundred entries before listening.
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
                     if server.poll() is not None:
                         raise RuntimeError('Demo server stopped: ' + server.stderr.read().decode())
                     # Direct loopback only. Never use a proxy or follow a redirect.
@@ -236,14 +251,14 @@ def main():
                     raise RuntimeError('Demo server did not become ready.')
                 subprocess.run([args.node, str(Path(__file__).with_name('render_demo.cjs')), url,
                                 str(args.output.resolve()), str(calendar), str(args.qa_output.resolve()),
-                                args.playwright_module, args.browser_executable, args.scenario], check=True)
+                                args.playwright_module, args.browser_executable, args.scenario, args.probe or ''], check=True)
             finally:
                 server.terminate()
                 try:
                     server.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     server.kill()
-    print(f'{args.scenario} synthetic checks complete. Evidence in {args.qa_output}')
+    print(f'{args.probe or args.scenario} synthetic checks complete. Evidence in {args.qa_output}')
 
 
 if __name__ == '__main__':

@@ -437,4 +437,72 @@ async function zoomedQueueChecks({page, get, visit, size, report, display}) {
   }
 }
 
-module.exports = {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks, zoomedQueueChecks};
+async function coveredDecisionCheck({page, get, visit, size, report}) {
+  await size(390,844);
+  await visit('/review');
+  const reject = get('.decision-form .actions button[value=reject]').nth(2);
+  const endpoint = await reject.evaluate(button => new URL(button.form.getAttribute('action'),document.baseURI).href);
+  const read = () => reject.evaluate(button => {
+    const rail = document.querySelector('.app-nav');
+    const railBox = rail.getBoundingClientRect();
+    const label = document.createRange();
+    label.selectNodeContents(button);
+    const text = label.getBoundingClientRect();
+    const x = text.left + text.width / 2, y = text.top + text.height / 2;
+    const hit = document.elementFromPoint(x,y);
+    return {
+      scroll:scrollY, focused:button === document.activeElement && button.matches(':focus-visible'),
+      labelTop:text.top, labelBottom:text.bottom, railTop:railBox.top, railBottom:railBox.bottom,
+      railHit:rail.contains(hit), buttonHit:button.contains(hit),
+    };
+  });
+  const wheelTo = async y => {
+    const start = await read();
+    await page.mouse.wheel(0, Math.round((start.labelTop + start.labelBottom) / 2 - y));
+    await page.waitForFunction(([button,y]) => {
+      const label = document.createRange();
+      label.selectNodeContents(button);
+      const box = label.getBoundingClientRect();
+      return Math.abs((box.bottom + box.top) / 2 - y) < 3;
+    }, [await reject.elementHandle(),y]);
+    await settle(page);
+  };
+  await reject.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  const start = await read();
+  assert.ok(start.focused, JSON.stringify(start));
+  await wheelTo((start.railTop + start.railBottom) / 2);
+  const covered = await read();
+  assert.ok(covered.focused && covered.railHit && !covered.buttonHit &&
+    covered.labelTop > covered.railTop && covered.labelBottom < covered.railBottom, JSON.stringify(covered));
+  const posts = [];
+  const record = request => {
+    if (request.method() === 'POST') posts.push({url:request.url(), action:request.postDataJSON().action});
+  };
+  page.on('request',record);
+  try {
+    for (const key of ['Enter','Space']) {
+      await page.keyboard.press(key);
+      await settle(page);
+      assert.deepEqual(posts, []);
+      assert.deepEqual(await read(), covered);
+    }
+    await wheelTo(600);
+    const revealed = await read();
+    assert.ok(revealed.focused && revealed.buttonHit && revealed.labelBottom < revealed.railTop, JSON.stringify(revealed));
+    const response = page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'POST');
+    await page.keyboard.press('Enter');
+    assert.equal((await response).status(),303);
+    await page.waitForURL('**/review?notice=resolved');
+    assert.deepEqual(posts, [{url:endpoint, action:'reject'}]);
+    report('EXPRESSIVE', 'A covered focused decision preserves reading and only submits after being uncovered',
+      {covered,revealed,posts:posts.length});
+  } finally {
+    page.off('request',record);
+  }
+}
+
+module.exports = {
+  actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks, zoomedQueueChecks, coveredDecisionCheck,
+};

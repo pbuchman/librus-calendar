@@ -352,7 +352,7 @@ class WebTests(unittest.TestCase):
         self.assertIn('08.10.2026, 10:00', response.text)
         self.assertIn('08.10.2026, 11:00', response.text)
         self.assertIn('Częściowo wykonano', response.text)
-        self.assertIn('Czas: 15 s', response.text)
+        self.assertIn('<time datetime="PT15S">15 s</time>', response.text)
         self.assertIn('2 wiadomości, 1 zapisów', response.text)
         self.assertEqual(self.client.get('/api/status').json()['last_result'], 'partial')
 
@@ -418,14 +418,14 @@ class RealStoreIntegrationTests(unittest.TestCase):
         _, client, endpoint = self.review_backlog('ignored')
         self.assertNotIn(endpoint.rsplit('/', 1)[1], {p['id'] for p in client.get('/api/proposals').json()})
         page = client.get('/review')
-        self.assertIn('Decyzje <span class="count">1</span>', page.text)
+        self.assertIn('<span class="app-nav-count" aria-hidden="true">1</span>', page.text)
         self.assertIn(f'action="{endpoint}"', page.text)
         self.assertNotIn('Brak otwartych decyzji', page.text)
 
     def test_more_than_a_hundred_open_proposals_can_be_reached(self):
         _, client, endpoint = self.review_backlog('review')
         first = client.get('/review')
-        self.assertIn('Decyzje <span class="count">101</span>', first.text)
+        self.assertIn('<span class="app-nav-count" aria-hidden="true">101</span>', first.text)
         self.assertNotIn(f'action="{endpoint}"', first.text)
         self.assertIn('href="/review?offset=100"', first.text)
         second = client.get('/review?offset=100')

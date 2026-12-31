@@ -13,20 +13,34 @@
 {% set case = card.case %}
 {% set timing = case.current if p.kind == 'cancel' else p %}
 {% set identity = (p.title|title_text(p.due_at)) ~ ', ' ~ (timing|when) ~ ', pozycja ' ~ position %}
+{% set protected_note = p.kind == 'update' and case.current and case.current.description_blocked %}
+{% set blocked = p.blocked_offer or p.blocked_by_group_decision or protected_note %}
 <article class="proposal" data-proposal-id="{{ p.id }}" aria-label="{{ identity }}" {% if card %}id="{{ card.anchor }}" tabindex="-1"{% endif %}>
-  <div class="proposal-heading">
+  <div class="proposal-heading decision-focus">
     <div>
       {{ ui.status(case, p) }}
       <h2>{{ p.title|title_text(p.due_at) }}</h2>
+      <p class="decision-when">{{ timing|when }}</p>
       {% if p.optional %}<span class="status-tag">Opcjonalne przypomnienie</span>{% endif %}
     </div>
     <a id="details-{{ card.anchor }}-{{ case.id|row_id }}" href="{{ link('/actions', case.id, anchor='detail') }}"
        aria-label="Szczegóły sprawy, {{ identity }}">Szczegóły sprawy</a>
   </div>
-  {{ reason(case, 'Brak zapisanego uzasadnienia. Sprawdź źródła.') }}
-  {% if case.current or p.kind in ('update','cancel') or case.delivery == 'conflict' %}
-    {{ comparison(case, card.changes) }}
+  {% if not blocked and not p._stale %}
+    <p class="decision-context">
+      {% if p.kind == 'cancel' %}
+        Po potwierdzeniu odwołanie trafi do kolejki. Wpis pozostanie w kalendarzu do wykonania zmiany.
+      {% elif p.kind == 'update' %}
+        Po zatwierdzeniu zmiana istniejącego wpisu trafi do kolejki zapisu.
+      {% else %}
+        Po zatwierdzeniu nowy wpis trafi do kolejki zapisu.
+      {% endif %}
+    </p>
   {% endif %}
+  {% if case.current or p.kind in ('update','cancel') or case.delivery == 'conflict' %}
+    {{ comparison(case, card.changes, compact=true) }}
+  {% endif %}
+  {{ reason(case, 'Brak zapisanego uzasadnienia. Sprawdź źródła.') }}
   <details class="evidence">
     <summary aria-label="Źródła i cytaty ({{ case.sources|length }}), {{ identity }}">Źródła i cytaty ({{ case.sources|length }})</summary>
     {% for source in case.sources %}
@@ -49,8 +63,6 @@
     <input type="hidden" name="offset" value="{{ review_offset }}">
     {% if p.errors %}<p role="alert" class="error">Popraw zaznaczone pola. Decyzja nie została zapisana.
       Po opuszczeniu lub odświeżeniu strony zobaczysz dane propozycji bez swoich zmian.</p>{% endif %}
-    {% set protected_note = p.kind == 'update' and case.current and case.current.description_blocked %}
-    {% set blocked = p.blocked_offer or p.blocked_by_group_decision or protected_note %}
     {% if p.blocked_offer %}
       <p>Ta opcja zmienia skład istniejącej oferty i wymaga sprawdzenia całej oferty. Nie można zatwierdzić jej osobno.</p>
       <p><a id="blocked-{{ card.anchor }}-{{ p.blocked_offer_message_id|row_id }}" href="{{ link('/messages', p.blocked_offer_message_id, anchor='detail') }}">Otwórz pełną ofertę i wiadomość źródłową</a></p>
@@ -60,34 +72,34 @@
       {% if p.description %}<p>{{ p.description }}</p>{% endif %}
     {% elif protected_note %}
       <p>Możesz odrzucić propozycję bez zmiany wpisu.</p>
-    {% elif p.kind == 'cancel' %}
-      <p>Do chwili potwierdzenia odwołania wpis pozostaje w kalendarzu.</p>
-    {% else %}
-      {{ field('title', 'Tytuł', required=true) }}
-      {% if p.temporal_kind in ('deadline', 'reminder') %}
-        <input type="hidden" name="all_day" value="true">
-        <div class="form-grid">
-          {{ field('start', 'Dzień terminu', 'date', true) }}
-          {% if p.temporal_kind == 'deadline' %}{{ field('due_time', 'Godzina graniczna (opcjonalnie)', 'time') }}{% endif %}
-        </div>
-        {% if p.temporal_kind == 'deadline' %}
-        <label class="checkbox">{{ input('due_end', 'checkbox', value='true',
-          original='true' if p.original.due_end else 'false', checked=p.fields.due_end) }}
-          Do końca dnia (północ rozpoczynająca następny dzień)</label>
+    {% elif p.kind != 'cancel' %}
+      <div class="decision-fields">
+        {{ field('title', 'Tytuł', required=true) }}
+        {% if p.temporal_kind in ('deadline', 'reminder') %}
+          <input type="hidden" name="all_day" value="true">
+          <div class="form-grid">
+            {{ field('start', 'Dzień terminu', 'date', true) }}
+            {% if p.temporal_kind == 'deadline' %}{{ field('due_time', 'Godzina graniczna (opcjonalnie)', 'time') }}{% endif %}
+          </div>
+          {% if p.temporal_kind == 'deadline' %}
+          <label class="checkbox">{{ input('due_end', 'checkbox', value='true',
+            original='true' if p.original.due_end else 'false', checked=p.fields.due_end) }}
+            Do końca dnia (północ rozpoczynająca następny dzień)</label>
+          {% endif %}
+          <p class="hint">W kalendarzu będzie to wpis całodniowy.{% if p.temporal_kind == 'deadline' %} Godzina podaje, do kiedy trzeba zdążyć. Obowiązuje czas w Polsce.{% endif %}</p>
+        {% else %}
+          <label class="checkbox">{{ input('all_day', 'checkbox', value='true',
+            original='true' if p.original.all_day else 'false', checked=p.fields.all_day) }} Termin całodniowy</label>
+          <div class="form-grid">
+            {{ field('start', 'Początek', 'date', true) }}
+            {{ field('start_time', 'Godzina rozpoczęcia', 'time') }}
+            {{ field('end', 'Ostatni dzień (włącznie)', 'date') }}
+            {{ field('end_time', 'Godzina zakończenia', 'time') }}
+          </div>
+          <p class="hint">Czas w Polsce. Przy terminie całodniowym pomijamy godziny. Pozostaw oba pola końca puste, aby przyjąć jeden dzień lub 60 minut.</p>
+          {% if p.default_duration %}<p class="hint">Koniec oszacowano na godzinę po początku. Po zmianie początku przesunie się razem z nim.</p>{% endif %}
         {% endif %}
-        <p class="hint">W kalendarzu będzie to wpis całodniowy.{% if p.temporal_kind == 'deadline' %} Godzina podaje, do kiedy trzeba zdążyć. Obowiązuje czas w Polsce.{% endif %}</p>
-      {% else %}
-        <label class="checkbox">{{ input('all_day', 'checkbox', value='true',
-          original='true' if p.original.all_day else 'false', checked=p.fields.all_day) }} Termin całodniowy</label>
-        <div class="form-grid">
-          {{ field('start', 'Początek', 'date', true) }}
-          {{ field('start_time', 'Godzina rozpoczęcia', 'time') }}
-          {{ field('end', 'Ostatni dzień (włącznie)', 'date') }}
-          {{ field('end_time', 'Godzina zakończenia', 'time') }}
-        </div>
-        <p class="hint">Czas w Polsce. Przy terminie całodniowym pomijamy godziny. Pozostaw oba pola końca puste, aby przyjąć jeden dzień lub 60 minut.</p>
-        {% if p.default_duration %}<p class="hint">Koniec oszacowano na godzinę po początku. Po zmianie początku przesunie się razem z nim.</p>{% endif %}
-      {% endif %}
+      </div>
     {% endif %}
     {% if case.selected_review %}<p id="scope-{{ position }}">{{ offer_scope() }}</p>{% endif %}
     {% if has_evaluation %}{% include 'decline.html' %}{% endif %}
@@ -98,7 +110,8 @@
           <small data-unsaved hidden>To dane sprzed edycji. Zatwierdzenie uwzględni zmiany w formularzu.</small>
         {% endif %}
       </p>
-      <p class="decision-effect" id="effect-{{ position }}">{% if not blocked %}{{ decision_effect }} {% endif %}Panel nie wysyła odpowiedzi do szkoły.</p>
+      <p class="decision-school">Panel nie wysyła odpowiedzi do szkoły.</p>
+      {% if not blocked %}<p class="decision-effect" id="effect-{{ position }}">{{ decision_effect }}</p>{% endif %}
       {% set scope_id = 'scope-' ~ position if case.selected_review else none %}
       {% if not blocked %}
         {% set approve_label = {'cancel':'Potwierdź odwołanie', 'update':'Tak, zaktualizuj'}.get(p.kind, 'Tak, dodaj') %}

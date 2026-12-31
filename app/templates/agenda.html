@@ -1,22 +1,92 @@
 {% import 'material.html' as ui with context %}
 {% from 'activity_macros.html' import stat, timeline with context %}
+{% macro change_value(case, value) -%}
+  {%- if not value -%}
+    Brak danych
+  {%- elif not case.current -%}
+    {{ value|when }}
+  {%- else -%}
+    {%- set full = case.day != case.proposed_day -%}
+    {%- set old_start = case.current.start|wall_time -%}
+    {%- set new_start = case.proposed.start|wall_time -%}
+    {%- set short = not full and not case.current.all_day and not case.proposed.all_day and old_start != new_start -%}
+    {%- set old_time = old_start if short else case.current|when(full) -%}
+    {%- set new_time = new_start if short else case.proposed|when(full) -%}
+    {%- set old_title = case.current.title|title_text(case.current.due_at) -%}
+    {%- set new_title = case.proposed.title|title_text(case.proposed.due_at) -%}
+    {# Calendar adds this icon to ordinary events. Keep it in displayed titles. #}
+    {%- set same_title = old_title == new_title or
+        (case.current.title.startswith('[Librus] 📅 ') and old_title.removeprefix('📅 ') == new_title) -%}
+    {%- if not same_title -%}
+      {{ value.title|title_text(value.due_at) }}
+      {%- if old_time != new_time %} · {% endif -%}
+    {%- endif -%}
+    {%- if old_time != new_time -%}
+      {{ value.start|wall_time if short else value|when(full) }}
+    {%- endif -%}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro next_decision(priority) %}
+  {% set target = view.by_action[priority.action_ids[0]] %}
+  {% set is_group = priority.type == 'group' %}
+  {% set case = priority.case if not is_group else none %}
+  {% set title = priority.timing.title|title_text(priority.timing.due_at) %}
+  {% set date = day_heading(priority.deadline_day, now) %}
+  {% set change = case and (case.changes or case.kind == 'update') %}
+  {% set before = change_value(case, case.current) if change %}
+  {% set after = change_value(case, case.proposed) if change %}
+  <section class="priority" id="priority" aria-labelledby="priority-title">
+    <span class="priority-emblem">{{ ui.nav_icon('review') }}</span>
+    <div class="priority-body">
+      <p class="priority-label">{% if is_group %}Wybór terminu{% elif case.kind == 'cancel' %}Odwołanie do potwierdzenia{% elif case.kind == 'update' %}Zmiana do sprawdzenia{% else %}Nowa propozycja{% endif %}</p>
+      <p class="priority-deadline">
+        {% if is_group %}{{ 'Najbliższa opcja' if priority.group.members|length > 1 else 'Ostatnia dostępna opcja' }} · {% endif %}
+        <time datetime="{{ priority.deadline }}">{{ date.relative or (date.number ~ ' ' ~ date.month ~ ' ' ~ date.year) }} do <strong>{{ 'końca dnia' if priority.end_of_day else priority.deadline|wall_time }}</strong></time>
+      </p>
+      <h2 id="priority-title">{{ title }}</h2>
+      {% if is_group %}
+        {% if priority.previous_options_expired %}
+          <p class="priority-note">Wcześniejszy termin już minął. Oferta wciąż jest dostępna.</p>
+        {% elif priority.later_option %}
+          <p class="priority-note">Późniejsza opcja pozostanie dostępna po tym terminie.</p>
+        {% endif %}
+      {% elif case.kind == 'cancel' %}
+        <p class="priority-note">Wpis nadal istnieje w kalendarzu.</p>
+      {% elif before != after %}
+        <div class="priority-change">
+          <div class="priority-value"><span>W kalendarzu</span> <strong>{{ before }}</strong></div>
+          <span class="priority-arrow" aria-hidden="true">→</span>
+          <div class="priority-value"><span>Propozycja</span> <strong>{{ after }}</strong></div>
+        </div>
+      {% endif %}
+    </div>
+    <div class="priority-actions">
+      <a id="priority-open" class="button" data-decision="{{ target.id }}" href="{{ target.decision_url }}" aria-label="Otwórz decyzję, {{ title }}">Otwórz decyzję</a>
+      {% if review_count > 1 %}
+        <a id="priority-more" class="button priority-more" href="/review" aria-label="Jeszcze {{ review_count - 1 }} · Pokaż wszystkie decyzje">Jeszcze {{ review_count - 1 }}</a>
+      {% endif %}
+    </div>
+  </section>
+{% endmacro %}
+
 {% macro row(case, show_day=true) %}
   <li class="entry {{ 'continued' if not show_day }}" id="{{ case.id|row_id }}" data-action-id="{{ case.id }}" tabindex="-1">
     {% if case.day and show_day %}
       {% set date = day_heading(case.day, now) %}
-      <div class="date-rail">
-        <time datetime="{{ case.day }}"><b>{{ date.number }}</b> {{ date.month }} <span>{{ date.year }}</span></time>
+      <div class="agenda-day">
+        <strong class="agenda-day-label">{{ date.relative or date.weekday }}</strong>
+        <time datetime="{{ case.day }}">{{ date.number }} {{ date.month }} {{ date.year }}</time>
+      </div>
+    {% endif %}
+    {% if case.day %}
+      <div class="entry-time">
+        <time datetime="{{ case.start or case.due_at }}"><span aria-hidden="true">{{ case|when(false) }}</span><span class="visually-hidden">{{ case|when }}</span></time>
+        {% if case.ongoing %}<span class="ongoing">W trakcie</span>{% endif %}
       </div>
     {% endif %}
     <div class="entry-content">
-      <div class="entry-time">
-        {% if case.day %}
-          {% set date = day_heading(case.day, now) %}
-          {% if show_day %}<strong>{{ date.relative or date.weekday }}{% if date.relative %}, {{ date.weekday|lower }}{% endif %}</strong>{% endif %}
-          <time datetime="{{ case.start }}" aria-label="{{ case.start|human_date }}">{{ case|when(false) }}</time>
-          {% if case.ongoing %}<span class="ongoing">W trakcie</span>{% endif %}
-        {% else %}<span>Brak daty rozpoczęcia</span>{% endif %}
-      </div>
+      {% if not case.day %}<div class="entry-time">Brak daty rozpoczęcia</div>{% endif %}
       <h3><a id="open-{{ case.id|row_id }}" data-open-action="{{ case.id }}" href="{{ link('/actions', case.id, anchor='detail') }}"
           {% if case.source_hint %}aria-label="{{ case.title|title_text(case.due_at) }}, {{ case.source_hint }}"{% endif %}>{{ case.title|title_text(case.due_at) }}</a></h3>
       {% if case.source_hint %}<p class="hint">{{ case.source_hint }}</p>{% endif %}
@@ -25,13 +95,20 @@
       {% elif case.current and case.current.alarm_issue == 'calendar_zone_unverified' %}
         <p class="hint">Przypomnienie wymaga potwierdzenia strefy czasowej kalendarza.</p>
       {% endif %}
-      {% if case.current and case.proposed %}
+      {% if case.proposed and (case.current or case.kind == 'update') %}
+        {% set before = change_value(case, case.current) if case.changes or not case.current %}
+        {% set after = change_value(case, case.proposed) if case.changes or not case.current %}
         <p class="difference">{% if case.kind == 'cancel' %}Prośba o odwołanie. Wpis nadal istnieje.
-           {% else %}Propozycja zmiany <strong>{{ case.proposed|when }}</strong>
-           {% if 'title' in case.changes %}{{ case.proposed.title|title_text(case.proposed.due_at) }}{% endif %}{% endif %}</p>
+          {% elif before != after %}Propozycja zmiany <strong>{{ before }} → {{ after }}</strong>
+          {% else %}Propozycja zmiany <strong>{{ case.proposed|when }}</strong>{% endif %}</p>
+      {% endif %}
+      {% if case.offer_expired == 'option' %}
+        <p class="hint">Ten termin minął. Oferta wciąż jest dostępna.</p>
+      {% elif case.offer_expired == 'group' %}
+        <p class="hint">Oferta nie ma już dostępnych terminów.</p>
       {% endif %}
       <div class="entry-footer">
-        {{ ui.status(case) }}
+        {% if not case.offer_expired %}{{ ui.status(case) }}{% endif %}
         {% if case.decision_url %}
           {% set decision_text = 'Wybierz termin' if case.delivery == 'offer' else 'Otwórz decyzję' %}
           <a id="decide-{{ case.id|row_id }}" class="decision-link" data-decision="{{ case.id }}" href="{{ case.decision_url }}"
@@ -43,17 +120,22 @@
 {% endmacro %}
 <div class="workspace">
   <section aria-labelledby="agenda-title">
-    {% call ui.screen('collection', 'Historia terminów' if history else 'Najbliższe terminy',
+    {% call ui.screen('collection', 'Historia terminów' if history else 'Agenda',
         '/' if history else '/?history=1', 'Nadchodzące' if history else 'Historia terminów',
         'agenda-switch', title_id='agenda-title') %}
+    {% if not history %}
+      {% set today = day_heading(view.today, now) %}
+      <p class="agenda-today"><time datetime="{{ view.today }}">{{ today.weekday }}, {{ today.number }} {{ today.month }}</time></p>
+    {% endif %}
     {% if view.undated and not history %}
       <a id="jump-undated" class="undated-link" href="#undated">Do ustalenia ({{ view.undated|length }})</a>
     {% endif %}
+    {% if view.priority and not history %}{{ next_decision(view.priority) }}{% endif %}
     {% set entries = view.past if history else view.upcoming %}
     {% if entries %}
       <h2 class="visually-hidden">Terminy według daty</h2>
       <ol class="planner">
-        {% for case in entries %}{{ row(case, loop.changed(case.day, case.ongoing)) }}{% endfor %}
+        {% for case in entries %}{{ row(case, loop.changed(case.day)) }}{% endfor %}
       </ol>
     {% else %}
       <section class="empty">

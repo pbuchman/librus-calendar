@@ -141,6 +141,13 @@ def local(value):
         return None
 
 
+def short_success_time(live, attempt, now):
+    """Keep the date visible for older results and during incidents."""
+    success = local(live['last_ok'])
+    return (success is not None and success.date() == now.astimezone(WARSAW).date()
+            and not live['warnings'] and (not attempt or attempt['result'] == 'ok'))
+
+
 def wall_time(value):
     # Midnight must be explicit, including in digests and corrections.
     if isinstance(value, str) and len(value.strip()) == 10:

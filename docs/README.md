@@ -2,7 +2,7 @@
 
 **Rodzic ma móc zaplanować dzień na podstawie samego Google Calendar.** Kiedy szkoła doprecyzuje godzinę zbiórki albo poprosi o przyniesienie zgody, rodzic powinien zobaczyć skutek we właściwym dniu. Panel służy do sprawdzania źródeł, podejmowania decyzji i wyjaśniania braków.
 
-Aplikacja pobiera tekst bezpośrednio z Librusa. Uruchamiany co godzinę proces synchronizacji korzysta z jednej agendy w SQLite, jednego planera i jednego mechanizmu zapisu do powiązanego kalendarza. Gmail służy do obsługi alertów. **Ten przewodnik opisuje kod w bieżącej wersji repozytorium.** Wersję i stan działającej instancji sprawdza się osobno.
+Aplikacja pobiera tekst bezpośrednio z Librusa. Uruchamiany co godzinę proces synchronizacji korzysta z jednej agendy w SQLite, jednego planera i jednego mechanizmu zapisu do powiązanego kalendarza. Gmail służy do obsługi alertów. Panel otwiera Agendę z najpilniejszą decyzją. Źródła i stan synchronizacji mają własne sekcje. **Ten przewodnik opisuje kod w bieżącej wersji repozytorium.** Wersję i stan działającej instancji sprawdza się osobno.
 
 ## Pierwsze kroki
 
@@ -14,7 +14,7 @@ Aplikacja pobiera tekst bezpośrednio z Librusa. Uruchamiany co godzinę proces 
 
 | Gdy zmieniasz lub sprawdzasz | Tu utrzymujemy ustalenia |
 | --- | --- |
-| Jak dodać lub edytować ekran i sprawdzić jego zgodność | [Material 3](material.md) |
+| Jak dodać lub edytować ekran i sprawdzić jego zgodność | [Material 3 Expressive](material.md) |
 | Co widzi rodzic, kiedy pojawia się termin lub decyzja, jakie są wyjątki | [Produkt i scenariusze](product.md) |
 | Który moduł odpowiada za pobranie, planowanie, prywatność, zapis lub panel | [Architektura i przepływ danych](architecture.md) |
 | Jakie są pola, stany, warunki zapisu, reguły ponowień, zgodność danych i API | [Kontrakty techniczne](contracts.md) |

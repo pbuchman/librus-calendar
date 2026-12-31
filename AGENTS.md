@@ -11,7 +11,7 @@ W Codex przy pierwszym zleceniu w nowym czacie użyj `set_thread_title`. Polski 
 
 ## Zmiana widoku
 
-Przed edycją panelu lub lokalnej ewaluacji przeczytaj [przewodnik Material 3](docs/material.md). Znajdź właściciela w rejestrze, użyj wspólnych makr i uruchom testy spójności. Prototyp bez trasy wykonaj zgodnie z sekcją „Przykład bez trasy”.
+Przed edycją panelu lub lokalnej ewaluacji przeczytaj [przewodnik Material 3 Expressive](docs/material.md). Znajdź właściciela w rejestrze, użyj wspólnych makr i uruchom testy spójności. Zachowaj cztery sekcje panelu, wyróżnienie jednej najpilniejszej sprawy i osobną nawigację lokalnego podglądu. Porównaj wygląd i działanie na tych samych fikcyjnych danych. Prototyp bez trasy wykonaj zgodnie z sekcją „Przykład bez trasy”.
 
 ## Obowiązek aktualizacji dokumentacji
 

@@ -1,6 +1,111 @@
 // Exercise history traversal and responsive layout with the browser's real navigation stack.
 const assert = require('node:assert/strict');
 
+async function sectionNavigationChecks({page, get, visit, size, focusIs, report, evaluation = false}) {
+  const destinations = [
+    ['menu-agenda', '/', 'Agenda'],
+    ['menu-review', '/review', 'Decyzje'],
+    ['menu-sources', '/sources', 'Źródła'],
+    ['menu-state', '/activity', 'Stan'],
+  ];
+  const identify = async (section, destination, selectedTab) => {
+    const body = get('body');
+    assert.equal(await body.getAttribute('data-section'), section);
+    assert.equal(await body.getAttribute('data-destination'), destination);
+    assert.deepEqual(await get('.app-nav a').evaluateAll(links => links.map(link =>
+      [link.id, link.getAttribute('href'), link.querySelector('.app-nav-label').textContent.trim()])), destinations);
+    assert.deepEqual(await get('.app-nav [aria-current]').evaluateAll(links => links.map(link =>
+      [link.id, link.getAttribute('aria-current')])), [['menu-' + destination, 'location']]);
+    const children = await get('.app-tabs [aria-current]').evaluateAll(links => links.map(link =>
+      [link.id, link.getAttribute('aria-current')]));
+    assert.deepEqual(children, selectedTab ? [[selectedTab, 'page']] : []);
+  };
+  const press = async (id, destination) => {
+    const link = get('#' + id);
+    await link.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await focusIs(link);
+    assert.ok(await link.evaluate(el => el.matches(':focus-visible')));
+    await Promise.all([page.waitForURL(destination), page.keyboard.press('Enter')]);
+  };
+
+  await size(390, 844);
+  await visit('/');
+  await identify('agenda', 'agenda');
+  await press('menu-review', '**/review');
+  await identify('review', 'review');
+  await press('menu-sources', '**/sources');
+  await identify('sources', 'sources', 'tab-sources');
+  assert.deepEqual(await get('.app-tabs a').evaluateAll(links => links.map(el =>
+    [el.id, el.getAttribute('href'), el.textContent.trim()])),
+    [['tab-sources', '/sources', 'Źródła'], ['menu-messages', '/messages', 'Wiadomości']]);
+  await press('menu-messages', '**/messages');
+  await identify('messages', 'sources', 'menu-messages');
+  await page.goBack();
+  await focusIs(get('#menu-messages'));
+  await identify('sources', 'sources', 'tab-sources');
+  await page.goForward();
+  await identify('messages', 'sources', 'menu-messages');
+  if (!evaluation) {
+    await visit('/messages/audit-5#detail');
+    await focusIs(get('#detail'));
+    await identify('messages', 'sources', 'menu-messages');
+    const source = await get('#tab-sources').getAttribute('href');
+    assert.equal(source, '/sources');
+    await visit(source + '?kind=school_event');
+    const row = get('[data-source-row][href^="/sources/"]').first();
+    await row.click();
+    await identify('sources', 'sources', 'tab-sources');
+    await page.goBack();
+    await focusIs(row);
+    assert.equal(new URL(page.url()).searchParams.get('kind'), 'school_event');
+    await identify('sources', 'sources', 'tab-sources');
+    const action = get('.entry [data-open-action]').first();
+    await visit('/');
+    await action.click();
+    await identify('case', 'agenda');
+  }
+  await press('menu-state', '**/activity');
+  await identify('activity', 'state', 'menu-activity');
+  await press('menu-preview', '**/preview');
+  await identify('preview', 'state', 'menu-preview');
+  assert.equal(await get('form').count(), 0);
+  await page.goBack();
+  await focusIs(get('#menu-preview'));
+  await identify('activity', 'state', 'menu-activity');
+  assert.equal(await get('#menu-evaluation').count(), Number(evaluation));
+  if (evaluation) {
+    await press('menu-evaluation', '**/evaluation');
+    await identify('evaluation', 'state', 'menu-evaluation');
+    if (await get('main a[href="/evaluation/' + '3'.repeat(32) + '"]').count()) {
+      await visit('/evaluation/' + '3'.repeat(32));
+      await identify('evaluation', 'state', 'menu-evaluation');
+    }
+  }
+
+  await visit('/');
+  const footer = get('#back-to-top');
+  await footer.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await focusIs(footer);
+  const clearance = await footer.evaluate(link => {
+    const rail = document.querySelector('.app-nav');
+    const railBox = rail.getBoundingClientRect();
+    const box = link.getBoundingClientRect(), style = getComputedStyle(link);
+    const margin = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    return { position:getComputedStyle(rail).position, bottom:railBox.bottom, viewport:innerHeight,
+      gap:railBox.top - box.bottom - margin, margin, focus:link.matches(':focus-visible'),
+      clickable: link.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+  });
+  assert.equal(clearance.position, 'sticky');
+  assert.ok(clearance.bottom <= clearance.viewport && clearance.gap >= 0 &&
+    clearance.focus && clearance.margin >= 6 && clearance.clickable, JSON.stringify(clearance));
+  report('EXPRESSIVE', 'Keyboard and Back across the four destinations and their inner tabs, footer focus outside the rail',
+    {destinations:destinations.map(([, , label]) => label), evaluation, clearance});
+}
+
 async function navigationChecks({page, get, visit, size, focusIs, report}) {
   const errors = [];
   const settle = () => page.evaluate(() => new Promise(done =>
@@ -50,7 +155,7 @@ async function navigationChecks({page, get, visit, size, focusIs, report}) {
   }
 
   for (const [url, link, widths, height] of [
-    [message, decision, [897,896,897], 808],
+    [message, decision, [977,976,977], 808],
     ['/activity?metric=attempts#results', get('[data-run-row] a').first(), [1280,844,1280], 720]
   ]) {
     await size(widths[0],height);
@@ -94,7 +199,7 @@ async function navigationChecks({page, get, visit, size, focusIs, report}) {
       } else await top.tap();
       await settle();
       const result = await page.evaluate(() => ({
-        scroll:scrollY, menu:document.querySelector('.tabs').getBoundingClientRect().top,
+        scroll:scrollY, menu:document.querySelector('.app-nav').getBoundingClientRect().top,
         status:document.querySelector('#sync-summary').getBoundingClientRect().top
       }));
       report('UX03 46', 'One footer target returns to menu and data status', {method,...geometry,...result});
@@ -179,4 +284,4 @@ async function decisionReturnChecks({page, get, visit, size, focusIs, report}) {
   }
 }
 
-module.exports = {navigationChecks, decisionReturnChecks};
+module.exports = {navigationChecks, decisionReturnChecks, sectionNavigationChecks};

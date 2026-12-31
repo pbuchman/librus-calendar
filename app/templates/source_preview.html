@@ -1,42 +1,52 @@
 {% import 'material.html' as ui with context %}
+{% from 'case.html' import change_values with context %}
 {% call ui.screen('diagnostic', 'Podgląd agendy', '/review', 'Przejdź do decyzji', 'preview-decisions') %}
 {% set plan = agenda_preview %}
 <section class="paper preview">
-  <h2>Podgląd — bez zapisu do kalendarza</h2>
-  {% if not plan %}
-    <p>Nie ma jeszcze zapisanego podglądu. Najbliższe terminy znajdziesz w <a id="preview-agenda" href="/">agendzie</a>.</p>
-  {% elif plan.status != 'preview' %}
-    <p class="warning">Ostatnia próba podglądu nie powiodła się. Wcześniejszy wynik nie jest bieżącym podglądem.</p>
-    {% if plan.error_code %}<details><summary>Szczegóły próby</summary><p>{{ plan.error_code }}</p></details>{% endif %}
-  {% else %}
-    <p>Historyczny podgląd z {{ plan.created_at|human_date }} nie potwierdza obecnej aktualności danych.</p>
-    {% if plan.metadata.source_collection_at %}<p>Ostatnie pobranie źródeł {{ plan.metadata.source_collection_at|human_date }}</p>{% endif %}
-    {% if plan.payload.decision_reason %}<p>{{ plan.payload.decision_reason }}</p>{% endif %}
+  <div class="preview-summary">
+    <h2>Podgląd — bez zapisu do kalendarza</h2>
+    {% if not plan %}
+      <p>Nie ma jeszcze zapisanego podglądu. Najbliższe terminy znajdziesz w <a id="preview-agenda" href="/">agendzie</a>.</p>
+    {% elif plan.status != 'preview' %}
+      <p class="warning">Ostatnia próba podglądu nie powiodła się. Wcześniejszy wynik nie jest bieżącym podglądem.</p>
+      {% if plan.error_code %}<details><summary>Szczegóły próby</summary><p>{{ plan.error_code }}</p></details>{% endif %}
+    {% else %}
+      <p>Historyczny podgląd z {{ plan.created_at|human_date }} nie potwierdza obecnej aktualności danych.</p>
+      {% if plan.metadata.source_collection_at %}<p>Ostatnie pobranie źródeł {{ plan.metadata.source_collection_at|human_date }}</p>{% endif %}
+      {% if plan.payload.decision_reason %}<p>{{ plan.payload.decision_reason }}</p>{% endif %}
+    {% endif %}
+  </div>
+  {% if plan and plan.status == 'preview' %}
     {% for item in plan.planned_items %}
       <article class="planned">
         {% set label = {'create':'Proponowany nowy termin','update':'Proponowana zmiana','link':'Powiązano',
                         'ignore':'Pominięto','review':'Propozycja do oceny','cancel':'Proponowane odwołanie'}.get(item.change, 'Wynik') %}
-        <strong>{{ label }}{% if item.operation == 'review' and item.change != 'review' %} · do oceny{% endif %}</strong>
-        {% if item.change == 'cancel' %}
-          <p>Podgląd nie odwołał wydarzenia.</p>
-          {% if item.current %}
-            <p>{{ 'Wpis odwołany w ostatnim znanym stanie' if item.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }} z {{ item.current.observed_at|human_date }}</p>
-            <h3>{{ item.current.title|title_text }}</h3>
-            <p>{{ item.current|when }}</p>
-          {% else %}<p>Brak potwierdzonych danych wpisu do odwołania. Sprawdź tytuł i termin w Kalendarzu Google.</p>{% endif %}
-        {% else %}
-          {% if item.action.title %}<h3>{{ item.action.title|title_text }}</h3>{% endif %}
-          {% if item.action.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
-          {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
+        <header class="planned-heading">
+          <span class="status-tag" data-change="{{ item.change }}">{{ label }}{% if item.operation == 'review' and item.change != 'review' %} · do oceny{% endif %}</span>
+          {% if item.change == 'cancel' %}
+            <p>Podgląd nie odwołał wydarzenia.</p>
+            {% if item.current %}
+              <p>{{ 'Wpis odwołany w ostatnim znanym stanie' if item.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }} z {{ item.current.observed_at|human_date }}</p>
+              <h3>{{ item.current.title|title_text }}</h3>
+              <p>{{ item.current|when }}</p>
+            {% else %}<p>Brak potwierdzonych danych wpisu do odwołania. Sprawdź tytuł i termin w Kalendarzu Google.</p>{% endif %}
+          {% else %}
+            {% if item.action.title %}<h3>{{ item.action.title|title_text }}</h3>{% endif %}
+            {% if item.action.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
+            {% if item.action.start %}<p>{{ item.action|when }}</p>{% endif %}
+          {% endif %}
+        </header>
+        {% if item.changes %}
+          <div class="changes">
+            <h4>Proponowana zmiana wobec obecnego działania</h4>
+            {{ change_values(item.changes) }}
+          </div>
         {% endif %}
         {% if item.reason %}<p>{{ item.reason }}</p>{% endif %}
         {% if item.existing %}
           {% set shown = item.current if item.change == 'cancel' else item.action %}
           <a id="preview-case-{{ item.return_id }}" href="{{ link('/actions', item.existing.id, anchor='detail') }}"
              aria-label="Otwórz powiązaną sprawę, {{ shown.title|title_text if shown and shown.title else label }}, pozycja {{ loop.index }}">Otwórz powiązaną sprawę</a>
-        {% endif %}
-        {% if item.changes %}<h3>Proponowana zmiana wobec obecnego działania</h3>
-          {% for change in item.changes %}<p>{{ change.label }} {{ change.before }} → {{ change.after }}</p>{% endfor %}
         {% endif %}
         {% for source in item.sources if source %}
           <p><a id="preview-source-{{ item.return_id }}-{{ source.id|row_id }}" href="{{ link('/sources', source.id, anchor='detail') }}">{{ source.title or 'Źródło bez tytułu' }}</a></p>

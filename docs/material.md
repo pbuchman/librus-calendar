@@ -1,8 +1,17 @@
-# Material 3 w Szkolnym terminarzu
+# Material 3 Expressive w Szkolnym terminarzu
 
 [Mapa](README.md) · [Rejestr tras i stanów](material-inventory.md) · [Kontrolki](material-controls.md) · [Audyt](material-audit.md) · [Lokalna ewaluacja](material-viewer.md)
 
 Zacznij od [produktu](product.md) i [decyzji](decisions.md). FastAPI renderuje panel i prywatną zakładkę DEV. Lokalny serwer HTTP renderuje osobny podgląd ewaluacji. Oba używają Jinja i tego samego CSS. Podgląd nie przyjmuje decyzji rodzica. Okno zgody Google, selektor daty przeglądarki, odpowiedzi JSON, ilustracja tygodnia i treść wydarzenia w Calendar nie są ekranami aplikacji.
+
+## Mocny akcent
+
+Zacznij od czynności, którą trzeba odnaleźć na danym ekranie. Na Agendzie wyróżnia się najpilniejsza decyzja. W szczególe widać skutek i zmianę godzin. Przy porównywaniu wyników wyróżnij filtr lub różnicę, pozostawiając porównywanym wariantom równą wagę. Wyróżnienie łączy pozycję, kształt, typografię i kolor z konkretnym tekstem. [Badania nad Material 3 Expressive](https://design.google/library/expressive-material-design-google-research)
+
+- Użyj [wspólnej powłoki](../app/templates/inbox.html). Cztery linki `destination` z etykietami tworzą boczne menu na komputerze i dolny pasek na telefonie. `aria-current="location"` wskazuje główną sekcję. Makro `tab` nadaje aktywnej zakładce wewnętrznej `aria-current="page"`. Nie zamieniaj linków w kontrolki przełączane tylko skryptem.
+- [Agenda](../app/templates/agenda.html) korzysta z danych [odczytu terminarza](../app/agenda_view.py). Pilność dotyczy jednej sprawy. Przy kilku opcjach w jednej grupie liczy się najbliższa utrata możliwości wyboru. Po upływie tego terminu ponownie wyznacz priorytet z pozostałych opcji. Licznik „Decyzje” obejmuje cały zbiór, a „Jeszcze” pomija już wyróżnioną sprawę. Nie umieszczaj formularza na karcie skrótu.
+- Zachowaj porządek stron i adresy. „Wiadomości” są zakładką „Źródeł”. „Stan” otwiera „Aktywność” i udostępnia „Podgląd”, diagnostykę oraz zależnie od instalacji Google i ewaluację. Błędy synchronizacji i ostrzeżenia muszą być widoczne też poza „Stanem”. Lokalny podgląd zachowuje siedem własnych widoków.
+- Od 64 rem nawigacja zajmuje bok ekranu. Na węższych ekranach pozostaje przy dolnej krawędzi od wysokości 36 rem i szerokości kontenera 19 em. Przy mniejszej wysokości lub większej czcionce wraca pod nazwę aplikacji w treści strony. Przy powiększeniu sprawdź, czy pasek nie zasłania wybranego pola, jego błędu ani końca dokumentu. Na telefonie przetestuj również ostatnią kontrolkę po zmianie orientacji i powrocie z klawiaturą.
 
 ## Jak wybrać szablon
 
@@ -17,7 +26,7 @@ Przy edycji zacznij od właściciela i testu z rejestru. Zapisz przykład przed 
 | Zbadać dowody | `diagnostic` | Czas i zakres, wynik, wyjaśnienie braków, dane techniczne. [Podgląd](../app/templates/source_preview.html) nie zapisuje. |
 | Obejrzeć jeden obiekt | `detail` | Stan, dane główne, uzasadnienie i źródła. [Termin](../app/templates/case.html) ma powrót przed tytułem. |
 
-Po `kind, title` podaj razem `action_url, action_label`, opcjonalnie `action_id`. Tylko przejście do decyzji w szczególe otrzymuje `decision=dict(id=…, identity=…)`. `title_id` wiąże tytuł z sekcją, `count` oznacza liczbę decyzji, `total` łączną liczbę wyników. Opuść argumenty, których nie wymaga zadanie. Zakładki i filtry mają prawdziwy adres i `aria-current`. W panelu ikona nawigacji z `nav_icon` jest dekoracyjna, na wąskim ekranie pozostaje tekst. Nie dodawaj zewnętrznych fontów ani ikon.
+Po `kind, title` podaj razem `action_url, action_label`, opcjonalnie `action_id`. Tylko przejście do decyzji w szczególe otrzymuje `decision=dict(id=…, identity=…)`. `title_id` wiąże tytuł z sekcją, `count` oznacza liczbę decyzji, `total` łączną liczbę wyników. Opuść argumenty, których nie wymaga zadanie. Zakładki i filtry mają prawdziwy adres i `aria-current`. W panelu ikona nawigacji z `nav_icon` jest dekoracyjna. Etykieta tekstowa zawsze pozostaje widoczna. Nie dodawaj zewnętrznych fontów ani ikon.
 
 ## Przykład bez trasy
 
@@ -85,10 +94,10 @@ Dla `review` z rodzajem `update` lub `cancel` pokaż „Zmiana do sprawdzenia”
 
 Jedynym źródłem jest [style.css](../app/static/style.css). Wartości przed znacznikiem `/* Components */` są ładowane bez generowania. Domyślny motyw jest jasny. Systemowe `prefers-color-scheme: dark` zastępuje role na korzeniu. Wymuszone kolory używają systemowych granic i fokusu. Brak lokalnych przełączników i zapisu preferencji.
 
-- Tło i grupy używają `surface`, `surface-container` lub `surface-container-high` z `on-surface` i pomocniczym `on-surface-variant`. Przyciski łączą primary lub error z odpowiednim on-*. Wybrana zakładka i komunikaty mają pary kontenerowe. Sukces na success-container używa success. Granice pól używają outline, separatory outline-variant. Pasek marki łączy brand z on-brand. Własny znak SVG jest stały.
-- Przy 100% tekstu nagłówek ma 24–32 px, sekcja 20/28, wiersz 18/24, liczba dnia 28/32. Krój Avenir Next z przejściem do Segoe UI i systemowego. Tekst systemowy 16/24 i 14/20, etykiety półgrube 14/20, pomocnicze 13/18, kod monospace 14/20. Dokładne wagi i odstępy ustala arkusz. Nazwy i treść mogą zajmować kilka wierszy.
-- Siatka odstępów to 4, 8, 12, 16, 24 i 32 px w rem. Kształty mają promienie 8, 12, 20 px i pełne zaokrąglenie akcji. Powierzchnie pozostają płaskie. Fokus ma obrys 3 px i odstęp 3 px. Najechanie zmienia kolor w 140 ms, wciśnięcie dodaje wewnętrzny obrys. Ograniczony ruch wyłącza przejścia. Wyłączenie kontrolki zachowuje czytelny tekst i blokuje aktywację.
-- Przyciski i rozwinięcia mają co najmniej 44 px wysokości. Sprawdź cel 24 × 24 CSS px lub odstępy i wyjątki dla linków w tekście. Kontrast zwykłego tekstu co najmniej 4,5 do 1, istotnych obrysów 3 do 1. Do 68 rem menu przechodzi pod markę, do 56 rem szczegóły nad listę, do 45 rem menu ma trzy kolumny, do 34 rem formularz jedną. Tabele techniczne mają własny obszar przewijania. Oś czasu używa szerokości kontenera.
+- Tło używa `surface`, zgrupowane wpisy ról `surface-container`, a pierwszy plan `on-surface` i `on-surface-variant`. Proponowaną wartość wyróżnia para `secondary-container` i `on-secondary-container`, a licznik korzysta z `badge` i `on-badge`. Używaj odpowiadających sobie par tła i tekstu w obydwu motywach. Zachowaj granatowy znak i tekstową nazwę marki. Nie używaj koloru błędu jako jedynego wyróżnika pilności.
+- Przy zwykłym tekście główny nagłówek skaluje się od 32 do 44 px, godzina na karcie priorytetu ma 30 px, tytuł sekcji 22 px, a tytuł wiersza 17 px. Tekst podstawowy ma 16 lub 14 px. Nagłówki używają Avenir Next o grubości 700 z przejściem do kroju systemowego. Godziny i liczniki mają cyfry równej szerokości. Długie nazwy zawijają się.
+- Odstępy i promienie dobieraj z ról w arkuszu. Grupuj powiązane wiersze mniejszym odstępem. Zmiana koloru i kształtu akcji trwa 150 ms przy zwykłym ruchu. Przy `prefers-reduced-motion: reduce` stan ma zmienić się od razu. Akcja niedostępna nie reaguje na wciśnięcie.
+- Przyciski i rozwinięcia mają co najmniej 44 px wysokości. Sprawdź cel 24 × 24 CSS px lub odstępy i wyjątki dla linków w tekście. Kontrast zwykłego tekstu wynosi co najmniej 4,5 do 1, istotnych obrysów 3 do 1. Fokus ma obrys 3 px i odstęp 3 px. Zachowaj nawigację klawiaturą także w regionach tabel przewijanych przy dużym tekście.
 
 ## Odbiór
 

@@ -46,7 +46,7 @@ Dawne plany i powielone opisy podawały sprzeczne instrukcje. Utrzymuj jeden pol
 
 ### Wspólny interfejs Material 3 · 26.12.2026
 
-Osobne style panelu i lokalnej ewaluacji oraz ręcznie powielane kontrolki zastępujemy [wspólnymi rolami i makrami](material.md). Zachowujemy granatowy znak terminarza, polskie etykiety, adresy, natywne formularze i odrębne serwery. Współdzielenie dotyczy prezentacji. Prywatne dane i lokalny podgląd ewaluacji pozostają poza pakietem aplikacji.
+Osobne style panelu i lokalnej ewaluacji oraz ręcznie powielane kontrolki zastąpiły [wspólne role i makra](material.md). Granatowy znak terminarza, polskie etykiety, adresy stron, natywne formularze i odrębne serwery stanowią podstawę kolejnej zmiany wyglądu. Prywatne dane i lokalny podgląd ewaluacji pozostają poza pakietem aplikacji.
 
 ### Logowanie do Librusa · 29.12.2026
 
@@ -55,6 +55,12 @@ Przejściowy błąd pierwszego GET mógł opóźnić pobranie danych do kolejnej
 ### Odczyt ogłoszeń · 29.12.2026
 
 Pojedynczy błąd połączenia przy pobieraniu ogłoszeń mógł pozostawić całą listę niezweryfikowaną do następnej synchronizacji. Dlatego rozszerzamy [regułę ponowienia wybranych odczytów Librusa](contracts.md#źródła-i-checkpoint) na listę ogłoszeń. Ponowienie dotyczy tylko tego żądania. Pozostałe źródła i zapisy zachowują własne zasady.
+
+### Material 3 Expressive i pierwszeństwo decyzji · 31.12.2026
+
+Rodzic ma od razu zobaczyć, która możliwość wygaśnie najwcześniej. Agenda zastępuje sam licznik na ekranie startowym jedną wyróżnioną decyzją i odnośnikiem do pozostałych. O pierwszeństwie oferty decyduje jej najwcześniej wygasająca dostępna opcja. Pełna lista zachowuje swoją kolejność i liczy ofertę jako jedną decyzję.
+
+Wariant [„Mocny akcent”](material.md) obejmuje wszystkie widoki panelu i lokalną ewaluację. Cztery sekcje zastępują płaskie menu. Wiadomości są częścią Źródeł, a Aktywność, Podgląd, diagnostyka i dostępna ewaluacja DEV należą do Stanu. Interfejs dalej korzysta z FastAPI, Jinja i wspólnych zasobów. Oczekiwane zachowanie i sposób weryfikacji opisują [produkt](product.md#panel-na-telefonie-i-komputerze), [kontrakty](contracts.md#panel-podgląd-i-granice-danych) i [testy offline](testing.md).
 
 ## Znane rozbieżności i granice dowodu
 

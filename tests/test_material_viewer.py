@@ -209,6 +209,47 @@ class MaterialViewerTests(TestCase):
             shown = web.render(db, {"item": ids["source"]})
             self.assertIn('&lt;script&gt;to jest treść źródła&lt;/script&gt;', shown)
 
+    def test_filters_and_score_table_preserve_navigation_and_focus(self):
+        with viewer_fixture(), closing(web.connect(readonly=True)) as db:
+            for requested, revision in (({}, 2), ({"rev": "1"}, 1)):
+                with self.subTest(revision=revision):
+                    html = web.render(db, {"page": "assessment", **requested})
+                    self.assertIn('href="#main">Przejdź do treści</a>', html)
+                    self.assertIn('<main id="main" class="wrap" tabindex="-1">', html)
+                    navigation = html.split('aria-label="Wersja oceny">')[1].split('</nav>')[0]
+                    self.assertEqual(navigation.count('aria-current="page"'), 1)
+                    self.assertIn(f'href="?page=assessment&amp;rev={revision}" aria-current="page"', navigation)
+                    self.assertIn('aria-label="Zestawienie ocen" tabindex="0"', html)
+                    self.assertEqual(html.count('scope="col"'), 5)
+                    self.assertIn('<td>0</td>', html)
+                    self.assertIn('id="case-1" tabindex="-1"', html)
+
+            production = web.render(db, {"page": "production", "filter": "diff"})
+            self.assertIn('id="list" tabindex="-1"', production)
+            self.assertIn('<label data-active-filter>Stan wpisu', production)
+            self.assertIn('<option value="diff" selected>', production)
+
+    def test_stage9_distinguishes_zero_from_unknown_usage(self):
+        with viewer_fixture(), closing(web.connect(readonly=True)) as db:
+            original = stage9_review.stage9_view
+
+            def reported_usage(query):
+                view = original(query)
+                view['usage']['A'].update(input=0, usd=0, timeline=[dict(at=PUBLISHED, tokens=0)])
+                view['usage']['B'].update(input=None, usd=None, timeline=[dict(at=PUBLISHED, tokens=None)])
+                return view
+
+            with patch.object(stage9_review, 'stage9_view', reported_usage):
+                html = web.render(db, {"page": "stage9"})
+
+        self.assertIn('<strong>0</strong> tokenów wejścia', html)
+        self.assertIn('Brak danych o tokenach wejścia', html)
+        self.assertEqual(html.count('<progress max="100000" value="0"'), 1)
+        self.assertEqual(html.count('class="viewer-sparkline-missing"'), 1)
+        self.assertIn('brak danych o tokenach"', html)
+        self.assertIn('· 0 USD', html)
+        self.assertIn('Brak danych o koszcie', html)
+
     def test_error_routes_keep_http_status_and_escape_query(self):
         from http.client import HTTPConnection
         from http.server import ThreadingHTTPServer

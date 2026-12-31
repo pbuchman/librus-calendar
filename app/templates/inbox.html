@@ -1,3 +1,6 @@
+{% import 'material.html' as ui with context %}
+{% set destination = {'case': 'agenda', 'messages': 'sources', 'activity': 'state',
+                      'preview': 'state', 'evaluation': 'state'}.get(section, section) %}
 <!doctype html>
 <html lang="pl">
 <head>
@@ -12,10 +15,9 @@
   {% endif %}
   <script src="/static/agenda.js" defer integrity="{{ agenda_integrity }}"></script>
 </head>
-<body data-section="{{ section }}">
+<body class="app-layout" data-section="{{ section }}" data-destination="{{ destination }}">
 <a id="skip-to-content" class="skip" href="#main">Przejdź do treści</a>
-<header class="masthead" id="top" tabindex="-1">
-  <div class="wrap mast">
+<header class="app-header" id="top" tabindex="-1">
     <a id="site-home" href="/" class="brand" aria-label="Szkolny terminarz, strona główna">
       <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
         <path fill="#cce1ff" d="M4 8h32v22l-7 7H4z"/>
@@ -26,31 +28,28 @@
       Szkolny terminarz
     </a>
     {% if dev_mode %}<strong class="environment">DEV</strong>{% endif %}
-    {% from 'material.html' import nav_icon %}
-    <nav class="tabs" aria-label="Menu główne">
-    {% for key, path, title in [('agenda','/','Agenda'),('review','/review','Decyzje'),('activity','/activity','Aktywność'),
-                               ('messages','/messages','Wiadomości'),('sources','/sources','Źródła'),('preview','/preview','Podgląd')] %}
-      <a id="menu-{{ key }}" href="{{ path }}" {% if section == key or (section == 'case' and key == 'agenda') %}aria-current="page"{% endif %}>{{ nav_icon(key) }}{{ title }}{% if key == 'review' %} <span class="count">{{ review_count }}</span>{% endif %}</a>
-    {% endfor %}
-    {% if has_evaluation %}<a id="menu-evaluation" href="/evaluation" {% if section == 'evaluation' %}aria-current="page"{% endif %}>{{ nav_icon('evaluation') }}Ewaluacja</a>{% endif %}
-    </nav>
-  </div>
 </header>
-<div class="wrap">
-  <section aria-label="Stan usługi">
+<nav class="app-rail app-nav" aria-label="Menu główne">
+  {{ ui.destination('agenda', '/', 'Agenda', destination == 'agenda') }}
+  {{ ui.destination('review', '/review', 'Decyzje', destination == 'review', count=review_count) }}
+  {{ ui.destination('sources', '/sources', 'Źródła', destination == 'sources') }}
+  {{ ui.destination('state', '/activity', 'Stan', destination == 'state', icon='activity') }}
+</nav>
+<div class="app-main">
+  <section class="app-status" aria-label="Stan usługi">
   {% if demo_mode %}<p class="demo-banner">{{ demo_banner }}</p>{% endif %}
   <div class="service">
     {% include 'summary.html' %}
-    <details id="settings" class="settings" {% if google_calendar and (google_calendar.status in ('choose','preview') or notice in ('google_connected','google_failed','google_busy')) %}open{% endif %}>
-      <summary>Połączenie i diagnostyka</summary>
+    <details id="settings" class="settings" {% if settings_target or (google_calendar and (google_calendar.status in ('choose','preview') or notice in ('google_connected','google_failed','google_busy'))) %}open{% endif %}>
+      <summary>Sterowanie</summary>
       <div class="service-panel">
         {% if section != 'preview' %}
         {% from 'controls.html' import button %}
         <div class="controls">
-          <section id="sync-control">
+          <section id="sync-control" tabindex="-1">
             <h2>Sprawdzanie danych</h2>
             <p>{{ 'Co pełną godzinę' if sync_minute == 0 else 'Co godzinę o :' ~ ('%02d'|format(sync_minute)) }}</p>
-            <p>Planowana próba <strong>{{ live.next_planned|human_date }}</strong></p>
+            <p>Planowana próba <strong id="next-planned">{{ live.next_planned|human_date }}</strong></p>
             <p>Pobieranie danych <strong>{{ {'disabled':'wyłączone', 'enabled':'włączone', 'unknown':'brak potwierdzenia ustawienia'}[live.freshness.fetch] }}</strong></p>
             <form action="/sync" method="post">
               <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -73,20 +72,27 @@
           </section>
         </div>
         {% if google_calendar %}{% include 'google_calendar_panel.html' %}{% endif %}
+        {% else %}
+          <p>Planowana próba <strong id="next-planned">{{ live.next_planned|human_date }}</strong></p>
+          <p><a id="settings-controls" class="switch" href="/activity?settings=sync#sync-control">Przejdź do sterowania synchronizacją</a></p>
         {% endif %}
-        <div class="technical">
+        <section id="diagnostics" class="technical" tabindex="-1" aria-label="Diagnostyka">
           <section class="service-data" aria-label="Stan synchronizacji">
             <h2>Stan synchronizacji</h2>
+            <p class="muted">Dane techniczne z <time datetime="{{ live.at }}">{{ live.at|human_date }}</time></p>
             <p>Ostatni pełny sukces <strong>{{ live.last_ok|human_date }}</strong></p>
-            <p>Ostatnia próba <strong>{{ (attempt.started_at if attempt else none)|human_date }}</strong></p>
-            {% if attempt %}<p>{{ result_labels.get(attempt.result, 'Brak wyniku') }}
-              {% if attempt.duration_seconds is number %} <span>Czas: {{ attempt.duration_seconds|round|int }} s</span>{% endif %}</p>{% endif %}
+            <p>Ostatnia próba <strong id="diagnostic-attempt-at">{{ (attempt.started_at if attempt else none)|human_date }}</strong></p>
+            {% if attempt %}<p id="diagnostic-attempt-result">{{ result_labels.get(attempt.result, 'Brak wyniku') }}</p>{% endif %}
+            {% set seconds = attempt.duration_seconds|round|int if attempt and attempt.duration_seconds is number else none %}
+            <p id="attempt-duration"{% if seconds is none %} hidden{% endif %}>Czas trwania ostatniej próby
+              <time{% if seconds is not none %} datetime="PT{{ seconds }}S"{% endif %}>{% if seconds is not none %}{{ seconds }} s{% endif %}</time>
+            </p>
             <p>W kolejce {{ status.messages_pending|default(0) }} wiadomości, {{ status.operations_pending|default(0) }} zapisów</p>
             <p><a id="settings-history" href="/activity">Historia i pokrycie danych</a></p>
-            {% if attempt and attempt.error_code %}<p class="error">{{ attempt.error_code }}</p>{% endif %}
+            {% if attempt and attempt.error_code %}<p id="diagnostic-attempt-error" class="error">{{ attempt.error_code }}</p>{% endif %}
           </section>
           {% include 'diagnostics.html' %}
-        </div>
+        </section>
       </div>
     </details>
   </div>
@@ -96,6 +102,22 @@
   {% endif %}
   </section>
   <main id="main" tabindex="-1">
+    {% if destination == 'sources' %}
+      <nav class="app-tabs" aria-label="Materiały szkoły">
+        {{ ui.tab('tab-sources', '/sources', 'Źródła', section == 'sources') }}
+        {{ ui.tab('menu-messages', '/messages', 'Wiadomości', section == 'messages') }}
+      </nav>
+    {% elif destination == 'state' %}
+      <nav class="app-tabs" aria-label="Stan usługi">
+        {{ ui.tab('menu-activity', '/activity', 'Aktywność', section == 'activity' and settings_target not in ('google', 'diagnostics')) }}
+        {{ ui.tab('menu-preview', '/preview', 'Podgląd', section == 'preview') }}
+        {% if has_google_calendar %}
+          {{ ui.tab('menu-google', '/activity?settings=google#google-calendar', 'Kalendarz Google', settings_target == 'google') }}
+        {% endif %}
+        {{ ui.tab('menu-diagnostics', '/activity?settings=diagnostics#diagnostics', 'Diagnostyka', settings_target == 'diagnostics') }}
+        {% if has_evaluation %}{{ ui.tab('menu-evaluation', '/evaluation', 'Ewaluacja', section == 'evaluation') }}{% endif %}
+      </nav>
+    {% endif %}
     {% if section == 'agenda' %}{% include 'agenda.html' %}
     {% elif section == 'case' %}{% include 'case.html' %}
     {% elif section == 'review' %}{% include 'decisions.html' %}

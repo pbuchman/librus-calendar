@@ -137,7 +137,9 @@ async function panelReturnChecks({scenario, page, get, visit, size, report, exam
     await check('case to agenda', detail, '[data-return-row]');
     await check('case decision', await hrefFrom('/review', '.proposal-heading a[href^="/actions/"]'), '#detail [data-decision]');
     await check('brand', '/sources?kind=message', '.brand');
-    await check('main menu', '/messages/audit-5#detail', '.tabs a[href="/review"]');
+    await check('main menu', '/messages/audit-5#detail', '#menu-review');
+    await check('sources tab', '/messages/audit-5#detail', '#tab-sources');
+    await check('state tab', '/preview', '#menu-activity');
     await check('skip to content', '/', '.skip');
     await check('jump to undated', '/', '.undated-link');
     await check('jump to top', '/#main', 'footer a');
@@ -170,7 +172,7 @@ async function panelReturnChecks({scenario, page, get, visit, size, report, exam
     }
     await check('decisions to agenda', decision, '.switch');
     await check('proposal detail', '/review', '.proposal-heading a[href^="/actions/"]');
-    await check('proposal evidence', '/review', '.proposal details [data-open-source]', {expand:'.proposal details.evidence summary'});
+    await check('proposal evidence', '/review', '.proposal .evidence [data-open-source]', {expand:'.proposal .evidence > summary'});
     await check('offer message', '/review', '.offer-group a');
     await check('agenda issues', 'sample:issues', '.digest a[href$="#issues"]');
     await check('issue detail', 'sample:conflict', '#issues a');

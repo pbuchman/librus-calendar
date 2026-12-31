@@ -191,6 +191,13 @@ nadal sprawdza stan usługi i rozlicza zapisy. Zobacz
   Zamkniętą grupę i minimalny zakres decyzji zachowuje retencja. Aktywny schemat
   Calendar opisuje nowe wzajemnie wykluczające się terminy jako jedno przypomnienie
   o wyborze, bez rezerwowania któregokolwiek.
+- `decision_cutoff` wyznacza wyłączną granicę czasu decyzji. Obowiązuje `due_at`,
+  początek terminu godzinowego albo początek następnego dnia warszawskiego
+  przy terminie całodniowym bez godziny granicznej. Dla odwołania panel bierze
+  czas nadal aktywnego wydarzenia wskazanego przez propozycję. `decision_open`
+  wymaga, aby bieżąca chwila była wcześniejsza od granicy. Wygaśnięcie wpływa
+  na kolejne odczyty bez zapisu odrzucenia. Pozycja bez ważnej granicy czasu
+  może pozostać sprawą do ustalenia.
 
 Reguły wykonawcze są w [core.py](../app/core.py), [runtime_contract.py](../app/runtime_contract.py),
 [reminder_schedule.py](../app/reminder_schedule.py) i [offer_groups.py](../app/offer_groups.py).
@@ -272,6 +279,14 @@ Zobacz [testy konfliktów](../tests/test_calendar_edits.py),
   rozróżniają ostatni plan aktywny i ostatnią próbę podglądu. Późniejszy błąd
   podglądu zasłania starszy sukces. `/api/source-previews` zwraca historyczne
   rekordy `legacy-source-planner` bez uprawnień do zapisu.
+- `GET /` wyróżnia kartę o najwcześniejszej granicy czasu wśród kart dostępnych
+  w `/review`. Granica otwartej oferty to minimum z opcji nadal dostępnych
+  w chwili odczytu. Przy remisie pierwszeństwo ma wcześniejsza pozycja w pełnej
+  kolejce. Wyróżnienie korzysta z kolejki bez zmiany jej sortowania. Licznik
+  obejmuje każdą kartę raz, a liczba przy **Jeszcze** pomija kartę wyróżnioną.
+  Lista problemów `issues` i luki źródłowe mają własne komunikaty. Odnośnik karty
+  prowadzi do `/review` z przesunięciem strony w `offset`, gdy jest potrzebne,
+  oraz z kotwicą tej karty.
 - `POST /proposals/{proposal_id}` sprawdza `expected_revision` i przyjmuje
   `approve`, `reject` albo `confirm_cancel`. Panel mapuje odrzucenie na
   `ignore`. AppStore ponownie waliduje warunki wykonania. Do edycji służą tytuł, opis,

@@ -1,5 +1,8 @@
-"""Explicit synthetic configuration shared by offline tests."""
+"""Synthetic configuration and helpers shared by offline tests."""
 from dataclasses import replace
+import re
+from xml.etree import ElementTree
+
 from app.config import AppConfig
 from legacy_codex_runtime import event_fingerprint as _fingerprint, external_attendees as _attendees
 
@@ -24,6 +27,18 @@ def event_fingerprint(event):
 
 def external_attendees(event):
     return _attendees(event, owner_email=TEST_CONFIG.calendar_owner)
+
+
+def calendar_comparison_rows(html):
+    """Return labels and displayed values in the order shown in the Calendar comparison."""
+    comparison = re.search(r'<dl class="comparison-values">.*?</dl>', html, re.DOTALL)
+    if comparison is None:
+        return []
+    rows = []
+    for row in ElementTree.fromstring(comparison.group()):
+        values = ''.join(row.find('dd').itertext())
+        rows.append((row.findtext('dt'), ' '.join(values.split())))
+    return rows
 
 
 from legacy_codex_runtime import CodexRuntime as _Runtime

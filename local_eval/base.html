@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="material-viewer">
+<a id="skip-to-content" class="skip" href="#main">Przejdź do treści</a>
 <header class="masthead">
   <div class="wrap mast">
     <strong class="brand">Librus / lokalnie</strong>
@@ -19,7 +20,7 @@
     {% endif %}
   </div>
 </header>
-<main class="wrap">
+<main id="main" class="wrap" tabindex="-1">
   {% if pin is defined %}
   <p class="viewer-meta"><small>Zamrożono {{ stamp(pin.data.cutoff) }} · źródła <code title="{{ pin.id }}">{{ pin.id[:12] }}</code></small></p>
   {% endif %}

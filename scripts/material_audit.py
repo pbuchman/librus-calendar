@@ -49,8 +49,8 @@ def fixtures(scratch):
                     message_url = '/messages/demo-trip#detail'
                     get('message-detail', message_url, '#detail', return_to='/messages')
                     get('offer-details', '/messages/demo-training-choice#detail', '#detail', return_to='/messages')
-                    get('sources', '/sources', '#menu-sources[aria-current]')
-                    get('sources-filtered', '/sources?kind=school_event', '#menu-sources[aria-current]')
+                    get('sources', '/sources', '#tab-sources[aria-current=page]')
+                    get('sources-filtered', '/sources?kind=school_event', '#tab-sources[aria-current=page]')
                     action = client.get(message_url).context['view']['by_message']['demo-trip']
                     source = client.get('/sources').context['view']['source_by_id'][action]
                     get('source-detail', f'/sources/{action}#detail', '#detail', return_to='/sources')
@@ -77,7 +77,7 @@ def fixtures(scratch):
                     get('review-empty', '/review', '.decisions .empty')
                     get('preview-empty', '/preview', '#menu-preview[aria-current]')
                     get('inbox-empty', '/messages', '#menu-messages[aria-current]')
-                    get('sources-empty', '/sources', '#menu-sources[aria-current]')
+                    get('sources-empty', '/sources', '#tab-sources[aria-current=page]')
                 elif seed == 'failure':
                     get('activity-failure', '/activity', '#menu-activity[aria-current]')
                     get('review-recovery', '/review', '.proposal')

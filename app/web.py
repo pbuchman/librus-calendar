@@ -452,6 +452,7 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
         return dict(now=now, status=status, sync_minute=sync_minute, live=live, attempt=attempt,
                     sync_effect=sync_effect, decision_effect=decision_effect,
                     write_mode='Wstrzymany' if paused else 'Automatyczny',
+                    short_success_time=panel.short_success_time(live, attempt, now),
                     preview_diagnostics=bool(latest and latest[0]))
 
     def page(request, section='agenda', *, selected=None, extra=None, review_offset=0,
@@ -524,7 +525,13 @@ def create_app(store=None, sync_request=None, *, config=None, owner=None, hosts=
             context.update(has_evaluation=True, decline_reasons=REASONS)
         elif section == 'evaluation':
             raise HTTPException(404, 'Widok niedostępny.')
-        if section != 'preview' and google_integration is not None and request.state.serve_authority == google_integration.host:
+        has_google_calendar = google_integration is not None and request.state.serve_authority == google_integration.host
+        context['has_google_calendar'] = has_google_calendar
+        if section == 'activity':
+            settings_target = query.get('settings')
+            if settings_target in ('sync', 'diagnostics') or (settings_target == 'google' and has_google_calendar):
+                context['settings_target'] = settings_target
+        if section != 'preview' and has_google_calendar:
             try:
                 connection = google_integration.panel(owner, request.cookies.get(google_integration.session_cookie))
             except GoogleOAuthError:

@@ -1,6 +1,7 @@
 // Audit the production templates and assets with synthetic responses only.
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {materialMotion} = require('./material_motion_checks.cjs');
 const [scratch, output, playwright, axeModule, executablePath, revision, mode, ...only] = process.argv.slice(2);
 const { chromium } = require(playwright);
 const axe = require(axeModule);
@@ -38,9 +39,13 @@ function measurements(viewport) {
     return box.width > 0 && box.height > 0 && el.checkVisibility({ visibilityProperty: true });
   };
   const label = el => (el.getAttribute('aria-label') || el.innerText || el.getAttribute('name') || '').trim().slice(0, 100);
+  const rail = document.querySelector('.app-nav');
+  const railStyle = rail && getComputedStyle(rail);
+  const bottomOverlay = railStyle?.position === 'sticky' && railStyle.insetBlockEnd !== 'auto';
   function fullyVisible(el) {
     const box = el.getBoundingClientRect();
     let [top, right, bottom, left] = [0, viewport.width, viewport.height, 0];
+    if (bottomOverlay && !rail.contains(el)) bottom = Math.min(bottom, rail.getBoundingClientRect().top);
     for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       const css = getComputedStyle(parent);
       if (css.overflowX === 'visible' && css.overflowY === 'visible') continue;
@@ -127,7 +132,8 @@ async function runProfile(browser, profile, fixtures, staticFiles) {
       return route.abort();
     });
     const page = await context.newPage();
-    page.setDefaultTimeout(15000);
+    // Six simultaneous Chrome profiles can spend most of a step waiting for a full-page capture.
+    page.setDefaultTimeout(90000);
     for (const fixture of fixtures) {
       current = fixture;
       const appDocument = fixture.contentType.startsWith('text/html');
@@ -162,6 +168,9 @@ async function runProfile(browser, profile, fixtures, staticFiles) {
         }
         await page.screenshot({ path: path.join(folder, fixture.name + '.png'), fullPage: true, animations: 'disabled' });
         await fs.writeFile(path.join(folder, fixture.name + '.aria.yml'), await page.locator('body').ariaSnapshot(), 'utf8');
+        if (fixture.name === 'settings' && name !== 'narrow-text200') {
+          result.motion = await materialMotion(page, page.locator('#sync-control button'));
+        }
       } catch (error) {
         result.error = String(error);
         process.stderr.write(`${slug}/${fixture.name}: ${error}\n`);

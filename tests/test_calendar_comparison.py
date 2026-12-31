@@ -11,7 +11,7 @@ from app.core import AppStore
 from app.web import create_app
 from test_core import NOW, message, proposal
 from test_review_forms import ProposalInputs
-from test_support import TEST_CONFIG, event_fingerprint
+from test_support import TEST_CONFIG, calendar_comparison_rows, event_fingerprint
 
 
 class CalendarComparisonTests(unittest.TestCase):
@@ -53,17 +53,18 @@ class CalendarComparisonTests(unittest.TestCase):
                     self.assertNotIn('librus-calendar:', page)
                     self.assertNotIn('Synchronizacja rozpoczęta', page)
                     self.assertNotIn('Źródło: Librus,', page)
+                    rows = dict(calendar_comparison_rows(page))
                     if description == 'Zbiórka':
-                        self.assertNotIn('<strong>Opis</strong>', page)
+                        self.assertNotIn('Opis', rows)
                     else:
-                        self.assertIn('<strong>Opis</strong> Zbiórka → ' + (description or 'brak'), page)
+                        self.assertEqual(rows.get('Opis'), 'Zbiórka → ' + (description or 'brak'))
 
     def test_expired_description_is_distinct_from_empty(self):
         from app.data_admin import prune_state
 
         self.prepare(needs_review=True, description='Druga brama', original_description='')
         for page in self.pages():
-            self.assertIn('<strong>Opis</strong> brak → Druga brama', page)
+            self.assertEqual(dict(calendar_comparison_rows(page)).get('Opis'), 'brak → Druga brama')
 
         self.prepare(needs_review=True, description='Druga brama')
         with self.store.db:
@@ -72,8 +73,9 @@ class CalendarComparisonTests(unittest.TestCase):
         self.assertTrue(self.store.list_events()[0]['snapshot']['_content_pruned'])
         for page in self.pages():
             self.assertIn('Opis pozostanie bez zmian', page)
-            self.assertNotIn('<strong>Opis</strong>', page)
-            self.assertNotIn('→ Druga brama', page)
+            rows = dict(calendar_comparison_rows(page))
+            self.assertNotIn('Opis', rows)
+            self.assertFalse(any('→ Druga brama' in change for change in rows.values()))
             self.assertNotIn('Zbiórka', page)
             self.assertNotIn('librus-calendar:', page)
 
@@ -89,7 +91,7 @@ class CalendarComparisonTests(unittest.TestCase):
             status='review', error='manual_edit_conflict', event_id='school-trip',
             snapshot=edited, fingerprint=event_fingerprint(edited)))
         for page in self.pages():
-            self.assertIn('Spotkanie przy wejściu → Druga brama', page)
+            self.assertIn('Spotkanie przy wejściu → Druga brama', dict(calendar_comparison_rows(page))['Opis'])
             self.assertNotIn('Źródło: Librus,', page)
             self.assertNotIn('Synchronizacja rozpoczęta', page)
             self.assertNotIn('calendar:', page)
@@ -98,8 +100,9 @@ class CalendarComparisonTests(unittest.TestCase):
         prune_state(self.store, current=NOW, apply=True)
         for page in self.pages():
             self.assertIn('Zapis jest zablokowany', page)
-            self.assertNotIn('<strong>Opis</strong>', page)
-            self.assertNotIn('→ Druga brama', page)
+            self.assertEqual(calendar_comparison_rows(page), [])
+            self.assertIn('class="comparison-records"', page)
+            self.assertNotIn('class="calendar-snapshot"', page)
             self.assertNotIn('Spotkanie przy wejściu', page)
 
     def test_manual_change_is_visible_and_bound_to_update_and_cancel(self):

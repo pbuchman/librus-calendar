@@ -7,7 +7,7 @@ import json
 
 from .agenda_incremental import source_version
 from .core import (PREPARED_DESCRIPTION, WARSAW, as_datetime, calendar_content_expired,
-                   calendar_description, calendar_point, decision_open, digest)
+                   calendar_description, calendar_point, decision_cutoff, digest)
 from .runtime_contract import ends_day
 from .source_store import source_identity
 
@@ -221,6 +221,20 @@ def _card(kind, key, aids, **data):
     return dict(type=kind, id=key, action_ids=aids, anchor='decision-' + kind + '-' + digest(key)[:24], **data)
 
 
+def _priority(decisions):
+    # min keeps the first card on ties, preserving the existing review queue.
+    card = min(decisions, key=lambda entry: entry['cutoff'], default=None)
+    if card is None:
+        return None
+    cutoff = card['cutoff'].astimezone(WARSAW)
+    timing = card['timing']
+    start = _instant(timing.get('start'))
+    start_day = start.astimezone(WARSAW).date() if start else cutoff.date()
+    end_of_day = timing.get('all_day') and ends_day(start_day, cutoff)
+    day = start_day if end_of_day else cutoff.date()
+    return dict(card, deadline=cutoff.isoformat(), deadline_day=day.isoformat(), end_of_day=end_of_day)
+
+
 def decision_target(view: dict, action_id: str, page_size: int) -> tuple[int, str] | None:
     index = view['positions'].get(action_id)
     if index is None:
@@ -358,6 +372,7 @@ def _project(store, at):
             computed_end = None
         changes = [k for k in ('title', 'start', 'end', 'due_at', 'all_day')
                    if current and proposed and proposed.get(k) != current.get(k)]
+        proposed_day = _timing(proposed, at)['day'] if changes else None
         decision = choices.get(aid) or intents.get(pid) or _decision(item)
         if group and group['status'] == 'rejected':
             decision = 'reject_group'
@@ -372,7 +387,7 @@ def _project(store, at):
                     title=display.get('title') or item.get('title') or 'Termin do ustalenia',
                     start=display.get('start'), end=computed_end, due_at=display.get('due_at'),
                     all_day=display.get('all_day'), kind=item.get('kind'), current=current, proposed=proposed,
-                    delivery=delivery, changes=changes, decision=decision, sources=materials,
+                    delivery=delivery, changes=changes, proposed_day=proposed_day, decision=decision, sources=materials,
                     evidence=[src['quote'] for src in materials if src.get('quote')],
                     reason=reasons.get(pid) or item.get('review_reason'), status=item['status'],
                     group_id=group['id'] if group else None,
@@ -405,9 +420,17 @@ def _project(store, at):
                 issues.append(by_action[aid])
             continue
         eligible = [member for member in group['members'] if member['id'] in owners and member['eligible']]
+        expired = [member for member in group['members'] if member['ineligible_reason'] == 'past']
+        for member in expired:
+            if member['id'] in owners:
+                by_action[owners[member['id']]]['offer_expired'] = 'option' if eligible else 'group'
         if eligible:
+            cutoffs = [(decision_cutoff(member), member) for member in eligible]
+            cutoff, option = min(cutoffs, key=lambda entry: entry[0])
             decisions.append(_card('group', group['id'], [owners[m['id']] for m in eligible],
-                                   group=dict(group, members=eligible), created_at=group['created_at']))
+                                   group=dict(group, members=eligible), created_at=group['created_at'],
+                                   cutoff=cutoff, timing=option, previous_options_expired=bool(expired),
+                                   later_option=any(value > cutoff for value, _ in cutoffs)))
     for aid, case in by_action.items():
         pid = case['proposal_id']
         item = proposals.get(pid)
@@ -427,12 +450,13 @@ def _project(store, at):
             target = case['current'] or {}
             timing = target if (target.get('event_id') == item.get('event_id')
                                 and target.get('state') == 'active') else {}
-        if not decision_open(timing, at):
+        cutoff = decision_cutoff(timing)
+        if cutoff is None or at >= cutoff:
             if not _instant(timing.get('due_at') or timing.get('start')):
                 issues.append(case)
             continue
         decisions.append(_card('proposal', pid, [aid], proposal=review, case=case, created_at=item['created_at'],
-                               selected_for_offer=bool(group)))
+                               cutoff=cutoff, timing=timing, selected_for_offer=bool(group)))
     decisions.sort(key=lambda c: c['id'])
     decisions.sort(key=lambda c: _instant(c['created_at']) or at, reverse=True)
     positions = {aid: index for index, card in enumerate(decisions) for aid in card['action_ids']}
@@ -440,8 +464,8 @@ def _project(store, at):
     past.sort(key=lambda c: (c['instant'] or datetime.min.replace(tzinfo=timezone.utc), c['id']), reverse=True)
     undated.sort(key=lambda c: c['id'])
     ordered = sorted(sources.values(), key=_source_order)
-    return dict(upcoming=upcoming, past=past, undated=undated, issues=issues,
-                decisions=decisions, positions=positions, by_action=by_action,
+    return dict(today=at.astimezone(WARSAW).date().isoformat(), upcoming=upcoming, past=past, undated=undated, issues=issues,
+                decisions=decisions, priority=_priority(decisions), positions=positions, by_action=by_action,
                 by_source={s['id']: s['action_ids'] for s in ordered}, by_message=by_message,
                 by_event={case['event_id']: case['id'] for case in by_action.values() if case['event_id']},
                 by_proposal=owners, sources=ordered, source_by_id=sources, groups=groups,

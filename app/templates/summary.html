@@ -1,6 +1,7 @@
 <section id="sync-summary" class="sync-summary" data-as-of="{{ live.at }}" data-coverage="{{ live.coverage }}"
          data-writes-paused="{{ 'true' if status.writes_paused else 'false' }}" data-write-mode="{{ write_mode }}"
          data-sync-effect="{{ sync_effect }}" data-decision-effect="{{ decision_effect }}"
+         data-next-planned="{{ live.next_planned|human_date }}"
          aria-label="Aktualność danych">
   <div class="freshness">
     {% if live.freshness.state == 'never' %}
@@ -12,12 +13,14 @@
     {% else %}
       <strong class="good">Ostatni pełny sukces</strong>
     {% endif %}
-    {% if live.last_ok %}<time datetime="{{ live.last_ok }}">{{ live.last_ok|human_date }}</time>{% endif %}
-    {% if attempt and attempt.duration_seconds is number %}
-      {% set seconds = attempt.duration_seconds|round|int %}
-      <time datetime="PT{{ seconds }}S" aria-label="Czas trwania próby {{ seconds }} s">Czas trwania próby {{ seconds }} s</time>
+    {% if live.last_ok %}
+      {% set success_date = live.last_ok|human_date %}
+      {% if short_success_time %}
+        <time datetime="{{ live.last_ok }}" title="{{ success_date }}"><span aria-hidden="true">{{ live.last_ok|wall_time }}</span><span class="visually-hidden">{{ success_date }}</span></time>
+      {% else %}
+        <time datetime="{{ live.last_ok }}">{{ success_date }}</time>
+      {% endif %}
     {% endif %}
-    <span class="next">Następne sprawdzenie planowane o {{ live.next_planned|wall_time }}</span>
   </div>
   {% set result = attempt.result if attempt else 'idle' %}
   {% if result in ('failed','interrupted','partial','running') %}

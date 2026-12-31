@@ -6,7 +6,7 @@
 
 **Teraz w Kalendarzu Google widzę, do kiedy oddać zgodę, o której jest zbiórka i kiedy dziecko wróci.** Librus Calendar co godzinę sprawdza, co zmieniło się w systemie Librus Synergia. Model AI rozpoznaje w tekście terminy i obowiązki, a aplikacja tworzy lub aktualizuje wydarzenia i przypomnienia.
 
-**[Dokumentacja](docs/README.md)** · [Przykłady dla rodziców](docs/product.md) · [Praca nad kodem](docs/development.md) · [Material 3](docs/material.md) · [Testy i demo](docs/testing.md) · [Uruchomienie aplikacji](docs/operations.md)
+**[Dokumentacja](docs/README.md)** · [Przykłady dla rodziców](docs/product.md) · [Praca nad kodem](docs/development.md) · [Material 3 Expressive](docs/material.md) · [Testy i demo](docs/testing.md) · [Uruchomienie aplikacji](docs/operations.md)
 
 ## Jak wygląda taki tydzień?
 
@@ -21,9 +21,9 @@ Jeśli szkoła przesunie zbiórkę na 8:15, aplikacja poprawi godzinę w tym sam
 
 Jeśli wcześniej sam poprawiłem godzinę w kalendarzu, aplikacja poprosi mnie o zgodę na jej zmianę. W panelu mogę też sprawdzić, skąd wziął się termin i czy synchronizacja się udała. Nadal sam odpowiadam szkole i zapisuję dziecko na zajęcia.
 
-Na ekranie poniżej wyjście do planetarium ma już status **W kalendarzu**. Licznik pokazuje cztery decyzje. Mogę wybrać termin szkolenia z pierwszej pomocy i zdecydować, czy dodać warsztaty robotyki. Pozostałe dwie decyzje dotyczą osobnych spotkań teatralnych.
+Panel otwiera się na **Agendzie**. W demo wyróżnia szkolenie z pierwszej pomocy, ponieważ jego pierwsza dostępna opcja wygaśnie najwcześniej. **Jeszcze 3** prowadzi do pełnej listy. Pozostałe decyzje dotyczą warsztatów robotyki i dwóch spotkań teatralnych. Licznik przy **Decyzjach** obejmuje wszystkie cztery. Niżej w agendzie wyjście do planetarium ma status **W kalendarzu**. Na [przykładzie z telefonu](docs/assets/agenda-priority.png) widać, jak wygląda przesunięcie spotkania z 16:00 na 17:00 przy trzech oczekujących decyzjach.
 
-![Agenda na danych fikcyjnych z terminem oddania zgody, wyjściem do planetarium i decyzjami o dodatkowych zajęciach](docs/assets/agenda.png)
+![Agenda na danych fikcyjnych z wyróżnionym wyborem terminu szkolenia i najbliższymi wpisami](docs/assets/agenda.png)
 
 [Zobacz na zrzutach ekranu, jak wiadomość z Librusa trafia do kalendarza](docs/testing.md#demo-na-ekranach).
 

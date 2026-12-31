@@ -1,5 +1,5 @@
 {% macro metric(value) -%}
-<div class="viewer-metric"><strong>{{ value }}</strong>{{ caller() }}</div>
+<div class="viewer-metric"><strong>{{ value if value is defined and value is not none else 'Brak danych' }}</strong>{{ caller() }}</div>
 {%- endmacro %}
 
 {% macro calendar(month, grid, days=('Pon', 'Wt', 'Śr', 'Czw', 'Pt', 'Sob', 'Ndz')) -%}

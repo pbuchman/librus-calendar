@@ -101,7 +101,7 @@ Sprawdź odpowiedzi HTTP wariantu `default` w drugim terminalu.
 (
   set -e
   DEMO_URL=http://127.0.0.1:8795
-  for page in / /messages /messages/demo-trip /sources /preview /review /activity; do
+  for page in / /review /sources /messages /messages/demo-trip /activity /preview; do
     curl --noproxy 127.0.0.1 --fail --silent --show-error \
       --output /dev/null --write-out '%{http_code} %{url_effective}\n' "$DEMO_URL$page"
   done
@@ -110,11 +110,35 @@ Sprawdź odpowiedzi HTTP wariantu `default` w drugim terminalu.
 
 Oczekuj odpowiedzi 200 dla każdej strony. Ten przebieg sprawdza dostępność tras. Zachowanie po kliknięciu i skutki decyzji sprawdzaj w przeglądarce.
 
-1. Z najbliższego terminu przejdź do sprawy oraz źródła, a potem wróć na listę. Sprawdź położenie, fokus i zachowanie formularza po zmianie godziny, odświeżeniu statusu lub próbie opuszczenia strony. W stanie `audit` jest kilka kart i pozycja bez daty.
+1. Na **Agendzie** przejdź z wyróżnionej decyzji do jej karty. Sprawdź, czy licznik w menu obejmuje wszystkie decyzje, a **Jeszcze** podaje liczbę pozostałych i otwiera pełną listę. Sprawdź też odnośnik, gdy karta znajduje się na drugiej stronie `/review`. Najbliższe terminy w agendzie prowadzą do szczegółów sprawy i źródła. Po powrocie sprawdź pozycję i fokus. W stanie `audit` jest kilka kart i pozycja bez daty. Wypróbuj też edycję i odświeżenie statusu w trakcie pracy nad formularzem.
 2. Na `/sources` przefiltruj wiadomości, ogłoszenia i terminarz. Otwórz sprawę wyjścia do planetarium z `/preview` w wariancie `default`. Zobaczysz jedno działanie powiązane z trzema źródłami. Osobna karta klubu szachowego pokazuje wcześniejsze odrzucenie udziału. Podgląd pokazuje czas zebrania źródeł i przygotowany plan bez formularza zatwierdzenia. Załączniki są oznaczane jako nieodczytane.
 3. Na `/review` w wariancie `default` otwórz ofertę pierwszej pomocy. Demo pokazuje zachowaną grupę alternatywnych terminów. Nowa oferta jednego z kilku terminów daje jedno przypomnienie z listą w opisie, zgodnie z [regułą produktu](product.md#co-pojawia-się-w-kalendarzu). W formularzu demo można wybrać 9 lub 12 marca. Oba terminy są początkowo niezaznaczone, a miniony 5 marca pozostaje w historii grupy. Wybierz przyszły termin. Powinna zostać zakolejkowana tylko wybrana opcja, oferta powinna zniknąć z kolejki, a decyzja pozostać widoczna po odświeżeniu na `/messages/demo-training-choice`. W świeżej sesji sprawdź **Odrzuć całą ofertę** bez zaznaczania daty. Dwa spotkania cyklu na `/messages/demo-training-series` mają osobne decyzje.
 4. W wariancie `failure` otwórz „Wycieczkę klasy”. Sprawdź, czy historia pokazuje wcześniejsze odrzucenie, a bieżąca karta wyjaśnia potwierdzenie wyjazdu w nowym terminie. Przed akceptacją wycieczka pozostaje do decyzji.
 5. W tym samym wariancie wybierz termin oferty „Pracownia A” i sprawdź zachowanie po konflikcie zapisu. Ponownej decyzji w grupie wymaga tylko wybrany termin. Na `/activity` sprawdź awarię, odzyskanie oraz niepewny wynik zapisu. Powtórz na wąskim ekranie, przechodząc między kontrolkami klawiaturą.
+
+### Granica czasu wyróżnionej decyzji
+
+Użyj fikcyjnej otwartej oferty z terminem dziś o 12:00 i drugim jutro oraz osobnej propozycji z terminem dziś o 13:20. Wszystkie godziny są warszawskie.
+
+| Chwila kolejnego odczytu | Wyróżnienie i liczniki |
+| --- | --- |
+| 11:59 | Oferta jest pierwsza. Licznik w menu pokazuje 2, a na Agendzie widać **Jeszcze 1**. Terminy oferty czekają na wybór. |
+| 12:00 | Osobna decyzja ma pierwszeństwo. Oferta zostaje w kolejce z jutrzejszą opcją, więc oba liczniki zachowują wartości. |
+| 13:20 | Oferta znów jest pierwsza. Licznik w menu pokazuje 1, a odnośnik **Jeszcze** znika. |
+
+Sprawdź, że odczyty zachowują kolejność i kotwice nadal dostępnych kart na `/review` oraz stan decyzji w bazie. W wariancie `empty` sprawdź brak wyróżnienia i licznika. Luki w pobieraniu i sprawy bez aktualnej propozycji nadal mogą dawać komunikaty. [Testy czasu](../tests/test_decision_expiry.py) · [Testy widoku](../tests/test_agenda_view.py) · [Testy panelu](../tests/test_agenda_web.py).
+
+W Decyzjach sprawdź różnice pól i skutek działania bez otwierania szczegółów. Gdy widać różnice i poprzedni wpis, rozwiń **Pełny wpis** klawiszem Enter. Sprawdź wartości, przypomnienia oraz datę odczytu. Zwiń blok spacją. Na stronie szczegółów wpis jest widoczny od razu.
+
+Porównaj aktualizację „Turniej szkolny” o 16:00 na „Turniej międzyszkolny” o 17:00. Karta i wiersz Agendy pokazują oba tytuły i obie godziny. Po dodaniu pilniejszej decyzji wiersz nadal pokazuje pełną zmianę. Przy samej zmianie godziny wpisu z prefiksem `[Librus] 📅` porównanie pokazuje tylko obie godziny. Przy aktualizacji bez danych o dotychczasowym wpisie karta pokazuje „Zmiana do sprawdzenia” oraz „Brak danych” po stronie obecnej wartości. [Testy priorytetu Agendy](../tests/test_agenda_priority.py).
+
+### Nawigacja i dostępność
+
+Na komputerze przejdź przez menu po lewej. Na telefonie sprawdź pasek u dołu oraz dostęp do ostatniego elementu każdej strony. W wariancie `audit` na widoku 390 × 844 px z domyślnym rozmiarem tekstu sprawdź bez przewijania **Spotkanie z autorem** ze zmianą 16:00 → 17:00, **Jeszcze 2** i co najmniej jeden pełny wpis agendy z jego odnośnikiem. Przy szerokości 320 px, tekście powiększonym do 200% lub niskim oknie sprawdź, czy można przewinąć całą treść, menu i formularze, a przyciski pozostają czytelne i dostępne. Z klawiatury sprawdź widoczny fokus, przejście do właściwej sekcji i jej oznaczenie. Ustawienie ograniczenia ruchu powinno wygasić ruch dekoracyjny.
+
+Wejdź w **Źródła → Wiadomości** i wróć z treści wiadomości. W **Stanie** sprawdź zakładki **Aktywność**, **Podgląd** i **Diagnostyka**, która otwiera szczegóły w rozwinięciu **Sterowanie**. Wypróbuj **Kalendarz Google**, gdy jest dostępny. W wariancie ewaluacji sprawdź przejścia między listą, przebiegiem i sprawą. Na instancji PROD sprawdź brak zakładki **Ewaluacja** oraz niedostępność jej tras zgodnie z [procedurą weryfikacji instancji](operations.md#rutynowe-wydanie-dev-i-prod). Szczegóły widoków obejmuje [audyt dostępności](material-audit.md).
+
+### Warianty demo
 
 | Wariant | Dane i przebieg |
 | --- | --- |
@@ -133,7 +157,7 @@ W wariantach innych niż `default` **Sprawdź teraz** przesuwa zegar o sekundę 
 
 ## Spójność widoków
 
-Zacznij od [katalogu Material 3](material.md), [audytu Chrome i axe](material-audit.md) oraz [testów lokalnego podglądu](material-viewer.md). Testy struktury i negatywne przykłady wykonuje również zwykły zestaw offline. Do ruchu klawiaturą, zmiany pozycji i operacji formularzy używaj scenariuszy poniżej.
+Zacznij od [przewodnika Material 3 Expressive](material.md), [audytu Chrome i axe](material-audit.md) oraz [testów lokalnego podglądu](material-viewer.md). Testy struktury i negatywne przykłady wykonuje również zwykły zestaw offline. Do ruchu klawiaturą, zmiany pozycji i operacji formularzy używaj scenariuszy demo.
 
 ## Playwright i zrzuty ekranu
 
@@ -163,6 +187,14 @@ Node.js i Playwright służą do testów przeglądarkowych lokalnie i w CI. CI s
 ```
 
 Przy innej lokalizacji Chrome lub Chromium wpisz w `browser` właściwą ścieżkę do pliku wykonywalnego. `--node` wybiera inną instalację Node.js. Do pojedynczej próby ogranicz listę w pętli do wybranego wariantu.
+
+Opcja `--probe` uruchamia wycinek scenariusza w tym samym Chrome i na tych samych fikcyjnych danych. Do diagnozy wybierz jedną parę argumentów i osobny katalog wynikowy. Po poprawce uruchom pełny wariant bez `--probe`.
+
+| Argumenty | Co musi być widoczne w dowodach |
+| --- | --- |
+| `--scenario audit --probe priority` | [Pierwszy ekran Agendy](assets/agenda-priority.png), liczba pełnych terminów, dwie akcje zatwierdzenia, osobno przewinięcie i powrót po zmianie priorytetu. |
+| `--scenario audit --probe mobile-focus` | Przy powiększeniu gestem do 2× Tab i Shift+Tab odsłaniają etykiety, natywne kontrolki i obrys fokusu. |
+| `--scenario history --probe covered-decision` | Enter i spacja przy ręcznym przesunięciu przycisku pod pasek nie wysyłają formularza. Po odsłonięciu przycisku zatwierdzenie daje jedno żądanie. |
 
 Sprawdzenia obejmują nawigację, fokus, kontrast, widoczność i dostępność kontrolek, zachowanie szkicu i ponowne wykonanie decyzji w izolowanej bazie. Renderer przerywa przy nieoczekiwanych żądaniach zewnętrznych lub błędach przeglądarki. Raport `checks.json` i zrzuty z kontroli znajdziesz w katalogu `proof` wariantu. W wariancie `audit` powiększenie gestem do 2× zmniejsza widoczny wycinek bez ponownego ułożenia tekstu. Gdy linia długiego odsyłacza do sprawy jest szersza od tego wycinka, test sprawdza początek, obrys fokusu oraz możliwość odczytania reszty po przesunięciu widoku bez utraty fokusu. Po błędzie sprawdź kod zakończenia i komunikat. Jeśli błąd wystąpił w kontroli agendy, `incomplete.json` i `last-state.png` pokazują ostatni zarejestrowany etap. Wybór kalendarza w wariancie `audit` korzysta z właściwego szablonu z podstawionymi danymi. Osobno `test_google_picker_web.py` sprawdza skutki formularzy z atrapą dostawcy.
 
@@ -198,13 +230,13 @@ Wariant `default` pokazuje stan z 6 marca 2030 r. Wszystkie dane są fikcyjne. [
 
 ### Co już jest w kalendarzu?
 
-Przy wyjściu do planetarium widnieje **W kalendarzu**. Licznik w **Agendzie** pokazuje cztery decyzje. Przy szkoleniu pierwszej pomocy możesz wybrać termin, a przy warsztatach robotyki zdecydować, czy dodać je do kalendarza.
+Agenda wyróżnia wybór terminu szkolenia pierwszej pomocy i podaje datę i godzinę najbliższego wygaśnięcia opcji. **Jeszcze 3** prowadzi do pełnej listy. Licznik **Decyzji** pokazuje cztery, a przy wyjściu do planetarium widnieje **W kalendarzu**.
 
-![Terminy od 7 do 12 marca i licznik czterech decyzji](assets/agenda.png)
+![Agenda z wyróżnioną ofertą szkolenia, licznikiem czterech decyzji i najbliższymi terminami](assets/agenda.png)
 
 ### Skąd pochodzi termin?
 
-W **Wiadomościach** otwórz drugą pozycję, **Wyjście klasy do planetarium**. Na liście widać, które wiadomości wymagają sprawdzenia.
+Wejdź w **Źródła → Wiadomości** i otwórz **Wyjście klasy do planetarium**. Na liście widać, które wiadomości wymagają sprawdzenia.
 
 ![Osiem wiadomości ze statusami, w tym rozpoznany termin wyjścia do planetarium](assets/inbox.png)
 

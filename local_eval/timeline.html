@@ -20,9 +20,16 @@
 {% call ui.screen('diagnostic', 'Chronologia') %}
 <p>Stały zestaw porównawczy <code title="{{ bundle.id }}">{{ bundle.id[:12] }}</code> · podgląd bez uruchamiania modelu</p>
 <p class="muted">Od {{ stamp(left.isoformat()) }} do {{ stamp(right.isoformat()) }}{{ ' (koniec wyłączny)' if control.until }}. Godziny dotyczą Warszawy.</p>
-<section class="viewer-panel"><div class="viewer-actions"><a href="{{ url(page='timeline') }}">Pełny zbiór</a><a href="{{ url(page='timeline',range='60') }}">60 pełnych dni</a><a href="{{ url(page='timeline',**{'from':pin.data.school_year}) }}">Od początku roku szkolnego</a></div>
-<form class="viewer-actions" method="get"><input type="hidden" name="page" value="timeline"><label>Od {{ input('from', 'date', value=control['from'], min=first, max=last, required=true) }}</label>
-<label>Do (bez tego dnia) {{ input('until', 'date', value=control.until, max=last) }}</label>{{ button('Zmień zakres', 'primary', 'submit') }}</form>
+{% set full = not control.until and control['from']==first %}
+{% set school = not control.until and control['from']==pin.data.school_year %}
+{% set recent = q.get('range')=='60' %}
+<section class="viewer-panel"><nav class="filters analysis-filters" aria-label="Zakres chronologii">
+<a href="{{ url(page='timeline') }}"{% if full and not recent and not (school and q.get('from')) %} aria-current="true"{% endif %}>Pełny zbiór</a>
+<a href="{{ url(page='timeline',range='60') }}"{% if recent %} aria-current="true"{% endif %}>60 pełnych dni</a>
+<a href="{{ url(page='timeline',**{'from':pin.data.school_year}) }}"{% if school and not recent and (not full or q.get('from')) %} aria-current="true"{% endif %}>Od początku roku szkolnego</a>
+</nav>
+<form class="viewer-actions analysis-filters" method="get"><input type="hidden" name="page" value="timeline"><label{% if not full %} data-active-filter{% endif %}>Od {{ input('from', 'date', value=control['from'], min=first, max=last, required=true) }}</label>
+<label{% if control.until %} data-active-filter{% endif %}>Do (bez tego dnia) {{ input('until', 'date', value=control.until, max=last) }}</label>{{ button('Zmień zakres', 'primary', 'submit') }}</form>
 <small>Pusty koniec oznacza chwilę zamrożenia. Filtry zmieniają wyłącznie podgląd.</small></section>
 <div class="viewer-metrics">{% for n,label in [(ticks,'cykli godzinowych'),(total,'wersji w zakresie'),(dates,'dni z napływem'),(prior|length,'wcześniejszych źródeł'),(choices|length,'decyzji DEV')] %}{% call metric(n) %}{{ label }}{% endcall %}{% endfor %}</div>
 <section class="viewer-panel"><h2>{{ step.time.strftime('%d.%m.%Y %H:%M:%S %Z') }} · {{ {'hour':'cykl godzinowy','choice':'decyzja','stop':'odcięcie'}[step.kind] }}</h2>

@@ -53,6 +53,20 @@ class GooglePickerWebTests(unittest.TestCase):
         self.assertNotIn('class="environment"', self.page().text)
         self.assertIn('tabindex="-1" aria-labelledby="google-calendar-title"', self.page().text)
 
+    def test_google_settings_are_reachable_from_state_without_loading_oauth_in_preview(self):
+        destination = '/activity?settings=google#google-calendar'
+        with (patch.object(self.store, 'latest_agenda_plan', return_value=None, create=True),
+              patch.object(self.oauth_fixture.grants, 'panel', side_effect=AssertionError('preview is read-only'))):
+            preview = self.page('/preview').text
+        self.assertIn(f'id="menu-google" class="app-tab" href="{destination}"', preview)
+        self.assertNotIn('id="google-calendar"', preview)
+        target = self.page(destination).text
+        self.assertIn(f'id="menu-google" class="app-tab" href="{destination}" aria-current="page"', target)
+        self.assertIn('id="settings" class="settings" open', target)
+        self.assertIn('id="google-calendar"', target)
+        self.assertFalse(self.oauth_fixture.calls)
+        self.assertFalse(self.sync)
+
     def start_callback(self):
         home = self.page()
         self.assertIn('Połącz Google',home.text)

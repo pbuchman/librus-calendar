@@ -45,7 +45,7 @@
 {% if not report %}
   <section class="eval-sheet">
     {% if dev_denial %}
-      <p class="error">Ostatnia próba planowania w zwykłym DEV ({{ dev_denial.stamp|human_date }}):
+      <p class="error analysis-key">Ostatnia próba planowania w zwykłym DEV ({{ dev_denial.stamp|human_date }}):
         {{ reason(dev_denial.code) }}.</p>
     {% endif %}
     <h2>Przebiegi</h2>
@@ -64,19 +64,23 @@
     <p>Po zakończeniu roku szkolnego usunięto źródła i szczegóły. Nie da się powtórzyć tego przebiegu.</p>
     {% for v,p in progress.profiles.items() %}
       <p>{{ v }} · próby: {{ p.calls if p.calls is defined else 'brak danych' }} · wejście: {{ p.input_tokens if p.input_tokens is defined else 'brak danych' }}
-        · wyjście: {{ p.output_tokens if p.output_tokens is defined else 'brak danych' }} · szacunek: {{ p.usd ~ ' USD' if p.usd else 'brak danych' }}</p>
+        · wyjście: {{ p.output_tokens if p.output_tokens is defined else 'brak danych' }} · szacunek: {{ p.usd ~ ' USD' if p.usd is defined and p.usd is not none else 'brak danych' }}</p>
     {% endfor %}
   </section>
 {% elif not detail %}
   {% set m = report.manifest %}
-  <section class="eval-sheet" id="progress">
+  <section class="eval-sheet" id="progress" tabindex="-1">
     <header class="page-heading"><h2>{{ states.get(progress.status, progress.status) }} · {{ progress.start|human_date }} – {{ last_day|human_date }}</h2>
       <a id="eval-refresh" class="switch" href="{{ link(root, filter=selected, anchor='progress') }}">Odśwież wynik</a>
     </header>
-    {% if progress.reason %}<p class="error">{{ reason(progress.reason) }} <small>({{ progress.reason }})</small></p>{% endif %}
+    {% if progress.reason %}<p class="error analysis-key">{{ reason(progress.reason) }} <small>({{ progress.reason }})</small></p>{% endif %}
     {% if progress.status=='interrupted' %}<p>W Codexie poproś: „Wznów ewaluację {{ progress.run_id }}”.</p>
     {% elif progress.status in ('failed','uncertain') %}<p>Nie wznawiaj bez ustalenia przyczyny i potwierdzenia ostatniego kroku w Codexie.</p>{% endif %}
     {% if progress.status in ('running','starting') %}<p role="status">Etap: odtwarzanie godzinowe · wariant {{ progress.current or 'w przygotowaniu' }}</p>{% endif %}
+    {% set target = report.target %}
+    <p{% if not progress.reason and target.reduction is not none %} class="analysis-key"{% endif %}>Zmiana wejścia B względem A: <strong>{% if target.reduction is none %}brak podstaw{% else %}{{ '%.2f'|format(target.reduction|abs) }}% {{ 'mniej' if target.reduction>=0 else 'więcej' }}{% endif %}</strong>.
+      Cel 60% bez pogorszenia: {{ 'potwierdzony' if target.passed else 'niepotwierdzony' }}.
+      {% for item in target.reasons %}{{ reason(item) }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
     <div class="eval-grid">
     {% for v, p in progress.profiles.items() %}
       {% set score = report.profiles[v] %}
@@ -97,7 +101,7 @@
           <p>Schemat: {{ p.schema_digest or 'brak' }} · zasady projekcji: {{ p.projection_digest or 'brak' }}.</p>
           <p>Odczyt z pamięci: {{ p.cached_tokens if p.cached_tokens is not none else 'nieznany' }}, zapis: {{ p.cache_write_tokens if p.cache_write_tokens is not none else 'nieznany' }}.</p>
           <p>Nieustalone użycie: {{ p.unknown_calls }} · użyte ponownie: {{ p.reused }} · czas {{ p.seconds }} s.</p>
-          <p>Znana część: {{ p.known_usd ~ ' USD' if p.known_usd else 'brak danych' }}. Pokrycie kredytami i obciążenie: brak potwierdzenia.</p>
+          <p>Znana część: {{ p.known_usd ~ ' USD' if p.known_usd is defined and p.known_usd is not none else 'brak danych' }}. Pokrycie kredytami i obciążenie: brak potwierdzenia.</p>
           <p>Te same stany wejściowe: {{ p.same_state_count }} · A: {{ p.same_state_bytes_a }} bajtów · B: {{ p.same_state_bytes_b }} bajtów.</p>
         </details>
         <details><summary>Miary względem PROD i ocen</summary>
@@ -113,10 +117,6 @@
       </section>
     {% endfor %}
     </div>
-    {% set target = report.target %}
-    <p>Zmiana wejścia B względem A: <strong>{% if target.reduction is none %}brak podstaw{% else %}{{ '%.2f'|format(target.reduction|abs) }}% {{ 'mniej' if target.reduction>=0 else 'więcej' }}{% endif %}</strong>.
-      Cel 60% bez pogorszenia: {{ 'potwierdzony' if target.passed else 'niepotwierdzony' }}.
-      {% for item in target.reasons %}{{ reason(item) }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
     <details><summary>Identyfikatory</summary>
       <p>Przebieg {{ progress.run_id }} · kod {{ progress.head }}</p><p>Dane {{ progress.dataset }} · oceny {{ report.labels_version }}</p>
     </details>
@@ -150,9 +150,9 @@
   <section id="hour-inspector" class="eval-sheet" tabindex="-1">
     <h2>Sprawdź godzinę</h2>
     <p>Wybierz dzień, aby zobaczyć źródła, koszty, zmiany i prognozy w czasie polskim.</p>
-    <form method="get" action="{{ root }}#hour-inspector" class="eval-day">
+    <form method="get" action="{{ root }}#hour-inspector" class="eval-day analysis-filters">
       <input type="hidden" name="filter" value="{{ selected }}">
-      <label>Dzień {{ input('day', 'date', value=inspection_day or last_day, required=true,
+      <label{% if inspection_day %} data-active-filter{% endif %}>Dzień {{ input('day', 'date', value=inspection_day or last_day, required=true,
                            min=progress.start, max=last_day) }}</label>
       {{ button('Pokaż godziny', 'primary', 'submit') }}
     </form>
@@ -201,7 +201,7 @@
   <section id="comparisons" class="eval-sheet" tabindex="-1">
     <h2>Porównanie kalendarzy · {{ cases|length }}/{{ report.cases|length }}</h2>
     <p>Różnica względem PROD nie potwierdza błędu. Wiążąca jest ocena właściciela lub zweryfikowana decyzja.</p>
-    <nav class="filters" aria-label="Filtr porównania">
+    <nav class="filters analysis-filters" aria-label="Filtr porównania">
     {% for k, name in filters.items() %}<a id="eval-filter-{{ k }}" href="{{ link(root, filter=k, anchor='comparisons') }}" {% if k==selected %}aria-current="true"{% endif %}>{{ name }}</a>{% endfor %}
     </nav>
     <ol class="eval-list">
@@ -212,8 +212,8 @@
         <p>{% if c.label %}{{ 'Decyzja właściciela' if c.label.origin == 'verified_choice' else 'Oceniono' }}{% else %}Bez oceny{% endif %}
           {% if c.unavailable %} · Niepełne dane{% endif %}</p>
         <div class="eval-grid">
-          {% for v in progress.profiles %}<p><strong>{{ v }}</strong>
-            {% if v in c.findings %} · {{ variation(c.findings[v]) }}{% endif %}
+          {% for v in progress.profiles %}{% set finding = c.findings.get(v) %}<p><strong>{{ v }}</strong>
+            {% if finding %} · <span{% if finding.differences or finding.delay_seconds %} data-difference{% endif %}>{{ variation(finding) }}</span>{% endif %}
             {% if v in c.verified %} · Według oceny: {% for code in c.verified[v] %}{{ reason(code) }}{% if not loop.last %}, {% endif %}{% else %}zgodne{% endfor %}{% endif %}
           </p>{% endfor %}
         </div>
@@ -222,7 +222,7 @@
     </ol>
   </section>
 {% else %}
-  <nav class="filters" aria-label="Szczegóły porównania">
+  <nav class="filters analysis-filters" aria-label="Szczegóły porównania">
     <a href="#source-evidence" id="eval-open-source">Wiadomość i źródła</a>
     <a href="#forecast" id="eval-open-forecast">Prognozy i decyzje</a>
     <a href="#timeline" id="eval-open-history">Historia zmian</a>
@@ -233,8 +233,9 @@
     {% if report.reference.unavailable %}<p>{{ reason(report.reference.unavailable) }}</p>{% else %}{{ term(detail.reference) }}{% endif %}
     <div class="eval-grid">
       {% for v in progress.profiles %}
+      {% set finding = detail.findings.get(v, {'unavailable': 'missing_evidence'}) %}
       <section id="case-{{ v }}" class="eval-column">
-        <h3>{{ v }} · {{ variation(detail.findings.get(v, {'unavailable': 'missing_evidence'})) }}</h3>
+        <h3>{{ v }} · <span{% if finding.differences or finding.delay_seconds %} data-difference{% endif %}>{{ variation(finding) }}</span></h3>
         {% if v in detail.ambiguous %}
           <p>Nie można potwierdzić powiązania jeden do jednego.</p>
           {% for alternative in detail.get('alternatives', {}).get(v, []) %}{{ term(alternative) }}{% endfor %}
@@ -282,16 +283,19 @@
   </section>
   <section class="eval-sheet" id="timeline" tabindex="-1">
     <h2>Historia zmian</h2>
-    <h3>PROD</h3>
-    {% if detail.reference %}{{ changes(detail.reference) }}{% else %}<p>Brak odniesienia.</p>{% endif %}
-    {% for v, event in detail.profiles.items() %}<h3>{{ v }}</h3>{{ changes(event) }}{% endfor %}
+    <div class="eval-grid">
+      <section class="eval-column"><h3>PROD</h3>
+        {% if detail.reference %}{{ changes(detail.reference) }}{% else %}<p>Brak odniesienia.</p>{% endif %}
+      </section>
+      {% for v, event in detail.profiles.items() %}<section class="eval-column"><h3>{{ v }}</h3>{{ changes(event) }}</section>{% endfor %}
+    </div>
   </section>
   <section class="eval-sheet" id="rating" tabindex="-1">
     <h2>Ocena właściciela</h2>
     {% if label_conflict %}<p class="error" role="alert">Ocena zmieniła się w innym oknie. Sprawdź najnowszą wersję i zdecyduj ponownie.</p>
     {% elif notice == 'rated' %}<p class="notice" role="status">Zapisano ocenę i przeliczono warianty.</p>{% endif %}
     <p>Wersja oceny: {{ detail.label.revision if detail.label else 0 }}</p>
-    {% if detail.label %}<p>Oczekiwany wynik:</p>{{ assessment(detail.label.expected) }}{% endif %}
+    {% if detail.label %}<div class="analysis-key"><strong>Oczekiwany wynik</strong> · {{ assessment(detail.label.expected) }}</div>{% endif %}
     {% if progress.status=='complete' %}
     <form method="post" id="eval-rating" action="{{ label_url }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">

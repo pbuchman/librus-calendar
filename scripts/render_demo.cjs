@@ -1,5 +1,5 @@
 // Screenshot the actual local app. No remote sites, accounts or model calls.
-const [baseURL, output, calendarFile, qaOutput, playwrightModule, browserExecutable, scenario='default'] = process.argv.slice(2);
+const [baseURL, output, calendarFile, qaOutput, playwrightModule, browserExecutable, scenario='default', probe=''] = process.argv.slice(2);
 const {chromium} = require(playwrightModule);
 const {checkAgenda} = require('./agenda_checks.cjs');
 const {pathToFileURL} = require('node:url');
@@ -104,18 +104,19 @@ async function testLateSummary(page) {
     page.setDefaultTimeout(6000);
     if(await page.title() !== 'Agenda | Szkolny terminarz') throw Error('Wrong app page identity');
     await page.getByText('Demo — dane fikcyjne / fictional data', {exact:true}).waitFor();
-    await page.getByRole('heading',{name:'Najbliższe terminy',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Agenda',exact:true,level:1}).waitFor();
     if (scenario === 'default') {
       await captureThrough(page, 'agenda.png', page.locator('.digest'), page.locator('.planner > .entry'));
     }
-    const linkEvidence = await checkAgenda(page, {baseURL, scenario, qaOutput, browser, errors, blockedRequests, display,
+    const linkEvidence = await checkAgenda(page, {baseURL, scenario, probe, qaOutput, browser, errors, blockedRequests, display,
                                                  scratch:path.dirname(calendarFile)});
-    if (scenario !== 'default') return;
+    if (scenario !== 'default' || probe) return;
     await testLateSummary(page);
     await page.goto(baseURL+'/messages');
     await page.getByRole('heading',{name:'Wiadomości',exact:true}).waitFor();
     await page.screenshot({path:path.join(output,'inbox.png'),fullPage:true});
-    await page.getByRole('link',{name:'Podgląd',exact:true}).click();
+    await page.locator('#menu-state').click();
+    await page.locator('#menu-preview').click();
     await page.getByRole('heading',{name:'Podgląd agendy',exact:true}).waitFor();
     await page.getByText('To samo wyjście w trzech źródłach: jedno działanie i jeden wpis.',{exact:true}).waitFor();
     await page.getByText('Zachowano wcześniejsze odrzucenie udziału przez rodzica.',{exact:true}).waitFor();
@@ -131,7 +132,7 @@ async function testLateSummary(page) {
     await page.getByRole('heading',{name:'Wyjście klasy do planetarium',exact:true,level:2}).waitFor();
     await page.getByRole('link',{name:'Wyjście do planetarium',exact:true}).waitFor();
     await captureThrough(page, 'message-detail.png', page.locator('#detail'), page.locator('.directory > li'));
-    await page.getByRole('link',{name:/^Decyzje/}).click();
+    await page.locator('#menu-review').click();
     await page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true}).waitFor();
     const robotics = page.locator('article.proposal').filter({
       has:page.getByRole('heading',{name:'Dodatkowe warsztaty robotyki',exact:true})

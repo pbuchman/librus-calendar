@@ -1,4 +1,4 @@
-# Kontrolki formularzy Material 3
+# Kontrolki formularzy Material 3 Expressive
 
 [Mapa projektu](README.md) · [Testy interfejsu](testing.md)
 
@@ -24,6 +24,10 @@ Dodatkowe parametry po `name`, `type` lub `intent` podawaj po nazwie. Flagi domy
 </label>
 {{ button('Pokaż', 'primary', 'submit') }}
 ```
+
+Wyróżnij jedno główne działanie formularza. Wyjaśnij skutek nad polami, a błędy przy polach. Odnośnik z Agendy tylko otwiera decyzję. Odróżnij pominięcie propozycji od potwierdzenia usunięcia. Grupa opcji pozostaje bez wstępnego wyboru. Przy poruszaniu się klawiaturą sprawdź także odrzucenie całej oferty oraz powrót do szkicu.
+
+W widoku Decyzji przyklejony dolny pasek ogranicza widoczną część treści, także po powiększeniu gestem. Jeśli ręczne przewinięcie zasłoni etykietę skupionego przycisku decyzji, aplikacja blokuje wysłanie decyzji klawiszem Enter lub spacją i zachowuje pozycję czytania. Odsłonięcie etykiety ponownie umożliwia użycie klawisza.
 
 Wspólny styl używa `data-control` i `data-intent` emitowanych przez makra. Jeśli pojawi się nowa potrzeba, rozszerz zamknięty kontrakt o konkretny, nazwany parametr i dopisz przypadek do [testów makr](../tests/test_material_controls.py).
 

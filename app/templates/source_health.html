@@ -12,14 +12,14 @@
     {% set health = (source_health.health or {}).get(kind, {}) %}
     {% set counts = (source_health.counts or {}).get(kind, {}) %}
     {% set coverage = (status.collection or {}).get('coverage', {}).get(kind) %}
-    <article>
-      <strong>{{ label }}</strong>
+    <article class="source-health-card">
+      <h3>{{ label }}</h3>
       {% if health.last_error %}
         <p class="warning">{{ 'Nie udało się pobrać wszystkich danych.' if health.last_error == 'source_collection_incomplete' else 'Nie udało się potwierdzić aktualności danych.' }}</p>
         {% if health.last_attempt_at %}<p>Próba z {{ health.last_attempt_at|human_date }}.</p>{% endif %}
         <p>Przed podjęciem decyzji sprawdź brakujące informacje w Librusie.</p>
       {% endif %}
-      <p>Ostatnie pełne pobranie: {{ health.last_successful_fetch|human_date }}</p>
+      <p class="source-health-time">Ostatnie pełne pobranie <strong>{{ health.last_successful_fetch|human_date }}</strong></p>
       {% if coverage %}
       <p>Pełne: {{ coverage.complete }} · Częściowe: {{ coverage.partial }} · Pominięte: {{ coverage.skipped }}</p>
       {% if not coverage.list_complete %}<p>Liczba pozostałych pozycji nieznana.</p>{% endif %}
@@ -40,8 +40,8 @@
   <div class="source-health-grid">
     {% for gap in rows %}
     {% set label = source_kinds.get(gap.kind) or {'librus_login':'Dostęp do Librusa', 'librus_read':'Odczyt Librusa', 'calendar_read':'Odczyt Google Calendar', 'delivery':'Dostarczenie wpisu', 'planner':'Planowanie'}.get(gap.kind, 'Synchronizacja') %}
-    <article>
-      <strong>{{ label }}</strong>
+    <article class="source-health-card">
+      <h3>{{ label }}</h3>
       {% if gap.recovered_at %}
         <p class="good">{{ 'Odzyskano dostęp' if gap.kind == 'librus_login' else 'Problem ustąpił' }} {{ gap.recovered_at|human_date }}.</p>
         <p>Nie musisz nic robić w sprawie tej próby.</p>

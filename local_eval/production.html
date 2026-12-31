@@ -14,7 +14,7 @@
 </section><section class="viewer-panel"><h2>Stan w chwili odczytu</h2>
 {% for title,v in [('Google Calendar',e.google),('Baza aplikacji',e.db)] %}<h3>{{ title }}</h3>
 {% if v %}{{ v.title }} · {{ 'anulowane' if v.state=='cancelled' else 'aktywne' }}<p>{{ period(v) }}</p>{% else %}Brak wpisu{% endif %}{% endfor %}
-<p>{{ 'Rozbieżność · '+e.diff|join(', ') if e.diff else 'Stan, tytuł i termin zgodne' }}</p>
+<p{% if e.diff %} class="analysis-key"{% endif %}>{{ 'Rozbieżność · '+e.diff|join(', ') if e.diff else 'Stan, tytuł i termin zgodne' }}</p>
 {% if e.google %}<small>Google · utworzono {{ stamp(e.google.created) }} · ostatnia zmiana {{ stamp(e.google.updated) }}</small>{% endif %}</section></div>
 <section class="viewer-panel"><h2>Historia operacji aplikacji</h2>
 {% for op in e.history %}<div class="viewer-row">{{ stamp(op.at) }} · {{ {'create':'utworzenie','update':'zmiana','cancel':'anulowanie'}.get(op.action,op.action) }}
@@ -25,21 +25,22 @@
 {% call ui.screen('collection', 'Kalendarz produkcyjny') %}
 <p>Odczyt Google {{ stamp(ref.data.observed) }} · tylko wpisy zarządzane przez aplikację · {{ ref.id[:12] }}</p>
 <div class="viewer-metrics">{% for n,label in [(totals.active,'aktywnych'),(totals.cancelled,'anulowanych'),(diffs,'różnic Google i bazy'),(events|length-missing,'z pełnym źródłem'),(missing,'z luką w źródłach'),(many,'z wielu źródeł')] %}{% call metric(n) %}{{ label }}{% endcall %}{% endfor %}</div>
-<section class="viewer-panel"><form class="viewer-actions" method="get"><input type="hidden" name="page" value="production"><label>Szukaj wydarzenia {{ input('q', 'search', value=q.get('q', '')) }}</label>
-<label>Stan wpisu {% call select('filter') %}{% for key,name in [('','Wszystkie wpisy'),('active','Aktywne'),('cancelled','Anulowane'),('exact','Potwierdzone źródła'),('missing','Luka w źródłach'),('many','Wiele źródeł'),('diff','Rozbieżne')] %}<option value="{{ key }}" {{ 'selected' if q.get('filter')==key }}>{{ name }}</option>{% endfor %}{% endcall %}</label>
-<label>Miesiąc {% call select('month') %}{% for m in months %}<option {{ 'selected' if m==month }}>{{ m }}</option>{% endfor %}{% endcall %}</label>{{ button('Pokaż', 'primary', 'submit') }}
+<section class="viewer-panel"><form class="viewer-actions analysis-filters" method="get"><input type="hidden" name="page" value="production"><label{% if q.get('q') %} data-active-filter{% endif %}>Szukaj wydarzenia {{ input('q', 'search', value=q.get('q', '')) }}</label>
+{% set filters = {'':'Wszystkie wpisy','active':'Aktywne','cancelled':'Anulowane','exact':'Potwierdzone źródła','missing':'Luka w źródłach','many':'Wiele źródeł','diff':'Rozbieżne'} %}
+<label{% if q.get('filter') and q.filter in filters %} data-active-filter{% endif %}>Stan wpisu {% call select('filter') %}{% for key,name in filters.items() %}<option value="{{ key }}" {{ 'selected' if q.get('filter')==key }}>{{ name }}</option>{% endfor %}{% endcall %}</label>
+<label{% if q.get('month') %} data-active-filter{% endif %}>Miesiąc {% call select('month') %}{% for m in months %}<option {{ 'selected' if m==month }}>{{ m }}</option>{% endfor %}{% endcall %}</label>{{ button('Pokaż', 'primary', 'submit') }}
 <a href="#list">Przejdź do listy</a></form></section>
 <section class="viewer-panel"><h2>{{ month }}</h2>
 {% call(e) calendar(month, grid) %}
   {{ calendar_event(url(page='production', event=e.key), e.title or 'Brak tytułu', cancelled=e.state=='cancelled') }}
 {% endcall %}
 </section>
-<section class="viewer-panel" id="list"><h2>Wszystkie miesiące · {{ results|length }} wpisów</h2>
+<section class="viewer-panel" id="list" tabindex="-1"><h2>Wszystkie miesiące · {{ results|length }} wpisów</h2>
 <p class="muted">Zapisano {{ ref.data.operations|length }} operacji. Dla {{ incomplete }} brakuje pełnej historycznej wersji.</p>
 {% for e in results %}<div class="viewer-row"><small>{{ period(e) }}</small><br>{{ eventlink(e) }}
 {% if e.state=='cancelled' %}<span class="status-tag warning">anulowano</span>{% endif %}
 <span class="status-tag {{ 'warning' if not e.complete }}">{{ e.links|length }} źr. · {{ 'zgodne' if e.complete else 'luka' }}</span>
-{% if e.diff %}<span class="status-tag warning">różnica</span>{% endif %}</div>{% endfor %}</section>
+{% if e.diff %}<span class="status-tag warning" data-difference>różnica</span>{% endif %}</div>{% else %}<p>Brak wpisów dla tego filtra.</p>{% endfor %}</section>
 {% endcall %}
 {% endif %}
 {% endblock %}

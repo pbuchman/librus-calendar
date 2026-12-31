@@ -9,7 +9,7 @@
 <div class="viewer-metrics">
 {% call metric(stats.ticks) %}Godziny<br><small>z {{ stats.hours }} · {{ (100*stats.ticks/stats.hours)|round(1) }}%</small>{% endcall %}
 {% call metric(stats.events) %}Aktywne wpisy<br><small>{{ stats.reviews }} do decyzji</small>{% endcall %}
-{% call metric(stats.completed) %}Odpowiedzi SOL<br><small>{{ '%.3f'|format(stats.known_usd|float) }} USD wg cennika</small>{% endcall %}
+{% call metric(stats.completed) %}Odpowiedzi SOL<br><small>{{ ('%.3f'|format(stats.known_usd|float)) ~ ' USD wg cennika' if stats.known_usd is defined and stats.known_usd is not none else 'Brak danych o koszcie' }}</small>{% endcall %}
 </div>
 <progress aria-label="Odtworzone godziny" max="{{ stats.hours }}" value="{{ stats.ticks }}"></progress>
 <p>Zegar symulacji · {{ stamp(stats.instant) }} · {{ stats.sources }} źródeł · {{ stats.unhandled }} w kolejce</p>
@@ -47,8 +47,8 @@
 {% endmacro %}
 {% if record %}
 {% call ui.screen('detail', (record.sol or record.prod).title, link(), '← Wróć do porównania') %}
-<p>{{ labels[record.outcome] }} {% for f in record.diff if f in diff_names %} · {{ diff_names.get(f,f) }}{% endfor %}</p>
-{% if is_prod %}<div class="viewer-callout">{{ assessment_badge(record.assessment.grade) }} {{ record.assessment.reason }}</div>{% endif %}
+<p{% if not is_prod and record.outcome!='same' %} class="analysis-key"{% endif %}>{{ labels[record.outcome] }} {% for f in record.diff if f in diff_names %} · {{ diff_names.get(f,f) }}{% endfor %}</p>
+{% if is_prod %}<div class="viewer-callout analysis-key">{{ assessment_badge(record.assessment.grade) }} {{ record.assessment.reason }}</div>{% endif %}
 <div class="viewer-split">{% for side,name in [('prod',left),('sol','SOL 7.1')] %}
 <section class="viewer-panel"><h2>{{ name }}</h2>{{ entry(record[side],name) }}
 {% if record[side] %}<p>{{ record[side].sources|length }} źr.</p>
@@ -76,20 +76,20 @@
 {% call ui.screen('dashboard', 'Co zmieniło się w kalendarzu?') %}
 <p>Porównanie od <b>{{ since.strftime('%d.%m.%Y') }}</b> · {{ periods.sol.hours }} godzin · {{ periods.sol.versions }} nowych wersji źródeł</p>
 <p class="muted">Uwzględniamy także późniejsze terminy zapowiedziane przed początkiem roku szkolnego. Dane dostępne do {{ stamp(stats.end) }}.</p>
+{% if decision %}<div class="viewer-callout analysis-key">{{ decision }}</div>{% else %}<p>Trwa ocena merytoryczna różnic.</p>{% endif %}
 <div class="viewer-metrics">
 {% call metric(active.active) %}PROD<br><small>aktywnych · {{ active.cancelled }} anulowano</small>{% endcall %}
 {% call metric(periods.sol.active) %}SOL 7.1<br><small>aktywnych · {{ new.pending|length }} oczekuje</small>{% endcall %}
 {% call metric(periods.old.active) %}Pierwszy SOL<br><small>aktywnych · {{ old.pending|length }} oczekuje</small>{% endcall %}
 </div>
 {% if stop %}<p><span class="status-tag warning">Wznowiono</span> Pierwsze zatrzymanie po {{ stop.ticks }} godzinach · <code>{{ stop.reason }}</code>. Po korekcie walidatora wykorzystano zapisaną odpowiedź nr {{ stop.answers|length }}.</p>{% endif %}
-{% if decision %}<div class="viewer-callout">{{ decision }}</div>{% else %}<p>Trwa ocena merytoryczna różnic.</p>{% endif %}
-<div class="viewer-actions viewer-between"><nav class="filters" aria-label="Widoki etapu 8">{% for k,v in [('list','Różnice'),('calendar','Kalendarz'),('history','Kontrola przebiegu')] %}
+<div class="viewer-actions viewer-between"><nav class="filters analysis-filters" aria-label="Widoki etapu 8">{% for k,v in [('list','Różnice'),('calendar','Kalendarz'),('history','Kontrola przebiegu')] %}
 <a {% if tab==k %}aria-current="page"{% endif %} href="{{ link(tab=k) }}">{{ v }}</a>{% endfor %}</nav>
-{% if tab!='history' %}<nav class="filters" aria-label="Odniesienie dla SOL 7.1">{% for k,v in [('prod','PROD'),('old','Pierwszy SOL')] %}
+{% if tab!='history' %}<nav class="filters analysis-filters" aria-label="Odniesienie dla SOL 7.1">{% for k,v in [('prod','PROD'),('old','Pierwszy SOL')] %}
 <a {% if q.get('base','prod')==k %}aria-current="page"{% endif %} href="{{ link(base=k,grade='',filter='',q='') }}">{{ v }} vs 7.1</a>{% endfor %}</nav>{% endif %}</div>
 {% if tab=='calendar' %}
-<nav class="filters" aria-label="Miesiąc">{% for m in months %}<a {% if month==m %}aria-current="page"{% endif %} href="{{ link(month=m) }}">{{ month_label(m) }}</a>{% endfor %}</nav>
-<div class="viewer-actions viewer-between"><h2>{{ month_label(month)|capitalize }}</h2><nav class="filters" aria-label="Wariant widoczny w kalendarzu">
+<nav class="filters analysis-filters" aria-label="Miesiąc">{% for m in months %}<a {% if month==m %}aria-current="page"{% endif %} href="{{ link(month=m) }}">{{ month_label(m) }}</a>{% endfor %}</nav>
+<div class="viewer-actions viewer-between"><h2>{{ month_label(month)|capitalize }}</h2><nav class="filters analysis-filters" aria-label="Wariant widoczny w kalendarzu">
 {% for s,v in [('both','Razem'),('prod',left),('sol','SOL 7.1')] %}<a {% if mode==s %}aria-current="page"{% endif %} href="{{ link(show=s) }}">{{ v }}</a>{% endfor %}
 </nav></div><small>Aktywne wpisy · identyczne pozycje w widoku łącznym pokazujemy raz. Anulowane znajdziesz na liście.</small>
 {% call(item) calendar(month, grid, days) %}
@@ -101,21 +101,21 @@
 {% endcall %}
 {% elif tab=='list' %}
 {% if is_prod %}<p>Pełne wersje źródeł · {{ evidence_count }}/{{ active.total() }} wpisów PROD. Każdy wiersz to para lub pojedynczy wpis. Połączenie kilku wpisów może dać kilka wierszy.</p>
-<nav class="filters" aria-label="Ocena różnic">{% for k,v in grades.items() if counts[k] %}<a {% if q.get('grade')==k %}aria-current="page"{% endif %} href="{{ link(grade=k,filter='',q='') }}">{{ v }} · {{ counts[k] }}</a>{% endfor %}</nav>
+<nav class="filters analysis-filters" aria-label="Ocena różnic">{% for k,v in grades.items() if counts[k] %}<a {% if q.get('grade')==k %}aria-current="page"{% endif %} href="{{ link(grade=k,filter='',q='') }}">{{ v }} · {{ counts[k] }}</a>{% endfor %}</nav>
 {% else %}<p>Pierwszy przebieg poprzedza poprawki wykonawcy. Różnice obejmują też ich wpływ.</p>{% endif %}
-<form class="viewer-actions" method="get">
+<form class="viewer-actions analysis-filters" method="get">
 <input type="hidden" name="page" value="stage8"><input type="hidden" name="base" value="{{ q.get('base','prod') }}"><input type="hidden" name="grade" value="{{ q.get('grade','') }}">
-<label>Porównanie {% call select('filter') %}<option value="">Wszystkie wpisy</option>
+<label{% if q.get('filter') in labels or (is_prod and q.get('filter')=='gap') %} data-active-filter{% endif %}>Porównanie {% call select('filter') %}<option value="">Wszystkie wpisy</option>
 {% for k,v in labels.items() %}<option value="{{ k }}" {{ 'selected' if q.get('filter')==k }}>{{ v }} · {{ outcomes[k] }}</option>{% endfor %}
 {% if is_prod %}<option value="gap" {{ 'selected' if q.get('filter')=='gap' }}>Luki w źródłach</option>{% endif %}{% endcall %}</label>
-<label>Szukaj {{ input('q', 'search', value=q.get('q', '')) }}</label>
+<label{% if q.get('q') %} data-active-filter{% endif %}>Szukaj {{ input('q', 'search', value=q.get('q', '')) }}</label>
 {{ button('Filtruj', 'primary', 'submit') }}<a href="{{ link(grade='',filter='',q='') }}">Wyczyść</a></form>
 <p><small>Wyniki · {{ found|length }} z {{ cases|length }}</small></p>
 <div class="viewer-comparison viewer-comparison-header" aria-hidden="true"><div>{{ left }}</div><div>SOL 7.1</div><div>Porównanie</div></div>
 {% for p in found %}<a class="viewer-comparison" href="{{ link(case=p.key) }}">
 {{ entry(p.prod,left) }}{{ entry(p.sol,'SOL 7.1') }}
 <div>{% if is_prod %}{{ assessment_badge(p.assessment.grade) }}{% endif %}
-<small>{{ labels[p.outcome] }}{% for f in p.diff if f in diff_names %} · {{ diff_names.get(f,f) }}{% endfor %}</small>
+<small{% if p.outcome!='same' %} data-difference{% endif %}>{{ labels[p.outcome] }}{% for f in p.diff if f in diff_names %} · {{ diff_names.get(f,f) }}{% endfor %}</small>
 {% if is_prod and p.evidence!='available' %}<small>Brak dokładnej wersji</small>{% endif %}</div></a>{% else %}<p>Brak wyników dla tych filtrów.</p>{% endfor %}
 {% else %}
 <h2>Kontrole merytoryczne</h2><p class="muted">Odnośniki prowadzą do porównania z PROD.</p>
@@ -126,7 +126,7 @@
 <div class="viewer-scroll" role="region" aria-label="Miary pełnych przebiegów" tabindex="0"><table><tr><th scope="col">Miara</th><th scope="col">Pierwszy SOL</th><th scope="col">SOL 7.1</th></tr>
 {% if totals %}{% for k,v in kind_names.items() if totals.old[k] or totals.sol[k] %}<tr><td>{{ v }} · aktywne</td><td>{{ totals.old[k] }}</td><td>{{ totals.sol[k] }}</td></tr>{% endfor %}{% endif %}
 {% for k,v in [('completed','Odpowiedzi'),('validation_errors','Godziny zakończone błędem walidacji'),('deferred_hours','Godziny odroczone'),('unhandled','Źródła w kolejce'),('unknown_calls','Nieznany wynik'),('input_tokens','Tokeny wejścia'),('cached_tokens','Z pamięci podręcznej'),('output_tokens','Tokeny wyjścia'),('known_usd','USD wg cennika')] %}
-<tr><td>{{ v }}</td><td>{{ old.stats[k] }}</td><td>{{ stats[k] }}</td></tr>{% endfor %}
+<tr><th scope="row">{{ v }}</th><td>{{ old.stats[k] if old.stats[k] is defined and old.stats[k] is not none else 'Brak danych' }}</td><td>{{ stats[k] if stats[k] is defined and stats[k] is not none else 'Brak danych' }}</td></tr>{% endfor %}
 {% for k,v in [('interventions','Pytania'),('repeated_interventions','Ponowienia'),('offers','Grupy wyboru')] %}<tr><td>{{ v }}</td><td>{{ old[k] }}</td><td>{{ new[k] }}</td></tr>{% endfor %}</table></div>
 <p class="muted">PROD nie zawiera wiarygodnego podziału na typy ani opisów. Koszt według zużycia. Rozliczenie kredytów niepotwierdzone. Dla {{ complete_ops }} z {{ ops }} operacji PROD mamy migawkę i źródła dostępne na czas.</p></section>
 <section class="viewer-panel"><h2>Dni wolne · {{ days_off.expected }} dni w źródłach</h2>

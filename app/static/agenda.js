@@ -34,7 +34,7 @@
       const stamp = next?.dataset.asOf;
       if (template.content.childElementCount !== 1 || !next?.matches('section#sync-summary[data-coverage]') ||
           !['true', 'false'].includes(next.dataset.writesPaused) || !next.dataset.writeMode ||
-          !next.dataset.syncEffect || !next.dataset.decisionEffect ||
+          !next.dataset.syncEffect || !next.dataset.decisionEffect || !next.dataset.nextPlanned ||
           !next.querySelector('.freshness') || !next.querySelector('.refresh-error') ||
           next.querySelector(':not(div,span,strong,time,small,p)') ||
           !/(?:Z|\+00:00)$/.test(stamp) || !Number.isFinite(Date.parse(stamp))) {
@@ -42,6 +42,7 @@
       }
       if (Date.parse(stamp) < Date.parse(root.dataset.asOf)) return;
       if (next.dataset.writesPaused !== root.dataset.writesPaused) explainWrites(next.dataset);
+      document.getElementById('next-planned').textContent = next.dataset.nextPlanned;
       root.replaceWith(next);
     } catch {
       if (current()) root.querySelector('.refresh-error').hidden = false;
@@ -135,7 +136,7 @@
     if (point && restoreDeparture(point)) return;
     // If the link disappeared, prefer the original fragment to the start of the panel.
     const anchor = location.hash.slice(1);
-    const target = document.getElementById(anchor) ||
+    const target = document.getElementById(point?.id === 'priority-open' ? 'main' : anchor) ||
       document.querySelector('[aria-invalid=true], main > [role=alert], .decision-form [role=alert][tabindex]:not([hidden])') ||
       ((point?.id || anchor.startsWith('decision-')) && document.getElementById('main'));
     if (!target) return;
@@ -152,7 +153,8 @@
     const warning = target.form?.querySelector('[role=alert]');
     if (field && warning) {
       const span = field.getBoundingClientRect().bottom - warning.getBoundingClientRect().top;
-      if (span + 2 * focusInset <= innerHeight && !(window.visualViewport?.scale > 1)) {
+      const frame = viewport(warning);
+      if (span + 2 * focusInset <= frame.bottom - frame.top && !(window.visualViewport?.scale > 1)) {
         placeInView(warning, focusInset);
       } else field.scrollIntoView({block:'start'});
       return;
@@ -171,11 +173,28 @@
     const anchor = link.matches('[data-source-row],[data-open-action]')
       ? link.closest('[id^="row-"]') : link.closest('.proposal[id]');
     const departure = link.id ? {id:link.id, top:link.getBoundingClientRect().top} : null;
+    if (link.id === 'priority-open') departure.decision = link.hash.slice(1);
     history.replaceState({...history.state, departure}, '', anchor ? '#' + anchor.id : location.href);
   });
 
   // Six pixels for the outline plus one for fractional scroll rounding.
   const focusInset = 7;
+
+  // Match the reading frame used by review-position.js before this script loads.
+  function viewport(target) {
+    const view = window.visualViewport;
+    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    const right = left + (view?.width || innerWidth);
+    let bottom = top + (view?.height || innerHeight);
+    const nav = document.querySelector('.app-nav');
+    const box = nav?.getBoundingClientRect();
+    if (box && !(target instanceof Node && nav.contains(target)) && box.left < right && box.right > left &&
+        box.top < bottom && box.bottom >= bottom - 1) {
+      const style = getComputedStyle(nav);
+      if (style.position === 'sticky' && style.insetBlockEnd !== 'auto') bottom = Math.max(top, box.top);
+    }
+    return {left, top, right, bottom};
+  }
 
   // Inspect the destination once, after navigation, so manual pans stay put.
   // A native picker can reveal only its active segment even at normal scale
@@ -186,16 +205,22 @@
     requestAnimationFrame(() => {
       const target = document.activeElement;
       if (event.defaultPrevented || !target?.matches('a[href], button, summary, input, select')) return;
-      if (view.scale <= 1 && !target.matches('input[type=date], input[type=time], .actions button')) return;
+      const frame = viewport(target);
+      const hasBar = frame.bottom < view.offsetTop + view.height;
+      if (view.scale <= 1 && !hasBar && !target.matches('input[type=date], input[type=time], .actions button')) return;
       const style = getComputedStyle(target);
       const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
       const context = target.closest('label') || target;
       const box = context.getBoundingClientRect();
-      const wide = box.width + 2 * inset > view.width;
-      const tall = box.height + 2 * inset > view.height;
-      const clippedX = box.left - inset < view.offsetLeft || box.right + inset > view.offsetLeft + view.width;
-      const clippedY = box.top - inset < view.offsetTop || box.bottom + inset > view.offsetTop + view.height;
+      const wide = box.width + 2 * inset > frame.right - frame.left;
+      const tall = box.height + 2 * inset > frame.bottom - frame.top;
+      const clippedX = box.left - inset < frame.left || box.right + inset > frame.right;
+      const clippedY = box.top - inset < frame.top || box.bottom + inset > frame.bottom;
       if (!clippedX && !clippedY) return;
+      if (hasBar && view.scale <= 1 && !tall && !clippedX) {
+        placeInView(context, box.top);
+        return;
+      }
 
       // A long field or row needs its beginning. A wide button needs its
       // centered label. Neither has to fit across the whole viewport.
@@ -206,7 +231,7 @@
       }
       // Use the nearest edge for small targets. Chrome can clip the leading
       // outline of large targets when it rounds a nearest-edge scroll.
-      let inline = box.width > view.width / 2 ? 'start' : 'nearest';
+      let inline = box.width > (frame.right - frame.left) / 2 ? 'start' : 'nearest';
       if (wide && (style.textAlign === 'center' || target.matches('.filters a'))) inline = 'center';
       context.scrollIntoView({inline, block:tall ? 'start' : 'nearest', behavior:'instant'});
     });
@@ -236,8 +261,10 @@
     const box = target.getBoundingClientRect();
     if (!box.height) return;
     // Oversized sections keep their heading near the top.
-    const limit = innerHeight - box.height - focusInset;
-    const y = Math.max(focusInset, Math.min(top, limit >= focusInset ? limit : 20));
+    const frame = viewport(target);
+    const inset = frame.top + focusInset;
+    const limit = frame.bottom - box.height - focusInset;
+    const y = Math.max(inset, Math.min(top, limit >= inset ? limit : frame.top + 20));
     window.scrollBy(0, box.top - y);
   }
 
@@ -246,6 +273,9 @@
     if (!point.id || !Number.isFinite(point.top)) return false;
     const link = document.getElementById(point.id);
     if (!link?.matches('a[href]')) return false;
+    // The highlight can show another decision. The card anchor also stays the
+    // same for an offer whose earliest available option changed.
+    if (point.id === 'priority-open' && (!point.decision || link.hash.slice(1) !== point.decision)) return false;
     for (let parent = link.closest('details'); parent; parent = parent.parentElement.closest('details')) {
       parent.open = true;
     }
@@ -289,10 +319,11 @@
 
   function readingPoint(active) {
     if (active && active !== document.body) {
+      const frame = viewport(active);
       const box = active.getBoundingClientRect();
       // Includes native picker buttons, whose input need not match :focus-visible.
-      if (box.height && box.top < height && box.bottom > 0 &&
-          (box.top >= 0 || active.matches('a,button,summary,input,select,textarea'))) {
+      if (box.height && box.top < frame.bottom && box.bottom > frame.top &&
+          (box.top >= frame.top || active.matches('a,button,summary,input,select,textarea'))) {
         return active;
       }
     }

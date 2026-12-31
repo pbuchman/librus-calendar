@@ -24,7 +24,7 @@ function focusedControl() {
 
   const label = el.closest('label');
   const caption = label?.querySelector('.option-content strong, .field > span') || label ||
-    el.querySelector('.directory strong') || el;
+    el.querySelector('.app-nav-label, .directory strong') || el;
   const range = document.createRange();
   const nodes = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT);
   const text = [];
@@ -46,7 +46,7 @@ function focusedControl() {
           view:[v.offsetLeft,v.offsetTop,right,bottom]};
 }
 
-async function focusChecks({page, visit, size, report}) {
+async function focusChecks({page, visit, size, report, mobileOnly = false}) {
   const initial = page.viewportSize();
   const cdp = await page.context().newCDPSession(page);
   const failures = [];
@@ -119,6 +119,7 @@ async function focusChecks({page, visit, size, report}) {
       [320,640,'/review',null,'all_day'],
       [844,390,'/review',null,'all_day',true]
     ]) {
+      if (mobileOnly && (path !== '/review' || ![320,390].includes(width))) continue;
       await size(width,height);
       await visit(path);
       await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:2});
@@ -222,7 +223,9 @@ async function keyboardContextChecks({page, scenario, visit, size, report}) {
       await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:2});
       await settle();
       const {root} = await cdp.send('DOM.getDocument');
-      for (let i = 0; i < 10; i++) await page.keyboard.press('Tab');
+      for (let i = 0; i < 20 && !await page.evaluate(() => document.activeElement.id === 'refresh-activity'); i++) {
+        await page.keyboard.press('Tab');
+      }
       assert.equal(await page.evaluate(() => document.activeElement.id), 'refresh-activity');
       for (const key of ['Tab','Shift+Tab']) {
         if (key === 'Shift+Tab') await page.keyboard.press('Tab');

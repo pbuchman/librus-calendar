@@ -42,7 +42,22 @@ Standard alarmu całodniowego to 18:00 poprzedniego dnia. Gdy ta pora minęła, 
 
 ## Panel na telefonie i komputerze
 
-Szkolny terminarz dostosowuje jasny lub ciemny motyw do ustawienia urządzenia. Dzień grupuje terminy w agendzie. Stan wpisu odczytasz z tekstu etykiety, także bez rozróżniania kolorów. Na wąskim ekranie szczegóły źródła pojawiają się przed listą, a przyciski decyzji układają się jeden pod drugim. [Widoki demonstracyjne](testing.md#demo-na-ekranach).
+Szkolny terminarz używa Material 3 Expressive w wariancie „Mocny akcent”, z granatowym znakiem i jasnym lub ciemnym motywem zależnym od ustawienia urządzenia. Stan wpisu odczytasz z tekstu etykiety. Przy ograniczonym obszarze wyświetlania, także po powiększeniu tekstu, nawigacja przewija się razem ze stroną, dzięki czemu nie zasłania treści. Na typowym telefonie pasek jest przy dolnej krawędzi. Na szerokim ekranie menu jest z lewej. Szczegóły źródła na wąskim ekranie pojawiają się przed listą, a przyciski decyzji układają się jeden pod drugim. [Widoki demonstracyjne](testing.md#demo-na-ekranach).
+
+| Sekcja | Co tu sprawdzisz |
+| --- | --- |
+| **Agenda** | Ekran startowy z najpilniejszą decyzją i terminami według dnia. |
+| **Decyzje** | Wszystkie bieżące propozycje, w tym wybór jednego terminu z oferty. Licznik obejmuje całą listę. |
+| **Źródła** | Wiadomości, ogłoszenia i terminarz wraz z powiązanymi sprawami. Zakładka **Wiadomości** prowadzi bezpośrednio do skrzynki. |
+| **Stan** | **Aktywność** synchronizacji, **Podgląd** planu, **Diagnostyka** i ustawienia w zakładce **Kalendarz Google**, gdy połączenie jest dostępne. Zakładkę **Ewaluacja** udostępnia DEV z włączonym panelem porównań. |
+
+### Najpilniejsza decyzja na Agendzie
+
+Agenda wyróżnia jedną bieżącą decyzję z najbliższą chwilą, do której można ją podjąć. Karta i wiersz agendy pokazują obecną i proponowaną wartość zmiany, również gdy jednocześnie zmieniają się tytuł i godzina. Porównanie pomija ikonę kalendarza dodaną przez aplikację jako prefiks wpisu. Jeśli brak danych o dotychczasowym wpisie, karta zachowuje etykietę „Zmiana do sprawdzenia” i pokazuje brak obecnej wartości. Oferta z kilkoma opcjami liczy się jako jedna decyzja. O jej pilności rozstrzyga najwcześniejsza chwila utraty jednej z wciąż dostępnych opcji. **Otwórz decyzję** prowadzi bezpośrednio do właściwej karty, również na dalszej stronie kolejki. Opcje grupy są początkowo niezaznaczone.
+
+Gdy są co najmniej dwie decyzje, **Jeszcze N** pokazuje, ile pozostało po odjęciu wyróżnionej, i prowadzi do pełnej listy. Licznik w menu **Decyzje** obejmuje całą kolejkę, w tym wyróżnioną kartę. Diagnostyka, braki danych i sprawy bez aktualnej karty decyzji mają osobne komunikaty. Przy pustej kolejce Agenda pokazuje terminy bez wyróżnienia.
+
+Przykład w czasie warszawskim. Oferta ma opcję dziś o 12:00 i drugą jutro, a osobna decyzja ma termin dziś o 13:20. Przed 12:00 Agenda wyróżnia ofertę. Od 12:00, po kolejnym odczycie, pierwszeństwo ma decyzja do 13:20. Oferta z jutrzejszą opcją nadal liczy się raz. [Scenariusz odbioru](testing.md#granica-czasu-wyróżnionej-decyzji).
 
 ## Co rozstrzyga rodzic
 

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {materialMotion} = require('./material_motion_checks.cjs');
 
 async function settingsFromStdin() {
   process.stdin.setEncoding('utf8');
@@ -233,6 +234,7 @@ async function main() {
         variantReport.pages[name] = await snapshot(page, axeSource, folder, name, config.base + route, variant, disclosure);
       }
       variantReport.archiveJourney = await archiveJourney(page, config.base);
+      variantReport.motion = await materialMotion(page, page.getByRole('button', {name:'Filtruj', exact:true}));
       if (!config.pilot) variantReport.comparisonJourneys = await comparisonJourneys(page, config.base);
       await context.close();
     }

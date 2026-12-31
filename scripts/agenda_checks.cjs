@@ -2,15 +2,17 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {navigationChecks, decisionReturnChecks} = require('./agenda_navigation_checks.cjs');
+const {navigationChecks, decisionReturnChecks, sectionNavigationChecks} = require('./agenda_navigation_checks.cjs');
 const {panelReturnChecks} = require('./agenda_return_checks.cjs');
 const {linkChecks} = require('./agenda_link_checks.cjs');
 const {reflowChecks} = require('./agenda_reflow_checks.cjs');
 const {focusChecks, keyboardContextChecks} = require('./agenda_focus_checks.cjs');
 const {decisionViewChecks} = require('./agenda_decision_checks.cjs');
-const {actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks, zoomedQueueChecks} = require('./agenda_interaction_checks.cjs');
+const {
+  actionResizeChecks, diagnosticChecks, validationReturnChecks, keyboardDecisionChecks, zoomedQueueChecks, coveredDecisionCheck,
+} = require('./agenda_interaction_checks.cjs');
 
-async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser, errors, blockedRequests, display}) {
+async function checkAgenda(page, {baseURL, scenario, probe, qaOutput, scratch, browser, errors, blockedRequests, display}) {
   const evidence = [];
   const report = (ids, expected, actual) => {
     evidence.push({ids: ids.split(' '), viewport:page.viewportSize(), entry:new URL(page.url()).pathname,
@@ -97,9 +99,21 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
   }
 
   try {
-    if (scenario.startsWith('evaluation')) {
+    if (probe === 'mobile-focus') {
+      await focusChecks({page, visit, size, report, mobileOnly:true});
+    } else if (probe === 'priority') {
+      await priority();
+      await resolvePriority();
+    } else if (probe === 'covered-decision') {
+      await coveredDecisionCheck({page, get, visit, size, report});
+    } else if (scenario.startsWith('evaluation')) {
+      await sectionNavigationChecks({page, get, visit, size, focusIs, report, evaluation:true});
       await evaluationChecks();
     } else {
+      if (scenario === 'audit') {
+        await sectionNavigationChecks({page, get, visit, size, focusIs, report});
+        await priority();
+      }
       await linkChecks({scenario, page, get, visit, size, report});
       if (scenario === 'default') return evidence;
       if (scenario === 'history' || scenario === 'audit') {
@@ -124,15 +138,20 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
         await physicalControls();
         await refresh();
         await deadline();
+        await resolvePriority();
       }
     }
     assert.deepEqual(errors, []);
     assert.deepEqual(blockedRequests, []);
     report('37 48', 'Local Chrome, no unexpected network calls or script errors',
            {browser:browser.version(), errors, blockedRequests, emulation:'Chrome viewport, forced colors, keyboard and touch. No physical device, other engine or screen reader.'});
-    fs.writeFileSync(path.join(qaOutput, 'checks.json'), JSON.stringify({scenario, browser:browser.version(), evidence}, null, 2));
+    fs.writeFileSync(path.join(qaOutput, 'checks.json'), JSON.stringify({scenario, probe:probe || undefined, browser:browser.version(), evidence}, null, 2));
   } catch (error) {
-    fs.writeFileSync(path.join(qaOutput, 'incomplete.json'), JSON.stringify({scenario,evidence}, null, 2));
+    const active = await page.evaluate(() => ({
+      focus:document.activeElement?.id, departure:history.state?.departure, scroll:scrollY,
+    })).catch(() => null);
+    fs.writeFileSync(path.join(qaOutput, 'incomplete.json'),
+      JSON.stringify({scenario,entry:new URL(page.url()).pathname,active,errors,blockedRequests,evidence}, null, 2));
     console.error('Last completed check:', evidence.at(-1), 'at', new URL(page.url()).pathname);
     await shot('last-state');
     throw error;
@@ -144,7 +163,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     const device = selected ? devices.find(([width]) => String(width)===selected) : devices[1];
     assert.ok(device,'Unsupported audit viewport');
     await size(...device);
-    await visit('/');
+    await visit('/activity');
     const open = n => visit('/evaluation/' + String(n).repeat(32));
     const key = async locator => {
       await locator.focus();
@@ -152,13 +171,18 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await page.keyboard.press('Enter');
     };
     const screen = async () => {
-      const bad = await page.evaluate(() => {
-        const elements = [...document.querySelectorAll('main a, main summary, main input, main select, main button, .tabs a, .evaluation .verbatim')];
+      await page.waitForLoadState('load');
+      const bad = await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const elements = [...document.querySelectorAll('main a, main summary, main input, main select, main button, .app-nav a, .app-tabs a, .evaluation .verbatim')];
         return elements.filter(el => {
           const box = el.getBoundingClientRect();
           return box.height > 0 && (box.left < -1 || box.right > innerWidth+1 ||
             (el.clientWidth && !['INPUT','SELECT'].includes(el.tagName) && el.scrollWidth > el.clientWidth+1));
-        }).map(el => [el.tagName,el.id,el.textContent.slice(0,40)]);
+        }).map(el => ({tag:el.tagName, id:el.id, visible:el.checkVisibility({visibilityProperty:true}),
+          collapsed:Boolean(el.closest('details:not([open])')), width:el.clientWidth, content:el.scrollWidth,
+          box:el.getBoundingClientRect().toJSON(), viewport:innerWidth, ready:document.readyState}));
       });
       assert.deepEqual(bad, []);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
@@ -201,6 +225,10 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await get('.eval-day input[type=date]').fill('2030-03-02');
       await key(get('.eval-day button'));
       await get('#eval-hour-10').waitFor();
+      // The GET navigates to #hour-inspector. Finish the native fragment
+      // navigation before testing keyboard focus on a child summary.
+      await page.waitForLoadState('load');
+      await focusIs(get('#hour-inspector'));
       assert.equal(await get('.eval-hour').count(),24);
       await key(get('#eval-hour-10 > summary'));
       await key(get('#eval-hour-10 details > summary'));
@@ -214,6 +242,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await shot('hour-'+width);
       await key(get('#hour-inspector a.switch'));
       await get('#hour-inspector').waitFor();
+      await page.waitForLoadState('load');
+      await focusIs(get('#hour-inspector'));
       assert.equal(await get('.eval-hour').count(),0);
       report('E16 E17','Selected 24-hour day, true first receipt and source, decision and three calendars',
              {width,height,selectedDay:'2030-03-02',hour:9,overflow:0});
@@ -408,7 +438,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.equal(await drafts.nth(1).inputValue(), 'Projekt drugiej pozycji');
     await page.getByRole('button',{name:/^Przywróć wartości, .*pozycja 2$/}).click();
     report('U03 23', 'Matching accessible article, detail and isolated reset names', {each:100,otherDraftPreserved:true});
-    assert.match(await get('.freshness').innerText(), /Czas trwania próby 5 s/);
+    assert.match(await get('#attempt-duration').textContent(), /Czas trwania ostatniej próby\s+5 s/);
     report('UX08 04', 'Duration labelled separately from success time', {seconds:5});
     report('U03 23 44', 'One click to a focused exact card on page two and unique button names', {offset:100, unique:names.length+1});
     await visit('/activity');
@@ -489,6 +519,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await decisionViewChecks({page, get, visit, size, report});
     await keyboardDecisionChecks({page, get, visit, size, report});
     await zoomedQueueChecks({page, get, visit, size, report, display});
+    await coveredDecisionCheck({page, get, visit, size, report});
   }
 
   async function overview() {
@@ -498,7 +529,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.equal(original.proposals_review, 5);
     assert.equal(original.operations_unknown, 1);
     assert.equal(await get('.review-count strong').innerText(), '3');
-    assert.equal(await get('.tabs [aria-current=page]').innerText(), 'Agenda');
+    assert.equal(await get('.app-nav [aria-current=location] .app-nav-label').innerText(), 'Agenda');
     const decisions = await links('.entry [data-decision]');
     assert.equal(decisions.length, 4);
     const cardCount = new Set(decisions.map(item => item.url)).size;
@@ -516,7 +547,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await shot('home-' + w);
       await settings();
       assert.match(await get('.service-data').innerText(), /Ostatnia próba.*09:15/);
-      assert.match(await get('.service-data').innerText(), /Czas: 5 s/);
+      assert.equal(await get('#attempt-duration time').getAttribute('datetime'), 'PT5S');
       assert.match(await get('.probe-strip').innerText(), /Dostęp potwierdzony/);
       await get('#settings > summary').click();
       report('A1 U04 01 04 19 22', 'First title and unknown write visible, six entries, five review actions, one grouped choice', {firstTitleY:y,events:6,decisions:4});
@@ -544,9 +575,128 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await visit(link.url);
       await focusIs(get(new URL(link.url).hash));
     }
-    await get('.tabs [href="/"]').click();
+    await get('#menu-agenda').click();
     await get('#agenda-title').waitFor();
     report('F01 U03 V09 01 22 23', 'All active actions reach the current card, focus follows the anchor, empty quotes do not draw bars', {actions:decisions.length,cards:cardCount,preselected:0});
+  }
+
+  async function priority() {
+    await size(390, 844);
+    await visit('/');
+    const priority = get('#priority');
+    const open = priority.locator('#priority-open');
+    const more = priority.locator('#priority-more');
+    const title = await priority.locator('h2').innerText();
+    assert.equal(title, 'Spotkanie z autorem');
+    const cutoff = await priority.locator('.priority-deadline time').getAttribute('datetime');
+    assert.equal(cutoff, '2031-01-03T17:00:00+01:00');
+    const change = priority.locator('.priority-change');
+    assert.deepEqual(await change.locator('.priority-value span').allInnerTexts(), ['W kalendarzu', 'Propozycja']);
+    const values = await change.locator('.priority-value strong').allInnerTexts();
+    assert.equal(values.length, 2);
+    assert.match(values[0], /\b16:00$/);
+    assert.match(values[1], /\b17:00$/);
+    assert.equal(await more.innerText(), 'Jeszcze 2');
+    assert.equal(await more.getAttribute('href'), '/review');
+    assert.equal(await open.innerText(), 'Otwórz decyzję');
+    const firstFold = await page.evaluate(() => {
+      const nav = document.querySelector('.app-nav');
+      const navBox = nav.getBoundingClientRect();
+      const limit = Math.min(innerHeight, navBox.top);
+      const fullyVisible = element => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= limit &&
+          box.left >= 0 && box.right <= innerWidth;
+      };
+      const action = document.querySelector('#priority-open');
+      const box = action.getBoundingClientRect();
+      const points = [
+        [box.left + box.width / 2, box.top + box.height / 2],
+        [box.left + 4, box.top + box.height / 2], [box.right - 4, box.top + box.height / 2],
+        [box.left + box.width / 2, box.top + 4], [box.left + box.width / 2, box.bottom - 4],
+      ];
+      return {
+        scroll:scrollY, viewport:innerHeight, navPosition:getComputedStyle(nav).position,
+        navTop:navBox.top, navBottom:navBox.bottom,
+        fullTerms:[...document.querySelectorAll('.planner .entry')].filter(fullyVisible).length,
+        actionVisible:fullyVisible(action),
+        actionHits:points.filter(([x,y]) => action.contains(document.elementFromPoint(x,y))).length
+      };
+    });
+    assert.equal(firstFold.scroll, 0);
+    assert.equal(firstFold.navPosition, 'sticky');
+    assert.ok(firstFold.navTop > 0 && firstFold.navTop < firstFold.viewport &&
+      Math.abs(firstFold.navBottom - firstFold.viewport) <= 1, JSON.stringify(firstFold));
+    assert.ok(firstFold.fullTerms >= 1 && firstFold.actionVisible && firstFold.actionHits === 5, JSON.stringify(firstFold));
+    await shot('priority-first-fold');
+    await more.click();
+    await page.waitForURL('**/review', {waitUntil:'domcontentloaded'});
+    await get('.decisions .proposal').first().waitFor();
+    assert.equal(await get('.decisions .proposal').count(), 3);
+    await page.goBack();
+    await focusIs(more);
+    report('EXPRESSIVE', 'Three decisions, earliest cutoff and one complete visible term before scrolling',
+      {title, cutoff, firstFold, shortcut:'Jeszcze 2'});
+    await size(1440,1080);
+  }
+
+  async function resolvePriority() {
+    await size(390,844);
+    await visit('/');
+    const priority = get('#priority');
+    const open = priority.locator('#priority-open');
+    const title = await priority.locator('h2').innerText();
+    assert.equal(title, 'Spotkanie z autorem');
+    const destination = new URL(await open.getAttribute('href'), page.url());
+    const originalAction = await open.getAttribute('data-decision');
+    assert.equal(destination.pathname, '/review');
+    assert.match(destination.hash, /^#.+/);
+    const before = await api('proposals');
+    await open.click();
+    await page.waitForURL(destination.href, {waitUntil:'domcontentloaded'});
+    assert.equal(page.url(), destination.href);
+    const decision = get(destination.hash);
+    await focusIs(decision);
+    assert.equal(await decision.locator('h2').innerText(), title);
+    const action = decision.locator('button[value=approve]');
+    assert.equal(await action.innerText(), 'Tak, zaktualizuj');
+    const approvalGeometry = () => action.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const railTop = document.querySelector('.app-nav').getBoundingClientRect().top;
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      return {top:rect.top, bottom:rect.bottom, railTop, scroll:scrollY,
+        cardHeight:button.closest('.proposal').getBoundingClientRect().height,
+        hit:button.contains(document.elementFromPoint(x,y))};
+    });
+    const approvalBefore = await approvalGeometry();
+    if (!approvalBefore.hit || approvalBefore.top < 0 || approvalBefore.bottom > approvalBefore.railTop) {
+      await page.mouse.wheel(0, Math.round((approvalBefore.top + approvalBefore.bottom - approvalBefore.railTop) / 2));
+      await page.waitForFunction(button => {
+        const box = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      }, await action.elementHandle());
+    }
+    const approval = await approvalGeometry();
+    assert.ok(approval.top >= 0 && approval.bottom <= approval.railTop && approval.hit, JSON.stringify(approval));
+    const id = await decision.getAttribute('data-proposal-id');
+    assert.equal(before.find(proposal => proposal.id === id).status, 'review');
+    await submit(action);
+    assert.equal(new URL(page.url()).searchParams.get('notice'), 'resolved');
+    const saved = (await api('proposals')).find(proposal => proposal.id === id);
+    assert.equal(saved.status, 'pending');
+    assert.equal(saved.user_approved, true);
+    report('EXPRESSIVE', 'Open the priority from Agenda and save the update in two actions',
+      {title, stepsToResolution:2, scrollPixels:approval.scroll - approvalBefore.scroll, approvalBefore, approval, saved:saved.status});
+    await page.goBack();
+    if (new URL(page.url()).pathname === '/review') await page.goBack();
+    assert.equal(page.url(), baseURL + '/');
+    const replacement = await open.getAttribute('data-decision');
+    assert.ok(originalAction && replacement);
+    assert.notEqual(replacement, originalAction);
+    assert.notEqual(new URL(await open.getAttribute('href'), page.url()).href, destination.href);
+    await focusIs(get('#main'));
+    report('EXPRESSIVE', 'Back returns to Agenda without focusing the replacement decision',
+      {replacement:await priority.locator('h2').innerText(), focused:'main'});
   }
 
   async function decisionContext() {
@@ -603,7 +753,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       await focusIs(get('#main'));
       await visit('/events');
       for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
-      const review = get('.tabs a[href="/review"]');
+      const review = get('#menu-review');
       await focusIs(review);
       const outline = await review.evaluate(e => {
         const rect = e.getBoundingClientRect(), css = getComputedStyle(e);
@@ -614,10 +764,10 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       assert.ok(outline, 'Menu focus at ' + w);
       await page.keyboard.press('Enter');
       await get('.decisions').waitFor();
-      await get('.tabs a[href="/"]').click();
+      await get('#menu-agenda').click();
       await review.tap();
       await get('.decisions').waitFor();
-      await get('.tabs a[href="/"]').click();
+      await get('#menu-agenda').click();
       await review.click();
       await get('.decisions').waitFor();
       report('V03 V08 02 33 46', 'Full outline and decisions reached by Tab, Enter, pointer and touch', {outline,touch:true,keyboard:true});
@@ -648,8 +798,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
         await hit(get('#sync-control button'));
         await hit(get('#write-control button'));
         await get('#write-control button').focus();
-        await get('.tabs a[href="/sources"]').focus();
-        await focusIs(get('.tabs a[href="/sources"]'));
+        await get('#menu-sources').focus();
+        await focusIs(get('#menu-sources'));
         report('V02 02 03', 'No overflow, controls remain reachable with and without reserved scrollbar', {reserved:visible,targets:10});
       }
     }
@@ -813,7 +963,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
   async function example(name, times=1) {
     // Only override a synthetic loopback navigation, retaining the real security headers.
     // Match the page used to render each fixture, including its script hashes.
-    const routePath = {conflict:'/review', 'offer-conflict':'/review', gap:'/sources'}[name] || '/';
+    const routePath = {conflict:'/review', 'offer-conflict':'/review', gap:'/sources',
+                       'attempt-reload':'/activity'}[name] || '/';
     const url = baseURL + routePath + '?panel=' + name;
     const body = fs.readFileSync(path.join(scratch,name + '.html'), 'utf8');
     await page.route(url, async route => {
@@ -870,7 +1021,9 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     await page.emulateMedia({forcedColors:'active'});
     assert.equal(await page.evaluate(() => matchMedia('(forced-colors: active)').matches),true);
     assert.equal(await current.evaluate(e => getComputedStyle(e,'::before').content.includes('✓')),true);
-    assert.ok(await get('.tabs [aria-current=page]').evaluate(e => getComputedStyle(e).textDecorationLine.includes('underline')));
+    const selected = await get('.app-nav [aria-current=location], .app-tabs [aria-current=page]').evaluateAll(links =>
+      links.map(link => getComputedStyle(link).textDecorationLine.includes('underline')));
+    assert.deepEqual(selected, [true, true]);
     await shot('forced-colors');
     await page.emulateMedia({forcedColors:'none'});
     await visit('/review');
@@ -965,6 +1118,29 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
       }
       report('U02 04 05 36', 'Real rendered summary, fixed success, clock threshold and separate pause state', {name,stamp,stale});
     }
+    await settings();
+    await title.focus();
+    const attemptSnapshot = () => get('#diagnostics').evaluate(section => {
+      const read = id => section.querySelector(id)?.textContent.trim();
+      return {
+        started:read('#diagnostic-attempt-at'),
+        result:read('#diagnostic-attempt-result'),
+        duration:read('#attempt-duration'),
+        error:read('#diagnostic-attempt-error'),
+      };
+    });
+    const previousAttempt = await attemptSnapshot();
+    assert.match(previousAttempt.started, /09:15/);
+    assert.equal(previousAttempt.result, 'Pełny sukces');
+    assert.match(previousAttempt.duration, /5 s/);
+    await fetchVariant('attempt-refresh');
+    assert.match(await root.innerText(), /Ostatnie sprawdzenie nie powiodło się/);
+    assert.equal(await get('#settings').evaluate(el => el.open), true);
+    assert.deepEqual(await attemptSnapshot(), previousAttempt);
+    assert.equal(await title.inputValue(), draft);
+    assert.ok(await title.evaluate(e => document.activeElement === e));
+    report('EXPRESSIVE', 'Refresh shows live failure and retains the complete open diagnostics snapshot and draft',
+      {snapshot:previousAttempt, draftPreserved:true});
     const previous = await root.getAttribute('data-as-of');
     await fetchVariant('before','text/plain');
     await root.locator('.refresh-error').waitFor();
@@ -973,6 +1149,14 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.equal(await root.locator('.refresh-error time').getAttribute('datetime'), previous);
     await title.evaluate(e => e.form.reset());
     report('U02 36', 'Malformed responses preserve the last successful status read and the draft', {previous});
+    await example('attempt-reload');
+    await settings();
+    const reloaded = await attemptSnapshot();
+    assert.match(reloaded.started, /11:30/);
+    assert.equal(reloaded.result, 'Błąd');
+    assert.match(reloaded.duration, /13 s/);
+    assert.equal(reloaded.error, 'login_failed');
+    report('EXPRESSIVE', 'A new document shows all diagnostics from the later failed attempt', {snapshot:reloaded});
   }
 
   async function deadline() {
@@ -1024,7 +1208,8 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.match(await card('Zajęcia plastyczne').locator('.verbatim').innerText(), /Sprawdź termin/);
     for (const attempt of [
       () => card('Zajęcia plastyczne').locator('[data-open-source]').click({noWaitAfter:true}),
-      () => get('.tabs [href="/messages"]').click({noWaitAfter:true}),
+      () => get('#menu-sources').click({noWaitAfter:true}),
+      () => get('#menu-state').click({noWaitAfter:true}),
       () => page.reload(), () => page.goBack()
     ]) {
       const pending = page.waitForEvent('dialog');
@@ -1218,7 +1403,7 @@ async function checkAgenda(page, {baseURL, scenario, qaOutput, scratch, browser,
     assert.equal(paused.operations_unknown,1);
     assert.ok(paused.writes_paused);
     assert.match(await get('#sync-summary').innerText(), /Dostęp odzyskany/);
-    assert.match(await get('.freshness').innerText(), /Czas trwania próby 0 s/);
+    assert.equal(await get('#attempt-duration time').getAttribute('datetime'), 'PT0S');
     await shot('recovered');
     await accessStatus(true);
     report('U07 A5 12 38 39', 'Manual recovery with writes paused leaves every operation untouched', {events:paused.events,unknown:paused.operations_unknown});

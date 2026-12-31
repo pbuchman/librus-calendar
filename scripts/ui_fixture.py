@@ -63,6 +63,8 @@ CALENDAR_EVENTS = [
 def seed_store(path: Path, scenario='default') -> AppStore:
     """Explicit demo DB/config; no home configuration or external clients."""
     if scenario.startswith('evaluation'):
+        # macOS temp directories may enter through /var, an alias of /private/var.
+        path = path.resolve()
         directory = path.parent / ('live-' + path.stem)
         directory.mkdir(mode=0o700)
         path = directory / path.name

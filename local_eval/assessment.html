@@ -9,21 +9,21 @@
 <p>Brak ocen dla tej serii. <a href="{{ url(page='baseline') }}">Wróć do porównania</a></p>
 {% else %}
 <p><small>Ocena v{{ report.revision }} · {{ stamp(report.reviewed_at) }} · zbiór {{ report.cohort[:12] }} · wynik {{ report.result[:12] }}</small></p>
-{% if latest>1 %}<p>{% for n in range(1,latest+1) %}<a href="{{ url(page='assessment',rev=n) }}">Wersja {{ n }}</a> {% endfor %}</p>{% endif %}
+{% if latest>1 %}<nav class="filters analysis-filters" aria-label="Wersja oceny">{% for n in range(1,latest+1) %}<a href="{{ url(page='assessment',rev=n) }}"{% if n==report.revision %} aria-current="page"{% endif %}>Wersja {{ n }}</a>{% endfor %}</nav>{% endif %}
 <p>Wybrane rozbieżności z kompletem źródeł · {{ cases|length }}. Próba celowa. Wynik dotyczy tylko tych przypadków.</p>
-<p>Reakcja obejmuje wybór działania i moment decyzji. Kalendarz oceniamy na końcu okresu, z uwzględnieniem późniejszych potwierdzeń. Brak dowodów pozostawiamy bez rozstrzygnięcia.</p>
-<section class="viewer-panel viewer-score"><div class="viewer-scroll" role="region" aria-label="Zestawienie ocen" tabindex="0"><table>
+<div class="viewer-panel viewer-score analysis-key"><div class="viewer-scroll" role="region" aria-label="Zestawienie ocen" tabindex="0"><table>
 <thead><tr><th scope="col">Co oceniamy</th><th scope="col">Wariant</th><th scope="col">Zgodne</th><th scope="col">Nie<wbr>zgodne</th><th scope="col">Bez oceny</th></tr></thead>
 <tbody>{% for dim,name in dims.items() %}{% for side,label in sides.items() %}
-<tr><td>{{ name }}</td><td>{{ label }}</td>{% for grade in grades %}<td>{{ scores[side][dim][grade] }}</td>{% endfor %}</tr>
-{% endfor %}{% endfor %}</tbody></table></div></section>
+<tr><td>{{ name }}</td><th scope="row">{{ label }}</th>{% for grade in grades %}{% set count = scores[side][dim][grade] %}<td{% if grade=='wrong' and count %} data-difference{% endif %}>{{ count }}</td>{% endfor %}</tr>
+{% endfor %}{% endfor %}</tbody></table></div></div>
+<p>Reakcja obejmuje wybór działania i moment decyzji. Kalendarz oceniamy na końcu okresu, z uwzględnieniem późniejszych potwierdzeń. Brak dowodów pozostawiamy bez rozstrzygnięcia.</p>
 {% for c in cases %}<p><a href="#case-{{ loop.index }}">{{ loop.index }}. {{ c.title }}</a></p>{% endfor %}
 {% for c in cases %}
-<article class="viewer-panel" id="case-{{ loop.index }}">
+<article class="viewer-panel" id="case-{{ loop.index }}" tabindex="-1">
 <h2>{{ loop.index }}. {{ c.title }}</h2>
 <p>{{ c.evidence }}</p>
 <p><strong>Rekomendacja</strong> · {{ c.recommendation }}</p>
-<p><strong>Decyzja właściciela</strong> · {{ c.expected.detail if c.expected else 'Nierozstrzygnięte' }}</p>
+<p class="analysis-key"><strong>Decyzja właściciela</strong> · {{ c.expected.detail if c.expected else 'Nierozstrzygnięte' }}</p>
 <div class="viewer-split">
 {% for side,label in sides.items() %}<div><h3>{{ label }}</h3>
 {% for dim,name in dims.items() %}<p>{{ name }} · <span class="status-tag {{ 'warning' if c[side][dim]!='ok' }}">{{ grades[c[side][dim]] }}</span></p>{% endfor %}

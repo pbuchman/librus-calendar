@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import 'material.html' as ui with context %}
 {% from 'controls.html' import button, select %}
+{% macro cost(value) -%}{{ value ~ ' USD' if value is defined and value is not none else 'Brak danych o koszcie' }}{%- endmacro %}
 {% block main %}
 {% if status=='pending' %}
 {% call ui.screen('dashboard', 'Historia i jakość decyzji') %}
@@ -8,18 +9,11 @@
 {% endcall %}
 {% elif selected %}
 {% call ui.screen('detail', case.title, url(page=page,pair=pair,grade=grade) ~ '#c' ~ selected, '← Wróć do listy') %}
-{% for ref in case.get('reference',[]) %}<article class="viewer-panel"><details><summary>Dowód z etapu 8 · {{ ref.grade }}</summary>
-{% if ref.prod %}<p>PROD · {{ ref.prod.start }} · {{ ref.prod.title }}</p>{% endif %}<p>{{ ref.reason }}</p></details></article>{% endfor %}
 {% for check in case.checks %}<p>{{ check }}</p>{% endfor %}
-{% for n in case.sources %}{% set row=(rows|sort(attribute='visible'))[n|int-1] %}
-<article class="viewer-panel"><details><summary>Źródło {{ n }} · {{ row.source.title }} · {{ stamp(row.visible) }}</summary>
-<div class="viewer-evidence">{{ row.source.text }}</div>
-{% if row.source.metadata %}<p>{{ row.source.metadata.get('visible_text','') }}</p>{% endif %}</details></article>
-{% endfor %}
 <div class="viewer-metrics viewer-variants">
 {% for label,seq in case.outputs|dictsort %}
 <section class="viewer-panel"><h2>{{ label }}</h2>
-{% if status=='scored' %}{% set verdict=grades[selected][label] %}<span class="status-tag {{ 'warning' if verdict.grade in ['regression','unknown'] }}">{{ labels[verdict.grade] }}</span><p>{{ verdict.reason }}</p>{% endif %}
+{% if status=='scored' %}{% set verdict=grades[selected][label] %}<span class="status-tag {{ 'warning' if verdict.grade in ['regression','unknown'] }}"{% if verdict.grade=='regression' %} data-difference{% endif %}>{{ labels[verdict.grade] }}</span><p>{{ verdict.reason }}</p>{% endif %}
 {% for i in seq %}<div class="viewer-row"><small>{{ stamp(i.at) }} · {{ i.kind }} · {{ i.status }}</small>
 <h3>{{ i.title }}</h3>
 {% if i.get('start') %}<b>{{ i.start }} → {{ i.end }}</b>{% endif %}
@@ -30,36 +24,45 @@
 {% for n in i.get('sources',[]) if n in cases or n.isdigit() %}<a href="{{ url(page=page,pair=pair,grade=grade,case=n) }}">#{{ n }}</a> {% endfor %}
 </div>{% else %}<p>Brak działania</p>{% endfor %}</section>
 {% endfor %}</div>
+{% for ref in case.get('reference',[]) %}<article class="viewer-panel"><details><summary>Dowód z etapu 8 · {{ ref.grade }}</summary>
+{% if ref.prod %}<p>PROD · {{ ref.prod.start }} · {{ ref.prod.title }}</p>{% endif %}<p>{{ ref.reason }}</p></details></article>{% endfor %}
+{% for n in case.sources %}{% set row=(rows|sort(attribute='visible'))[n|int-1] %}
+<article class="viewer-panel"><details><summary>Źródło {{ n }} · {{ row.source.title }} · {{ stamp(row.visible) }}</summary>
+<div class="viewer-evidence">{{ row.source.text }}</div>
+{% if row.source.metadata %}<p>{{ row.source.metadata.get('visible_text','') }}</p>{% endif %}</details></article>
+{% endfor %}
 {% endcall %}
 {% else %}
 {% call ui.screen('dashboard', 'Historia i jakość decyzji') %}
 {% if status=='scored' %}
-<p>Rekomendacja <b>{{ score.recommendation }}</b> · okres od 1 września · próg 70% · jeden przebieg na wariant</p>
+<p class="analysis-key">Rekomendacja <strong>{{ score.recommendation }}</strong> · okres od 1 września · próg 70% · jeden przebieg na wariant</p>
 <div class="viewer-metrics viewer-variants">{% for a in 'ABC' %}{% set v=score[a] %}
 <section class="viewer-panel">
 <h2>{{ a }} · {{ {'A':'Pełna agenda','B':'Indeks historii','C':'Bez indeksu'}[a] }}</h2>
-<p><strong>{{ '{:,}'.format(usage[a].input).replace(',',' ') if usage[a].input else 'brak' }}</strong> tokenów wejścia
-{% if a!='A' and usage[a].input %} · −{{ '%.2f'|format(100-100*usage[a].input/usage.A.input) }}%{% endif %}</p>
+<p>{% if usage[a].input is not none %}<strong>{{ '{:,}'.format(usage[a].input).replace(',',' ') }}</strong> tokenów wejścia
+{% if a!='A' and usage.A.input %} · {{ '%+.2f'|format(100*usage[a].input/usage.A.input-100) }}%{% endif %}{% else %}Brak danych o tokenach wejścia{% endif %}</p>
 <p>Jakość · {{ {'pass':'zaliczona','fail':'niezaliczona','unknown':'nierozstrzygnięta'}[v.quality] }}</p>
 <div class="viewer-sparkline" role="region" aria-label="Zużycie tokenów w czasie · {{ a }}" tabindex="0">{% for t in usage[a].timeline %}
-<progress max="100000" value="{{ [100000,t.tokens or 0]|min }}" aria-label="{{ stamp(t.at) }} · {{ t.tokens }} tokenów" title="{{ stamp(t.at) }} · {{ t.tokens }}"></progress>
+{% if t.tokens is none %}
+<span class="viewer-sparkline-missing" role="img" aria-label="{{ stamp(t.at) }} · brak danych o tokenach" title="{{ stamp(t.at) }} · brak danych o tokenach">—</span>
+{% else %}<progress max="100000" value="{{ [100000,t.tokens]|min }}" aria-label="{{ stamp(t.at) }} · {{ t.tokens }} tokenów" title="{{ stamp(t.at) }} · {{ t.tokens }}"></progress>{% endif %}
 {% endfor %}</div>
-<small>{{ usage[a].calls }} zapytań · pełna seria {{ v.full.usd }} USD</small>
+<small>{{ usage[a].calls }} zapytań · pełna seria {{ cost(v.full.usd) }}</small>
 <p>{{ v.period.active }} aktywnych · {{ v.questions }} pytań · {{ v.open }} otwartych</p>
 <details><summary>Rozliczenie</summary>
 {% if a!='A' %}<p>Prognoza na A · {{ forecast[a] }}</p>{% endif %}
-<p>Od września · cache {{ usage[a].cached }} · wyjście {{ usage[a].output }} · {{ usage[a].usd }} USD</p>
-<p>Sierpień · {{ v.warmup.input }} wejścia · {{ v.warmup.usd }} USD</p></details></section>
+<p>Od września · cache {{ usage[a].cached }} · wyjście {{ usage[a].output }} · {{ cost(usage[a].usd) }}</p>
+<p>Sierpień · {% if v.warmup.input is not none %}{{ v.warmup.input }} wejścia{% else %}Brak danych o tokenach wejścia{% endif %} · {{ cost(v.warmup.usd) }}</p></details></section>
 {% endfor %}</div>
-<nav class="filters" aria-label="Para wariantów">{% for p in ['AB','AC','BC'] %}<a {% if p==pair %}aria-current="page"{% endif %} href="{{ url(page=page,pair=p,grade=grade) }}">{{ p[0] }} ↔ {{ p[1] }}</a>{% endfor %}</nav>
+<nav class="filters analysis-filters" aria-label="Para wariantów">{% for p in ['AB','AC','BC'] %}<a {% if p==pair %}aria-current="page"{% endif %} href="{{ url(page=page,pair=p,grade=grade) }}">{{ p[0] }} ↔ {{ p[1] }}</a>{% endfor %}</nav>
 <details><summary>Kalendarz · {{ pair }}</summary>
-{% for entry in score.pairs[pair] %}<div class="viewer-split viewer-row">{% for e in [entry.prod,entry.sol] %}<div>{{ e.start ~ ' · ' ~ e.title if e else '—' }}</div>{% endfor %}</div>{% endfor %}</details>
-<form class="viewer-actions" method="get"><input type="hidden" name="page" value="stage9"><input type="hidden" name="pair" value="{{ pair }}"><label>Ocena {% call select('grade') %}<option value="">Wszystkie oceny</option>{% for g,l in labels.items() %}<option value="{{ g }}" {{ 'selected' if grade==g }}>{{ l }}</option>{% endfor %}{% endcall %}</label>{{ button('Filtruj', 'primary', 'submit') }}</form>
+{% for entry in score.pairs[pair] %}<div class="viewer-split viewer-row">{% for e in [entry.prod,entry.sol] %}<div><span class="muted">{{ pair[loop.index0] }} · </span>{{ e.start ~ ' · ' ~ e.title if e else 'Brak wpisu' }}</div>{% endfor %}</div>{% endfor %}</details>
+<form class="viewer-actions analysis-filters" method="get"><input type="hidden" name="page" value="stage9"><input type="hidden" name="pair" value="{{ pair }}"><label{% if grade in labels %} data-active-filter{% endif %}>Ocena {% call select('grade') %}<option value="">Wszystkie oceny</option>{% for g,l in labels.items() %}<option value="{{ g }}" {{ 'selected' if grade==g }}>{{ l }}</option>{% endfor %}{% endcall %}</label>{{ button('Filtruj', 'primary', 'submit') }}</form>
 {% else %}<p>Ocena przed ujawnieniem wyników. Kolejność X, Y i Z jest losowana osobno dla każdej sprawy.</p>{% endif %}
 <h2>Źródła, decyzje i kontrole · {{ cases|length }}</h2>
 {% for k,c in cases|dictsort %}<a class="viewer-row" id="c{{ k }}" href="{{ url(page=page,pair=pair,grade=grade,case=k) }}"><b>{{ k }}</b> · {{ c.title or 'Bez tytułu' }}
 {% if not c.included %}<small> · przygotowanie</small>{% endif %}
-{% for a in pair %}<span class="status-tag">{{ a }} · {{ labels[grades[k][a].grade] }}</span>{% endfor %}</a>{% endfor %}
+{% for a in pair %}{% set grade_code = grades[k][a].grade %}<span class="status-tag"{% if grade_code=='regression' %} data-difference{% endif %}>{{ a }} · {{ labels[grade_code] }}</span>{% endfor %}</a>{% else %}<p>Brak spraw dla tej oceny.</p>{% endfor %}
 {% endcall %}
 {% endif %}
 {% endblock %}

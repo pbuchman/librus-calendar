@@ -1,5 +1,6 @@
 {% from 'controls.html' import select %}
-<label class="decline-reason">Powód odrzucenia (opcjonalnie)
+<label class="decline-reason field">
+  <span>Powód odrzucenia (opcjonalnie)</span>
   {% call select('decline_reason') %}
     <option value="">Bez powodu</option>
     {% for code, text in decline_reasons.items() %}<option value="{{ code }}">{{ text }}</option>{% endfor %}

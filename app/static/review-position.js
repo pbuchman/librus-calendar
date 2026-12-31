@@ -16,11 +16,20 @@
   let width = innerWidth, height = innerHeight, anchor;
   let loading = true;
 
-  // Rects and elementFromPoint use layout coordinates. A pinch zoom exposes
-  // just one movable rectangle inside that layout.
-  function viewport() {
+  // Rects and elementFromPoint use layout coordinates. Under pinch zoom the
+  // bottom bar may cover part of the visual viewport or lie outside it.
+  function viewport(target) {
     const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
-    return {left, top, right:left + (view?.width || width), bottom:top + (view?.height || height)};
+    const right = left + (view?.width || innerWidth);
+    let bottom = top + (view?.height || innerHeight);
+    const nav = document.querySelector('.app-nav');
+    const box = nav?.getBoundingClientRect();
+    if (box && !nav.contains(target || null) && box.left < right && box.right > left &&
+        box.top < bottom && box.bottom >= bottom - 1) {
+      const style = getComputedStyle(nav);
+      if (style.position === 'sticky' && style.insetBlockEnd !== 'auto') bottom = Math.max(top, box.top);
+    }
+    return {left, top, right, bottom};
   }
 
   function readable(button, frame) {
@@ -33,19 +42,20 @@
 
   function visiblePoint() {
     const frame = viewport();
-    const visible = box => box.height && box.width && box.top < frame.bottom && box.bottom > frame.top &&
-      box.left < frame.right && box.right > frame.left;
+    const visible = (box, bounds=frame) => box.height && box.width && bounds.top < bounds.bottom &&
+      box.top < bounds.bottom && box.bottom > bounds.top && box.left < bounds.right && box.right > bounds.left;
     const active = document.activeElement;
     if (active && active !== document.body) {
       const box = active.getBoundingClientRect();
-      if (visible(box) && (box.top >= frame.top || active.matches('a,button,summary,input,select,textarea')) &&
-          (!active.matches('.actions button') || readable(active, frame))) {
+      const bounds = active.closest('.app-nav') ? viewport(active) : frame;
+      if (visible(box, bounds) && (box.top >= bounds.top || active.matches('a,button,summary,input,select,textarea')) &&
+          (!active.matches('.actions button') || readable(active, bounds))) {
         return active.closest('.decision-form :is(.field, .checkbox)') || active;
       }
     }
 
     const list = document.querySelector('.decisions');
-    if (!list || !(view?.pageTop ?? scrollY)) return null;
+    if (!list || frame.bottom - frame.top < 2 || !(view?.pageTop ?? scrollY)) return null;
     const column = list.getBoundingClientRect();
     const zoomed = view?.scale > 1;
     const x = zoomed ? (Math.max(frame.left,column.left) + Math.min(frame.right,column.right)) / 2 :
@@ -55,12 +65,13 @@
     // At normal scale the only actions may be in a strip above the next
     // heading. Under zoom, keep the field at the actual reading point.
     if (!zoomed) {
-      for (const point of [hit, document.elementFromPoint(x, 1), document.elementFromPoint(x, height - 1)]) {
+      for (const point of [hit, document.elementFromPoint(x, frame.top + 1), document.elementFromPoint(x, frame.bottom - 1)]) {
         const actions = point?.closest('.proposal')?.querySelector('.actions');
         if (!actions) continue;
         for (const button of actions.querySelectorAll('button')) {
           const box = button.getBoundingClientRect();
-          if (box.height && box.top + box.height/2 > 0 && box.top + box.height/2 < height) return actions;
+          const middle = box.top + box.height / 2;
+          if (box.height && middle > frame.top && middle < frame.bottom) return actions;
         }
       }
     }
@@ -91,7 +102,7 @@
       text.setEnd(node, index + 1);
       if (visible(text.getBoundingClientRect())) return text;
     }
-    return hit.getBoundingClientRect().height <= height ? hit : card;
+    return hit.getBoundingClientRect().height <= frame.bottom - frame.top ? hit : card;
   }
 
   function position() {
@@ -119,28 +130,31 @@
     const {target,button} = anchor;
     const box = target.getBoundingClientRect();
     if (!box.height) return;
+    const element = target instanceof Range ? target.startContainer.parentElement : target;
+    const frame = viewport(element);
     if (view?.scale > 1) {
       if (target instanceof Range) {
         // A text fragment has no scrollIntoView. Center the reading point.
-        window.scrollBy(box.left + box.width/2 - view.offsetLeft - view.width/2,
-                        box.top + box.height/2 - view.offsetTop - view.height/2);
+        window.scrollBy(box.left + box.width/2 - (frame.left + frame.right)/2,
+                        box.top + box.height/2 - (frame.top + frame.bottom)/2);
       } else {
         (button || target).scrollIntoView({inline:button ? 'center' : 'start', block:'center', behavior:'instant'});
       }
       // Near a card edge, centering can also bring a neighbor's actions
       // back. Keep the visible area within the card when it is tall enough.
-      const element = target instanceof Range ? target.startContainer.parentElement : target;
+      const current = viewport(element);
       const card = element.closest('.proposal')?.getBoundingClientRect();
-      if (card && card.height >= view.height) {
-        const top = card.top - view.offsetTop;
-        const bottom = card.bottom - view.offsetTop - view.height;
+      if (card && card.height >= current.bottom - current.top) {
+        const top = card.top - current.top;
+        const bottom = card.bottom - current.bottom;
         window.scrollBy(0, Math.max(top, Math.min(0, bottom)));
       }
-    } else if (button && box.height + 2 * focusInset > height) {
+    } else if (button && box.height + 2 * focusInset > frame.bottom - frame.top) {
       button.scrollIntoView({inline:'center', block:'center', behavior:'instant'});
     } else {
-      const limit = height - box.height - focusInset;
-      const top = Math.max(focusInset, Math.min(anchor.top, limit >= focusInset ? limit : 20));
+      const inset = frame.top + focusInset;
+      const limit = frame.bottom - box.height - focusInset;
+      const top = Math.max(inset, Math.min(anchor.top, limit >= inset ? limit : frame.top + 20));
       window.scrollBy(0, box.top - top);
     }
     // Ignore the scroll events generated by this adjustment.
@@ -152,7 +166,7 @@
   // unseen operation on Enter or Space (Space activates on key release).
   function guardActivation(event) {
     if (!['Enter', ' '].includes(event.key) || !event.target.matches('.decision-form .actions button')) return;
-    if (!readable(event.target, viewport())) event.preventDefault();
+    if (!readable(event.target, viewport(event.target))) event.preventDefault();
   }
   document.addEventListener('keydown', guardActivation);
   document.addEventListener('keyup', guardActivation);

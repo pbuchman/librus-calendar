@@ -66,7 +66,8 @@ class OfferWebTests(unittest.TestCase):
         self.assertNotIn('value="option0"', page)
         self.assertNotIn('Termin minął', page)
         self.assertIn('Sala 2', page)
-        self.assertIn('Decyzje <span class="count">2</span>', page)
+        self.assertIn('<span class="app-nav-count" aria-hidden="true">2</span>', page)
+        self.assertIn('<span class="visually-hidden">do podjęcia 2</span>', page)
         self.assertIn('action="/proposals/p1"', page)
         self.assertEqual(len(self.client.get('/api/proposals').json()), 100)
         self.assertEqual(len(self.client.get('/api/proposal-groups').json()[0]['members']), 3)
@@ -90,7 +91,8 @@ class OfferWebTests(unittest.TestCase):
         status = self.store.status()
         self.store.status = lambda: {**status, 'proposals_review': 1}
         page = self.client.get('/review').text
-        self.assertIn('Decyzje <span class="count">1</span>', page)
+        self.assertIn('<span class="app-nav-count" aria-hidden="true">1</span>', page)
+        self.assertIn('<span class="visually-hidden">do podjęcia 1</span>', page)
         self.assertIn('Wybrany termin wymaga sprawdzenia', page)
         self.assertIn('action="/proposals/option1"', page)
         self.assertNotIn('action="/proposals/option0"', page)
@@ -112,7 +114,10 @@ class OfferWebTests(unittest.TestCase):
         status = self.store.status()
         self.store.status = lambda: {**status, 'proposals_review': 0}
         page = self.client.get('/review').text
-        self.assertIn('Decyzje <span class="count">0</span>', page)
+        decision_nav = page.split('id="menu-review"', 1)[1].split('</a>', 1)[0]
+        self.assertIn('<span class="app-nav-label">Decyzje</span>', decision_nav)
+        self.assertNotIn('class="app-nav-count"', decision_nav)
+        self.assertNotIn('do podjęcia', decision_nav)
         self.assertIn('Brak otwartych decyzji', page)
         self.assertNotIn('action="/proposals/option1"', page)
         self.assertNotIn('Wybrany termin wymaga sprawdzenia', page)

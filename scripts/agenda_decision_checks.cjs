@@ -9,6 +9,11 @@ async function decisionViewChecks({page, get, visit, size, report}) {
     requestAnimationFrame(() => requestAnimationFrame(done))));
   const card = cards.nth(3);
   const reject = card.locator('button[value=reject]');
+  const railHeight = () => page.locator('.app-rail').evaluate(el => {
+    const style = getComputedStyle(el);
+    return style.position === 'sticky' && style.insetBlockEnd !== 'auto' ?
+      innerHeight - el.getBoundingClientRect().top : 0;
+  });
   async function scrollTo(element, y) {
     await page.mouse.wheel(0, Math.round((await element.boundingBox()).y - y));
     await page.waitForFunction(([el,y]) => Math.abs(el.getBoundingClientRect().top - y) < 3,
@@ -20,7 +25,11 @@ async function decisionViewChecks({page, get, visit, size, report}) {
   const inspect = () => card.evaluate(el => {
     const label = el.querySelector('.action-context');
     const context = label?.getBoundingClientRect();
-    const visible = box => box && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
+    const rail = document.querySelector('.app-rail');
+    const style = getComputedStyle(rail);
+    const bottom = style.position === 'sticky' && style.insetBlockEnd !== 'auto' ?
+      rail.getBoundingClientRect().top : innerHeight;
+    const visible = box => box && box.height > 0 && box.top >= 0 && box.bottom <= bottom &&
                            box.left >= 0 && box.right <= document.documentElement.clientWidth;
     const buttons = [...el.querySelectorAll('button')].map(button => {
       const b = button.getBoundingClientRect();
@@ -84,7 +93,7 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       await page.waitForURL('**/review', {waitUntil:'commit'});
       await page.waitForFunction(() => document.readyState === 'interactive');
       // At the trailing edge in portrait, only approve and reject fit.
-      const y = rotateFirst ? (from === phone ? 794 : 169) : (from === phone ? 720 : 200);
+      const y = (rotateFirst ? (from === phone ? 794 : 169) : (from === phone ? 720 : 200)) - await railHeight();
       await scrollTo(reject, y);
       assert.ok(await stillLoading());
       before = await inspect();
@@ -144,7 +153,7 @@ async function decisionViewChecks({page, get, visit, size, report}) {
       // while the next proposal already occupies the middle of the viewport.
       const trailing = mode === 'edge' && from === phone;
       await scrollTo(trailing ? card.locator('button[type=reset]') : reject,
-                     mode === 'edge' ? 34 : (from === phone ? 780 : 164));
+                     mode === 'edge' ? 34 : (from === phone ? 780 : 164) - await railHeight());
       const before = await inspect();
       assert.equal(before.buttons.find(b => b.action === (trailing ? 'reset' : 'reject')).hits, 5);
       const focus = await page.evaluateHandle(() => document.activeElement);

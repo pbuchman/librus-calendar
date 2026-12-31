@@ -3,13 +3,13 @@
 {% from 'case.html' import comparison, reason, offer_scope with context %}
 {% call ui.screen('collection', 'Decyzje', '/', 'Wróć do agendy', 'decisions-agenda', count=review_count) %}
 {% if conflict %}
-  <section role="alert" class="error" tabindex="-1">
+  <section role="alert" class="error decision-conflict" tabindex="-1">
     <h2>Nie zapisano ponownie decyzji</h2>
     <p>Aktualny stan mógł się zmienić. Sprawdź najnowszą propozycję i jej źródła.</p>
     {% set current = view.by_action.get(view.by_proposal.get(proposal_id)) %}
     {% set offer = view.groups|selectattr('id', 'equalto', group_id)|first if group_id else none %}
     {% if current %}
-      <p><strong>{{ current.title|title_text }}</strong> {{ current|delivery }}</p>
+      <p><strong>{{ current.title|title_text }}</strong> {{ ui.status(current) }}</p>
       <a id="current-{{ current.id|row_id }}" href="{{ link('/actions', current.id, anchor='detail') }}">Sprawdź aktualny stan</a>
     {% elif offer %}
       {% set selected = offer.members|selectattr('id', 'equalto', offer.selected_proposal_id)|first %}
@@ -46,7 +46,14 @@
 <section id="issues" class="paper" tabindex="-1">
   <h2>Sprawy wymagające wyjaśnienia</h2>
   {% for group in view.groups if group.stale and group.status == 'open' %}<p>Treść oferty zmieniła się i wymaga ponownej analizy.</p>{% endfor %}
-  {% for case in view.issues %}<p><a id="issue-{{ case.id|row_id }}" href="{{ link('/actions', case.id, anchor='detail') }}">{{ case.title|title_text }}</a> {{ case|delivery }}</p>{% endfor %}
+  {% if view.issues %}
+    <ul class="related">
+      {% for case in view.issues %}
+        <li><a id="issue-{{ case.id|row_id }}" href="{{ link('/actions', case.id, anchor='detail') }}">{{ case.title|title_text }}</a>
+          {{ ui.status(case) }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
 </section>
 {% endif %}
 {% endcall %}

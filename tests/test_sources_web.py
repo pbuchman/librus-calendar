@@ -1,10 +1,12 @@
 """Read-only source navigation remains private, escaped and separate from decisions."""
+import re
+import unittest
+
 from test_web import FakeStore
-from test_support import TEST_CONFIG
+from test_support import TEST_CONFIG, calendar_comparison_rows
 from app.web import create_app
 from app.source_preview import SOURCE_PREVIEW_PLANNER_VERSION
 from fastapi.testclient import TestClient
-import unittest
 
 
 class SourceStore(FakeStore):
@@ -213,26 +215,44 @@ class SourcesWebTests(unittest.TestCase):
         self.assertIn('/actions/a1',page)
         for sid in ('s0','s1','s2'):
             self.assertIn('/sources/'+sid,page)
-        self.assertIn('Zatwierdzony tytuł → Proponowany tytuł &lt;script&gt;unsafe',page)
-        self.assertIn('08.03.2030, 10:00 → 09.03.2030, 11:00',page)
+        def assert_closed_snapshot_after_changes(html):
+            snapshot = re.search(r'(<details\b[^>]*class="calendar-snapshot"[^>]*>)(.*?)</details>', html, re.DOTALL)
+            self.assertIsNotNone(snapshot)
+            self.assertNotRegex(snapshot[1], r'\sopen(?=[\s=>])')
+            self.assertIn('class="comparison-records"', snapshot[2])
+            self.assertEqual(html.count('class="comparison-records"'), 1)
+            comparisons = html.index('<dl class="comparison-values">')
+            self.assertLess(html.index('</dl>', comparisons), snapshot.start())
+            self.assertLess(snapshot.end(), html.index('class="decision-form"'))
+
+        updated = dict(calendar_comparison_rows(page))
+        self.assertEqual(updated['Tytuł'], 'Zatwierdzony tytuł → Proponowany tytuł <script>unsafe</script>')
+        self.assertEqual(updated['Początek'], '08.03.2030, 10:00 → 09.03.2030, 11:00')
+        assert_closed_snapshot_after_changes(page)
         self.assertIn('ostatnim zapisanym odczytem kalendarza',page)
         self.assertNotIn('<script>',page)
         self.assertIn('value="approve"',page)
         self.assertIn('name="csrf"',page)
+        detail = self.client.get('/actions/a1').text
+        self.assertIn('class="comparison-records"', detail)
+        self.assertNotIn('class="calendar-snapshot"', detail)
         proposal['kind']='cancel'
         cancel=self.client.get('/review').text
         self.assertIn('Obecny zapis → po potwierdzeniu odwołania',cancel)
-        self.assertIn('Zatwierdzony tytuł → brak',cancel)
-        self.assertIn('08.03.2030, 10:00 → brak',cancel)
+        cancelled = dict(calendar_comparison_rows(cancel))
+        self.assertEqual(cancelled['Tytuł'], 'Zatwierdzony tytuł → brak')
+        self.assertEqual(cancelled['Początek'], '08.03.2030, 10:00 → brak')
+        assert_closed_snapshot_after_changes(cancel)
         self.assertIn('value="confirm_cancel"',cancel)
         self.assertNotIn('value="approve"',cancel)
         self.store.list_events=lambda:[]
         missing=self.client.get('/review').text
         self.assertNotIn('value="confirm_cancel"',missing)
+        self.assertNotIn('class="calendar-snapshot"', missing)
         self.assertIn('id="issues"',missing)
         detail=self.client.get('/actions/a1').text
         self.assertIn('Brak zapisanego stanu wpisu do porównania',detail)
-        self.assertNotIn('Zatwierdzony tytuł →',detail)
+        self.assertEqual(calendar_comparison_rows(detail), [])
 
     def test_new_endpoints_require_owner(self):
         self.client.headers.pop('Tailscale-User-Login')

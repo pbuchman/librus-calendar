@@ -32,11 +32,12 @@ class PanelTests(unittest.TestCase):
 
     def test_e15_unavailable_in_normal_app_or_foreign_session_and_no_start(self):
         store, client = self.panel('empty')
-        self.assertNotIn('menu-evaluation', client.get('/').text)
+        self.assertNotIn('menu-evaluation', client.get('/activity').text)
         self.assertEqual(404, client.get(ROOT).status_code)
         self.assertEqual(404, client.get(RESULT).status_code)
         store, client = self.panel()
-        self.assertIn('menu-evaluation', client.get('/').text)
+        self.assertNotIn('menu-evaluation', client.get('/').text)
+        self.assertIn('menu-evaluation', client.get('/activity').text)
         self.assertEqual(403, client.get(RESULT, headers={'tailscale-user-login':'someone'}).status_code)
         self.assertNotIn('name="run"', client.get(ROOT).text)
         self.assertIn('Symulacja', client.get(ROOT).text)
@@ -181,15 +182,15 @@ class PanelTests(unittest.TestCase):
             prod = create_app(store, **settings)
             self.assertFalse(any(route.path.startswith('/evaluation') for route in prod.routes))
             self.assertEqual(404, client(prod).get(ROOT).status_code)
-            self.assertNotIn('menu-evaluation', client(prod).get('/').text)
+            self.assertNotIn('menu-evaluation', client(prod).get('/activity').text)
             dev = client(create_app(store, evaluation=panel, **settings))
             with patch('app.evaluation_profiles.live_binding',return_value=object()):
                 self.assertEqual(200, dev.get(ROOT).status_code)
-                self.assertIn('menu-evaluation', dev.get('/').text)
+                self.assertIn('menu-evaluation', dev.get('/activity').text)
                 self.assertEqual(403, dev.get(ROOT, headers={'tailscale-user-login':'other'}).status_code)
             with patch('app.evaluation_profiles.live_binding',side_effect=ConfigurationError('lost')):
                 self.assertEqual(404, dev.get(ROOT).status_code)
-                self.assertNotIn('menu-evaluation', dev.get('/').text)
+                self.assertNotIn('menu-evaluation', dev.get('/activity').text)
 
     def test_e18_manual_rating_clock_and_history_are_private_and_bound_to_existing_source(self):
         store, client = self.panel()

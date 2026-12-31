@@ -8,7 +8,7 @@
      aria-label="{{ name }}{% if category %}, {{ category }}{% endif %}, {{ value }}, {{ periods[data.period] }}, od {{ data.start|human_date }} do {{ data.at|human_date }}{% if coverage != 'full' %}. {{ boundary }}{% endif %}"
      href="{{ link('/activity', period=data.period, at=data.at, metric=key, anchor='results') }}"
      {% if data.metric == key %}aria-current="true"{% endif %}>
-    <span>{{ name }}{% if coverage != 'full' %}<small>{{ boundary }}</small>{% endif %}</span>
+    <span class="stat-label">{{ name }}{% if coverage != 'full' %}<small>{{ boundary }}</small>{% endif %}</span>
     <strong>{{ value }}</strong>
   </a>
 {% endmacro %}
@@ -44,7 +44,7 @@
   {# One fact can appear both in the selected run and in the metric results. #}
   {% set fact_id = ('member-' if position else 'run-') ~ (fact.key|row_id) %}
   <li class="fact" data-fact="{{ fact.kind }}">
-    <div>
+    <div class="fact-context">
       <time datetime="{{ fact.stamp }}">{{ fact.stamp|human_date }}</time>
       <span>{{ fact_labels.get(fact.kind, 'Wynik') }}</span>
       {% if fact.kind == 'human_decision' %}<span>{{ decisions.get(fact.related,'zapisano decyzję') }}</span>{% endif %}
@@ -60,7 +60,7 @@
       {% endif %}
     {% endif %}
     {% if position and fact.run_id %}
-      <a id="attempt-{{ fact_id }}" href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}"
+      <a id="attempt-{{ fact_id }}" class="fact-attempt" href="{{ link('/activity', period=data.period, at=data.at, metric=data.metric, run_id=fact.run_id, anchor='run') }}"
          aria-label="Zobacz próbę, {{ fact_labels.get(fact.kind, 'Wynik') }} {{ fact.stamp|human_date }}, pozycja {{ position }}">Zobacz próbę</a>
     {% endif %}
   </li>

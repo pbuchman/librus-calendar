@@ -31,7 +31,7 @@
       <div class="viewer-scroll" role="region" aria-labelledby="archive-months" tabindex="0">
         <table>
           <thead><tr><th scope="col">Miesiąc</th>{% for name in kinds.values() %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
-          <tbody>{% for m,c in months.items() %}<tr><th scope="row"><a href="{{ url(month=m) }}">{{ m }}</a></th>{% for k in kinds %}<td>{{ c[k] }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+          <tbody>{% for m,c in months.items() %}<tr><th scope="row"><a href="{{ url(month=m) }}"{% if q.get('month')==m %} aria-current="true"{% endif %}>{{ m }}</a></th>{% for k in kinds %}<td>{{ c[k] }}</td>{% endfor %}</tr>{% endfor %}</tbody>
         </table>
       </div>
     </section>
@@ -40,7 +40,7 @@
       {% if chart %}
       <div class="viewer-chart" role="region" aria-labelledby="archive-arrivals">
         {% for d,n,h in chart %}
-        <a class="viewer-chart-bar" title="{{ d }} · {{ n }}" aria-label="{{ d }} · {{ n }} źr." href="{{ url(month=d) }}"><progress max="100" value="{{ h }}" aria-hidden="true"></progress></a>
+        <a class="viewer-chart-bar" title="{{ d }} · {{ n }}" aria-label="{{ d }} · {{ n }} źr." href="{{ url(month=d) }}"{% if q.get('month')==d %} aria-current="true"{% endif %}><progress max="100" value="{{ h }}" aria-hidden="true"></progress></a>
         {% endfor %}
       </div>
       <div class="viewer-actions viewer-between"><small>{{ chart[0][0] }}</small><small>{{ chart[-1][0] }}</small></div>
@@ -61,18 +61,18 @@
     </details>
   </section>
   <section class="viewer-panel">
-    <form class="viewer-actions" method="get">
-      <label>Szukaj w treści i tytułach {{ input('q', 'search', value=q.get('q', '')) }}</label>
-      <label>Typ źródła {% call select('kind') %}
+    <form class="viewer-actions analysis-filters" method="get">
+      <label{% if q.get('q','')|trim %} data-active-filter{% endif %}>Szukaj w treści i tytułach {{ input('q', 'search', value=q.get('q', '')) }}</label>
+      <label{% if q.get('kind') in kinds %} data-active-filter{% endif %}>Typ źródła {% call select('kind') %}
         <option value="">Wszystkie typy</option>
         {% for k,v in kinds.items() %}<option value="{{ k }}"{% if q.get('kind')==k %} selected{% endif %}>{{ v }}</option>{% endfor %}
       {% endcall %}</label>
-      <label>Data dostępności {% call select('month') %}
+      <label{% if q.get('month') %} data-active-filter{% endif %}>Data dostępności {% call select('month') %}
         <option value="">Każdy miesiąc</option>
         {% for m in months %}<option{% if q.get('month')==m %} selected{% endif %}>{{ m }}</option>{% endfor %}
         {% if q.get('month','')|length==10 %}<option selected>{{ q.month }}</option>{% endif %}
       {% endcall %}</label>
-      <label>{{ input('gap', 'checkbox', checked=q.get('gap')) }} Braki</label>
+      <label{% if q.get('gap') %} data-active-filter{% endif %}>{{ input('gap', 'checkbox', checked=q.get('gap')) }} Braki</label>
       {{ button('Filtruj', 'primary', 'submit') }}
       <a href="/">Wyczyść</a>
     </form>
@@ -83,7 +83,7 @@
       <a href="{{ url(item=r.key) }}">{{ s.title or 'Bez tytułu' }}</a> {{ s.sender }}
       {% if not s.text %}<span class="status-tag warning">{{ 'usunięto' if s.deleted else 'brak tekstu' }}</span>{% endif %}
     </div>
-    {% endfor %}
+    {% else %}<p>Brak źródeł dla tego zakresu i filtrów.</p>{% endfor %}
   </section>
 {% endcall %}
 {% endif %}

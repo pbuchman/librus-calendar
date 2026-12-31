@@ -36,6 +36,21 @@
   <p class="fact-line"><strong>{{ label }}</strong> {{ value }}</p>
 {%- endmacro %}
 
+{% macro destination(key, path, title, active, icon=none, count=none) -%}
+  <a id="menu-{{ key }}" class="app-nav-item" href="{{ path }}"{% if active %} aria-current="location"{% endif %}>
+    <span class="app-nav-mark">
+      {{ nav_icon(icon or key) }}
+      {% if count %}<span class="app-nav-count" aria-hidden="true">{{ count }}</span>{% endif %}
+    </span>
+    <span class="app-nav-label">{{ title }}</span>
+    {% if count %}<span class="visually-hidden">do podjęcia {{ count }}</span>{% endif %}
+  </a>
+{%- endmacro %}
+
+{% macro tab(id, path, title, active=false) -%}
+  <a id="{{ id }}" class="app-tab" href="{{ path }}"{% if active %} aria-current="page"{% endif %}>{{ title }}</a>
+{%- endmacro %}
+
 {# Original line symbols. Text supplies the accessible name. #}
 {% macro nav_icon(key) -%}
   {% set paths = {

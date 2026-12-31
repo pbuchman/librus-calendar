@@ -12,36 +12,34 @@
   Wybrano jeden termin. Pozostałe opcje są zamknięte. Odrzucenie dotyczy tylko wybranego terminu.
 {%- endmacro %}
 
-{% macro comparison(case, changes) %}
-  {% if case.delivery == 'conflict' and not case.current %}
-    <p class="warning">Brak wiarygodnego wpisu do porównania. Przed decyzją sprawdź ten termin w Kalendarzu Google.</p>
-  {% endif %}
-  {% if case.current %}
-    <div class="confirmed">
-      <h3>{{ 'Wpis odwołany' if case.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }}</h3>
-      <p><strong>{{ case.current.title|title_text }}</strong></p>
-      <p>{{ case.current|when }}{% if case.current.default_duration %} (koniec szacowany){% endif %}</p>
-      {% if case.reminder_labels and case.current.state != 'cancelled' %}
-        <p><strong>Przypomnienia</strong></p>
-        {% for reminder in case.reminder_labels %}<p>{{ reminder }}</p>{% endfor %}
-        {% if case.proposed and case.kind == 'update' and not case.current.description_blocked %}
-          <p class="hint">Ustawienia przypomnień pozostaną bez zmian.</p>
-        {% endif %}
-      {% endif %}
-      <p class="hint">Stan z {{ case.current.observed_at|human_date }}. Zapisane wydarzenie możesz zmienić w Kalendarzu Google.</p>
-    </div>
-  {% endif %}
-  {% if case.proposed %}
-    <div class="proposed">
-      <h3>{{ 'Proponowane odwołanie' if case.kind == 'cancel' else 'Propozycja' }}</h3>
-      <p>{{ case.proposed.title|title_text }}</p>
-      <p>{{ case.proposed|when }}</p>
-      {% if case.kind == 'cancel' %}<p>Odwołanie wymaga Twojego potwierdzenia.</p>{% endif %}
-    </div>
-    {% if case.current or (case.kind in ('update', 'cancel') and case.delivery != 'conflict') %}
+{% macro change_values(changes) %}
+  <dl class="comparison-values">
+    {% for change in changes %}
+      <div class="comparison-row">
+        <dt>{{ change.label }}</dt>
+        <dd class="comparison-pair">
+          <span class="change-before">{{ change.before }}</span>
+          <span class="change-arrow">→</span>
+          <strong class="change-after">{{ change.after }}</strong>
+        </dd>
+      </div>
+    {% endfor %}
+  </dl>
+{% endmacro %}
+
+{% macro comparison(case, changes, compact=false) %}
+  <div class="event-comparison">
+    {% if case.delivery == 'conflict' and not case.current %}
+      <p class="warning">Brak wiarygodnego wpisu do porównania. Przed decyzją sprawdź ten termin w Kalendarzu Google.</p>
+    {% endif %}
+    {% if case.proposed and (case.current or (case.kind in ('update', 'cancel') and case.delivery != 'conflict')) %}
       <div class="changes">
         <h3>{{ 'Obecny zapis → po potwierdzeniu odwołania' if case.kind == 'cancel' else 'Obecny zapis → proponowane wartości' }}</h3>
         <p class="hint">Porównanie z ostatnim zapisanym odczytem kalendarza.</p>
+        {% if changes %}{{ change_values(changes) }}
+        {% elif not (case.kind == 'update' and case.current and case.current.description_blocked) %}
+          <p>{{ 'Brak różnic w porównywanych polach.' if case.current else 'Brak zapisanego stanu wpisu do porównania.' }}</p>
+        {% endif %}
         {% if case.kind == 'update' and case.current %}
           {% if case.current.description_blocked %}
             <p class="warning">Nie można bezpiecznie oddzielić dopisku od danych źródła. Zapis jest zablokowany. Sprawdź wpis w Kalendarzu Google.</p>
@@ -52,15 +50,42 @@
             <p class="hint">Dopisek z kalendarza pozostanie w opisie.</p>
           {% endif %}
         {% endif %}
-        {% for change in changes %}<p><strong>{{ change.label }}</strong> {{ change.before }} → {{ change.after }}</p>
-        {% else %}
-          {% if not (case.kind == 'update' and case.current and case.current.description_blocked) %}
-            <p>{{ 'Brak różnic w porównywanych polach.' if case.current else 'Brak zapisanego stanu wpisu do porównania.' }}</p>
-          {% endif %}
-        {% endfor %}
       </div>
     {% endif %}
-  {% endif %}
+    {% if case.current or case.proposed %}
+    {% set fold_records = compact and case.current and changes %}
+    {% if fold_records %}
+    <details class="calendar-snapshot">
+      <summary>Pełny wpis{% if case.reminder_labels %} i przypomnienia{% endif %}</summary>
+    {% endif %}
+    <div class="comparison-records">
+      {% if case.current %}
+        <div class="confirmed">
+          <h3>{{ 'Wpis odwołany' if case.current.state == 'cancelled' else 'Ostatni znany wpis w kalendarzu' }}</h3>
+          <p><strong>{{ case.current.title|title_text }}</strong></p>
+          <p>{{ case.current|when }}{% if case.current.default_duration %} (koniec szacowany){% endif %}</p>
+          {% if case.reminder_labels and case.current.state != 'cancelled' %}
+            <p><strong>Przypomnienia</strong></p>
+            {% for reminder in case.reminder_labels %}<p>{{ reminder }}</p>{% endfor %}
+            {% if case.proposed and case.kind == 'update' and not case.current.description_blocked %}
+              <p class="hint">Ustawienia przypomnień pozostaną bez zmian.</p>
+            {% endif %}
+          {% endif %}
+          <p class="hint">Stan z {{ case.current.observed_at|human_date }}. Zapisane wydarzenie możesz zmienić w Kalendarzu Google.</p>
+        </div>
+      {% endif %}
+      {% if case.proposed %}
+        <div class="proposed">
+          <h3>{{ 'Proponowane odwołanie' if case.kind == 'cancel' else 'Propozycja' }}</h3>
+          <p><strong>{{ case.proposed.title|title_text }}</strong></p>
+          <p>{{ case.proposed|when }}</p>
+          {% if case.kind == 'cancel' %}<p>Odwołanie wymaga Twojego potwierdzenia.</p>{% endif %}
+        </div>
+      {% endif %}
+    </div>
+    {% if fold_records %}</details>{% endif %}
+    {% endif %}
+  </div>
 {% endmacro %}
 
 {% if section == 'case' %}
@@ -70,18 +95,21 @@
       'Otwórz decyzję' if case.decision_url else none, 'decide-' ~ (case.id|row_id),
       decision=dict(id=case.id, identity=(case.title|title_text) ~ ', ' ~ (case|when) ~ ', pozycja ' ~
                     (view.positions[case.id] + 1)) if case.decision_url else none) %}
-  {{ ui.status(case) }}
-  {% if case.selected_review %}<p>{{ offer_scope() }}</p>{% endif %}
-  {% if case.delivery == 'unknown' %}<p>Odpowiedź nie potwierdziła zapisu. Najpierw sprawdzimy wpis w kalendarzu.</p>
-  {% elif case.delivery == 'missing' %}<p class="warning">Nie można potwierdzić aktualnej wersji propozycji. Sprawdź materiał w Librusie.</p>
-  {% elif case.delivery == 'conflict' and case.current %}<p class="warning">Porównaj propozycję z ostatnim znanym wpisem przed podjęciem decyzji.</p>
-  {% elif case.delivery == 'error' %}<p class="warning">Nie udało się zapisać zmiany. Sprawdź połączenie z kalendarzem.</p>{% endif %}
+  <div class="case-lead">
+    {{ ui.status(case) }}
+    <p class="decision-when">{{ case|when }}{% if case.optional %} · Opcjonalne przypomnienie{% endif %}</p>
+    {% if case.selected_review %}<p>{{ offer_scope() }}</p>{% endif %}
+    {% if case.delivery == 'unknown' %}<p>Odpowiedź nie potwierdziła zapisu. Najpierw sprawdzimy wpis w kalendarzu.</p>
+    {% elif case.delivery == 'missing' %}<p class="warning">Nie można potwierdzić aktualnej wersji propozycji. Sprawdź materiał w Librusie.</p>
+    {% elif case.delivery == 'conflict' and case.current %}<p class="warning">Porównaj propozycję z ostatnim znanym wpisem przed podjęciem decyzji.</p>
+    {% elif case.delivery == 'error' %}<p class="warning">Nie udało się zapisać zmiany. Sprawdź połączenie z kalendarzem.</p>{% endif %}
+  </div>
   <div class="case-grid">
     <section class="paper">
-      <h2>Termin</h2>
-      {% if not case.current and not case.proposed %}<p>{{ case|when }}</p>{% endif %}
+      {% if case.current or case.proposed or case.delivery == 'conflict' %}
+      <h2>Termin i zapis</h2>
       {{ comparison(case, changes) }}
-      {% if case.optional %}<p>Opcjonalne przypomnienie</p>{% endif %}
+      {% endif %}
       <h2>Podstawa działania</h2>
       {{ reason(case) }}
       <p>Pewność: {{ case.confidence|source_label('confidence') }}</p>

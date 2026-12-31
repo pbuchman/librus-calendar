@@ -49,6 +49,47 @@ class AgendaWebTests(TestCase):
         self.assertNotIn('None', response.text)
         return Markup(response.text)
 
+    def test_primary_destinations_and_child_tabs_follow_the_page(self):
+        action_url = self.page('/').attrs('data-open-action')[0]['href']
+        examples = [
+            ('/', 'agenda', None),
+            ('/events?history=1', 'agenda', None),
+            (action_url, 'agenda', None),
+            ('/review', 'review', None),
+            ('/sources/message:demo-bulletin', 'sources', 'tab-sources'),
+            ('/messages/demo-bulletin', 'sources', 'menu-messages'),
+            ('/activity', 'state', 'menu-activity'),
+            ('/preview', 'state', 'menu-preview'),
+            ('/activity?settings=diagnostics#diagnostics', 'state', 'menu-diagnostics'),
+        ]
+        for path, destination, tab in examples:
+            with self.subTest(path=path):
+                page = self.page(path)
+                self.assertEqual(page.attrs('data-destination')[0]['data-destination'], destination)
+                links = page.attrs('href')
+                primary = [a for a in links if a.get('class') == 'app-nav-item']
+                self.assertEqual([a['href'] for a in primary], ['/', '/review', '/sources', '/activity'])
+                self.assertEqual([a['id'] for a in primary if a.get('aria-current') == 'location'],
+                                 ['menu-' + destination])
+                active_tabs = [a['id'] for a in links if a.get('class') == 'app-tab' and a.get('aria-current') == 'page']
+                self.assertEqual(active_tabs, [tab] if tab else [])
+                by_id = {node['id']: node for node in page.attrs('id')}
+                self.assertIn('sync-summary', by_id)
+                self.assertIn('settings', by_id)
+                self.assertNotIn('menu-google', by_id)
+                self.assertNotIn('menu-evaluation', by_id)
+                if path == '/preview':
+                    self.assertNotIn('write-control', by_id)
+                    self.assertEqual(by_id['settings-controls']['href'], '/activity?settings=sync#sync-control')
+                else:
+                    self.assertIn('write-control', by_id)
+                if tab == 'menu-diagnostics':
+                    self.assertIn('open', by_id['settings'])
+        total = len(read_agenda(self.store, at=DEMO_NOW)['decisions'])
+        self.assertGreater(total, 0)
+        self.assertIn(f'class="app-nav-count" aria-hidden="true">{total}</span>', self.client.get('/review').text)
+        self.sync.assert_not_called()
+
     def test_decision_links_and_resets_identify_the_same_card_as_approval(self):
         page = self.page('/review')
         names = [a.get('aria-label') for a in page.attrs('data-proposal-id')]
@@ -91,12 +132,29 @@ class AgendaWebTests(TestCase):
             self.assertIn('po wznowieniu zapisów', tip)
         self.sync.assert_not_called()
 
-    def test_attempt_duration_uses_a_label_distinct_from_last_success_time(self):
-        for path in ('/', '/activity/summary'):
+    def test_summary_keeps_the_live_schedule_distinct_from_snapshot_duration(self):
+        for path in ('/', '/preview'):
             with self.subTest(path=path):
-                header = self.client.get(path).text.split('class="freshness"', 1)[1].split('</div>', 1)[0]
-                self.assertIn('Czas trwania próby 12 s', header)
-                self.assertIn('<time datetime=', header)
+                page = self.client.get(path).text
+                header = page.split('class="freshness"', 1)[1].split('</div>', 1)[0]
+                self.assertIn('Ostatni pełny sukces', header)
+                self.assertNotIn('Czas trwania', header)
+                self.assertIn('Czas trwania ostatniej próby', page)
+                self.assertIn('<time datetime="PT12S">12 s</time>', page)
+                self.assertIn('Dane techniczne z', page)
+                self.assertIn('id="next-planned"', page)
+        summary = self.page('/activity/summary').attrs('data-next-planned')[0]
+        self.assertTrue(summary['data-next-planned'])
+        self.assertNotIn('attempt-duration', {a['id'] for a in self.page('/activity/summary').attrs('id')})
+
+    def test_summary_uses_an_accessible_short_time_in_the_normal_state(self):
+        response = self.client.get('/activity/summary')
+        self.assertIn('title="06.03.2030, 10:15"><span aria-hidden="true">10:15</span>'
+                      '<span class="visually-hidden">06.03.2030, 10:15</span></time>', response.text)
+        self.store.set_writes_paused(True)
+        response = self.client.get('/activity/summary')
+        self.assertIn('Zapisy do kalendarza są wstrzymane', response.text)
+        self.assertIn('>06.03.2030, 10:15</time>', response.text)
 
     def test_source_outage_and_recovery_explain_next_steps_before_any_error_code(self):
         from scripts.agenda_fixture import fixed_time
@@ -108,7 +166,7 @@ class AgendaWebTests(TestCase):
                                            collection_close={'recovery' if recovered else 'impact': 'librus_login'})
             for path in ('/sources', '/sources/message:demo-bulletin', '/sources?offset=50'):
                 with self.subTest(path=path, recovered=recovered):
-                    html = self.client.get(path).text.split('Dostęp do Librusa</strong>', 1)[1].split('</article>', 1)[0]
+                    html = self.client.get(path).text.split('<h3>Dostęp do Librusa</h3>', 1)[1].split('</article>', 1)[0]
                     self.assertIn('Odzyskano dostęp' if recovered else 'Nie udało się zalogować', html)
                     visible, technical = html.split('<details', 1)
                     self.assertIn('06.03.2030, 10:1' + ('4' if recovered else '3'), visible)
@@ -271,9 +329,9 @@ class AgendaWebTests(TestCase):
     def test_legacy_message_added_does_not_imply_a_calendar_action(self):
         for path in ('/messages/demo-bulletin', '/sources/message:demo-bulletin'):
             with self.subTest(path=path):
-                text = self.client.get(path).text
-                self.assertIn('<h3>Przetworzono bez działania</h3>', text)
-                self.assertNotIn('<h3>Dodano</h3>', text)
+                detail = self.client.get(path).text.split('id="detail"', 1)[1].split('</article>', 1)[0]
+                self.assertIn('<strong>Przetworzono bez działania</strong>', detail)
+                self.assertNotIn('<strong>Dodano</strong>', detail)
 
     def test_failed_preview_is_never_shown_as_a_sync_attempt(self):
         from app.core import AppStore
@@ -296,28 +354,33 @@ class AgendaWebTests(TestCase):
         with self.subTest(case='only preview'):
             self.assertIn('Brak pełnej synchronizacji', initial)
             self.assertNotIn('Ostatnie sprawdzenie nie powiodło się', initial)
-            self.assertNotIn('Czas: 3 s', initial)
+            self.assertIn('id="attempt-duration" hidden', initial)
+            self.assertNotIn('datetime="PT3S"', initial)
         attempt(4, False, 'ok', None, 42)
         attempt(3, True, 'failed', 'login_failed', 3)
+        settings = client.get('/').text.split('class="service-data"', 1)[1].split('</section>', 1)[0]
+        self.assertIn('id="diagnostic-attempt-result">Pełny sukces', settings)
+        self.assertIn('id="diagnostic-attempt-at">06.03.2030, 10:11', settings)
+        self.assertIn('<time datetime="PT42S">42 s</time>', settings)
         for path in ('/activity/summary', '/'):
             response = client.get(path)
             with self.subTest(path=path):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('Ostatni pełny sukces', response.text)
                 self.assertNotIn('Ostatnie sprawdzenie nie powiodło się', response.text)
-                self.assertIn('42 s', response.text)
                 self.assertNotIn('login_failed', response.text)
-                self.assertNotIn('Czas: 3 s', response.text)
-        settings = response.text.split('class="service-data"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('Pełny sukces', settings)
-        self.assertIn('Czas: 42 s', settings)
+                self.assertNotIn('datetime="PT3S"', response.text)
 
         attempt(2, False, 'failed', 'login_failed', 8)
         attempt(1, True, 'dry_run', None, 2)
-        self.assertIn('Ostatnie sprawdzenie nie powiodło się', client.get('/activity/summary').text)
+        live = client.get('/activity/summary').text
+        self.assertIn('Ostatnie sprawdzenie nie powiodło się', live)
+        self.assertNotIn('login_failed', live)
         failed = client.get('/').text
-        self.assertIn('Czas: 8 s', failed)
-        self.assertIn('login_failed', failed)
+        self.assertIn('id="diagnostic-attempt-result">Błąd', failed)
+        self.assertIn('id="diagnostic-attempt-at">06.03.2030, 10:13', failed)
+        self.assertIn('<time datetime="PT8S">8 s</time>', failed)
+        self.assertIn('id="diagnostic-attempt-error" class="error">login_failed', failed)
         self.sync.assert_not_called()
 
     def test_period_members_and_scope(self):

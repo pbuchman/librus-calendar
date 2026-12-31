@@ -69,21 +69,28 @@ def as_datetime(value):
     return result.astimezone(WARSAW)
 
 
-def decision_open(item: dict, at: datetime) -> bool:
-    """Whether the proposed action is still before its decision cutoff."""
+def decision_cutoff(item: dict) -> datetime | None:
+    """Return the exclusive cutoff, using the Warsaw day for date-only decisions."""
     try:
         if item.get('due_at') is not None:
             cutoff = deadline_datetime(item['due_at'])
         elif item.get('all_day'):
-            return at.astimezone(WARSAW).date() <= date.fromisoformat(item['start'])
+            next_day = date.fromisoformat(item['start']) + timedelta(days=1)
+            cutoff = datetime.combine(next_day, datetime.min.time(), WARSAW)
         else:
             start = item.get('start')
             if not isinstance(start, str) or len(start) <= 10:
-                return False
+                return None
             cutoff = as_datetime(start)
-        return at.astimezone(timezone.utc) < cutoff.astimezone(timezone.utc)
+        return cutoff.astimezone(timezone.utc)
     except (KeyError, TypeError, ValueError, OverflowError):
-        return False
+        return None
+
+
+def decision_open(item: dict, at: datetime) -> bool:
+    """Whether the proposed action is still before its decision cutoff."""
+    cutoff = decision_cutoff(item)
+    return cutoff is not None and at.astimezone(timezone.utc) < cutoff
 
 
 def calendar_point(snapshot, field):

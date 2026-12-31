@@ -5,7 +5,8 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
   if (!['history','audit'].includes(scenario)) return;
   const initial = page.viewportSize();
   const failures = [];
-  const phone = [390,844], rotated = [844,390], narrow = [896,720], wide = [897,720];
+  // The detail moves beside the list above the 61rem breakpoint.
+  const phone = [390,844], rotated = [844,390], narrow = [976,720], wide = [977,720];
   const bothWays = (a,b) => [[a,b],[b,a]];
   const settle = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -80,8 +81,8 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
   // Page-scale emulation changes VisualViewport without narrowing the CSS layout.
   async function menuZoom() {
     const cdp = await page.context().newCDPSession(page);
-    const order = ['skip-to-content','site-home','menu-agenda','menu-review',
-                   'menu-activity','menu-messages','menu-sources','menu-preview'];
+    const order = ['skip-to-content','site-home','menu-agenda','menu-review','menu-sources','menu-state',
+                   'settings','tab-sources','menu-messages'];
     try {
       for (const from of [[1280,720],[1440,900]]) {
         await size(...from);
@@ -100,9 +101,10 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
                 box.top - pad >= v.offsetTop && box.right + pad <= v.offsetLeft + v.width &&
                 box.bottom + pad <= v.offsetTop + v.height;
               const range = document.createRange();
-              range.selectNodeContents(el);
+              range.selectNodeContents(el.querySelector('.app-nav-label') || el);
               const label = [...range.getClientRects()];
-              return {id:el.id,scale:v.scale,width:innerWidth,x:v.offsetLeft,end:v.offsetLeft+v.width,
+              return {id:el.id || (el.matches('#settings > summary') && 'settings'),
+                      scale:v.scale,width:innerWidth,x:v.offsetLeft,end:v.offsetLeft+v.width,
                       left:r.left,right:r.right,ring:margin >= 6 && inside(r,margin),
                       name:label.length > 0 && label.every(box => inside(box,0))};
             });
@@ -164,7 +166,7 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
         if (type === 'date') await card.locator('[name=all_day]').check();
         const field = card.locator('input[type=' + type + ']').last();
         const approve = card.locator('button[value=approve]');
-        await card.locator('summary').first().focus();
+        await card.locator('.evidence > summary').focus();
         for (let n=0; n<24 && !await approve.evaluate(el => el === document.activeElement); n++) {
           await page.keyboard.press('Tab');
         }
@@ -324,10 +326,10 @@ async function reflowChecks({scenario, page, get, visit, size, focusIs, report})
       await focusIs(article);
       // The first rows may already be in use while the end of a short
       // material still shows above or beside them.
-      const first = rows.nth(from[0] === 897 ? 1 : 0);
-      await wheelTo(first, from[0] === 897 ? 70 : 91);
+      const first = rows.nth(from === wide ? 1 : 0);
+      await wheelTo(first, from === wide ? 70 : 91);
       const end = await position(article);
-      assert.ok(end.focused && end.top < 0 && end.bottom > 0);
+      assert.ok(end.focused && end.top < 0 && end.bottom > 0, JSON.stringify({from, end}));
       const near = await position(first);
       await resize(from,to);
       const result = await position(first);
