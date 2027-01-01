@@ -45,6 +45,8 @@ Część starszych testów, m.in. `test_codex_diagnostics.py` i `test_runtime.py
 
 Przy [ponowieniu odczytu ogłoszeń](contracts.md#źródła-i-checkpoint) sprawdź na fikcyjnych odpowiedziach trzy sytuacje. Po resecie i poprawnej odpowiedzi lista ma być kompletna. Po dwóch awariach ma pozostać jedna blokująca luka listy z diagnostyką obu prób. Gdy serwer odrzuci żądanie, klient ma zakończyć odczyt po pierwszej próbie, także przy przerwanym pobieraniu treści błędu.
 
+W [testach ponowienia odczytu](../tests/test_librus_read_retry.py) zasymuluj zerwanie połączenia podczas pierwszego `GET /terminarz`. Po dwóch sekundach ma nastąpić dokładnie jedna dodatkowa próba. Poprawna odpowiedź pozwala zebrać obie listy w tym samym przebiegu. Gdy po przekroczeniu czasu odczytu druga próba kończy się resetem połączenia, sprawdź dwie blokujące luki i oddzielne przyczyny obu prób. Odrzucenie żądania przez serwer ma zakończyć odczyt od razu. Sprawdź też liczbę wywołań podczas przywracania widoku, które korzysta z tego samego adresu.
+
 ## Odtwarzanie błędu terminarza
 
 Zacznij od poprawnej fikcyjnej strony i zmień jedną rzecz zgodnie z obrysem z diagnostyki. Dodatkowy formularz lub kontrolkę wstaw w odpowiednim miejscu strony. Do `calendar_page(events={16: fragment})` przekaż mapę numerów dni na fragmenty HTML. Dla 16 maja fragmentem może być jeden lub kilka wierszy `<tr>…</tr>` albo `<tbody>` z wierszami. Funkcja sama dodaje tabelę dla każdego dnia. Zakres podany parserowi musi obejmować zmienioną komórkę.

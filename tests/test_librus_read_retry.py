@@ -11,9 +11,9 @@ import requests
 from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 from app.core import AppStore
-from app.incidents import read_incident
+from app.incidents import capture, read_incident
 from app.librus_client import DiscoveryParsingError, INBOX_URL, LibrusClient, PocError
-from app.source_collectors import ORIGIN, SourceCollectionError, _read
+from app.source_collectors import ORIGIN, SourceCollectionError, _read, collect_sources
 from app.source_incidents import validate_event
 from app.sync import SyncController
 from test_agenda_integration import Calendar
@@ -25,6 +25,7 @@ from test_sync import FakeClient, FakeRuntime, NOW
 
 PRIVATE = 'fictional-private-retry-canary'
 ANNOUNCEMENT_URL = ORIGIN + '/ogloszenia'
+CALENDAR_URL = ORIGIN + '/terminarz'
 
 
 def response(url, *, status=200, payload=None, html=None):
@@ -39,6 +40,16 @@ def response(url, *, status=200, payload=None, html=None):
 
 def reset():
     return requests.ConnectionError(ProtocolError(PRIVATE, ConnectionResetError(PRIVATE)))
+
+
+def interrupted_body(reply, failure):
+    def stream(*args, **kwargs):
+        yield b'<html>'
+        raise failure
+
+    reply._content = False  # Leave body consumption to requests.
+    reply.raw = SimpleNamespace(stream=stream, close=Mock())
+    return reply
 
 
 class Inbox(FakeClient, LibrusClient):
@@ -114,6 +125,132 @@ class RetryTests(unittest.TestCase):
         for delay in self.sleep.call_args_list:
             self.assertGreaterEqual(delay.args[0], 2)
             self.assertLessEqual(delay.args[0], 5)
+
+    def calendar_school(self, *calendar_outcomes):
+        school = School()
+        follow = school.follow
+        outcomes = iter(calendar_outcomes)
+        client = object.__new__(LibrusClient)
+        client.session = requests.Session()
+        client.session.trust_env = False
+        self.addCleanup(client.session.close)
+
+        def send(request, **kwargs):
+            self.assertEqual((request.method, request.url), ('GET', CALENDAR_URL))
+            outcome = next(outcomes, None)
+            if isinstance(outcome, Exception):
+                raise outcome
+            if outcome is not None:
+                return outcome
+            return response(CALENDAR_URL, html=follow(CALENDAR_URL).text)
+
+        adapter = Mock(spec=requests.adapters.BaseAdapter)
+        adapter.send.side_effect = send
+        client.session.mount('https://', adapter)
+
+        def read(url):
+            return client.read_source('/terminarz') if url == CALENDAR_URL else follow(url)
+
+        school.follow = read
+        return school, adapter.send
+
+    def test_calendar_initial_recovers_from_a_truncated_response(self):
+        first = interrupted_body(response(CALENDAR_URL, html=''),
+                                 ProtocolError(PRIVATE, ConnectionResetError(PRIVATE)))
+        school, calendar_get = self.calendar_school(first)
+
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result.get('error_code')), ('ok', None))
+        self.assertEqual(calendar_get.call_count, 3)  # Initial, retry, restore.
+        self.assertEqual([int(post['miesiac']) for post in school.posts], [4, 5, 6, 7, 5])
+        self.sleep.assert_called_once_with(2)
+        report = self.report(result)
+        self.assertEqual(report['collection']['open'], 0)
+        for kind in ('school_event', 'substitution'):
+            self.assertTrue(report['collection']['coverage'][kind]['list_complete'])
+            self.assertEqual(report['collection']['coverage'][kind]['complete'], 1)
+        retry = self.assert_retry(report, operation='calendar_initial', cause='connection_reset', recovered=True)
+        self.assertEqual(retry['evidence']['step'], 'read_calendar')
+        self.assertFalse(any(event['kind'] == 'incident' and event['operation'] == 'calendar_initial'
+                             for event in report['report']['events']))
+
+    def test_exhausted_calendar_initial_retry_keeps_two_blocking_gaps_and_final_cause(self):
+        school, calendar_get = self.calendar_school(requests.ReadTimeout(PRIVATE), reset())
+
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result['error_code']), ('partial', 'agenda_collection_incomplete'))
+        self.assertEqual(calendar_get.call_count, 2)
+        self.assertEqual(school.posts, [])
+        self.sleep.assert_called_once_with(2)
+        report = self.report(result)
+        collection = report['collection']
+        for kind in ('message', 'announcement'):
+            self.assertTrue(collection['coverage'][kind]['list_complete'])
+        for kind in ('school_event', 'substitution'):
+            self.assertFalse(collection['coverage'][kind]['list_complete'])
+        self.assertCountEqual([(gap['kind'], gap['scope'], gap['code'], gap['blocking'])
+                               for gap in collection['gaps']],
+                              [(kind, 'list', 'school_event_collection_failed', True)
+                               for kind in ('school_event', 'substitution')])
+        retry = self.assert_retry(report, operation='calendar_initial', cause='read_timeout', recovered=False)
+        self.assertEqual(retry['evidence']['step'], 'read_calendar')
+        incident, = [event for event in report['report']['events']
+                     if event['kind'] == 'incident' and event['operation'] == 'calendar_initial']
+        self.assertEqual((incident['reason'], incident['decision']), ('connection_failure', 'skip_kind'))
+        self.assertEqual(incident['evidence']['transport_cause'], 'connection_reset')
+        self.assertEqual(incident['evidence']['step'], 'read_calendar')
+
+    def test_calendar_initial_preserves_rejection_when_the_response_body_is_interrupted(self):
+        for reply, reason in (
+            (response(CALENDAR_URL, status=503), 'http_failure'),
+            (response(CALENDAR_URL, status=302), 'source_session_invalid'),
+            (response(CALENDAR_URL + '?unexpected=' + PRIVATE), 'source_session_invalid'),
+        ):
+            with self.subTest(status=reply.status_code):
+                first = interrupted_body(reply, ReadTimeoutError(None, CALENDAR_URL, PRIVATE))
+                school, calendar_get = self.calendar_school(first)
+
+                incidents, observations = [], []
+                with capture(incidents.append, observation=observations.append):
+                    result = collect_sources(school, current=CURRENT)
+
+                self.assertEqual(result['status'], 'partial')
+                calendar_get.assert_called_once()
+                self.sleep.assert_not_called()
+                first.raw.close.assert_called_once()
+                self.assertEqual(observations, [])
+                incident, = incidents
+                self.assertEqual((incident['operation'], incident['reason']), ('calendar_initial', reason))
+                self.assertEqual(incident['evidence']['http_status'], reply.status_code)
+                self.assertNotIn('transport_cause', incident['evidence'])
+
+    def test_calendar_initial_markup_failure_does_not_repeat_the_read(self):
+        school, calendar_get = self.calendar_school(response(CALENDAR_URL, html=page(f'<p>{PRIVATE}</p>')))
+
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result['error_code']), ('partial', 'agenda_collection_incomplete'))
+        calendar_get.assert_called_once()
+        self.sleep.assert_not_called()
+        incident, = [event for event in self.report(result)['report']['events']
+                     if event['operation'] == 'calendar_initial']
+        self.assertEqual((incident['kind'], incident['reason']), ('incident', 'calendar_form_count'))
+
+    def test_calendar_restore_get_does_not_retry_the_same_route(self):
+        school, calendar_get = self.calendar_school(None, reset())
+
+        result = SyncController(self.store, school, Calendar(school_plan)).run(current=CURRENT)
+
+        self.assertEqual((result['status'], result['error_code']), ('partial', 'agenda_collection_incomplete'))
+        self.assertEqual(calendar_get.call_count, 2)  # Initial, failed restore.
+        self.assertEqual([int(post['miesiac']) for post in school.posts], [4, 5, 6, 7])
+        self.sleep.assert_not_called()
+        incident, = [event for event in self.report(result)['report']['events']
+                     if event['operation'] == 'calendar_restore']
+        self.assertEqual((incident['kind'], incident['reason']), ('incident', 'connection_failure'))
+        self.assertEqual(incident['evidence']['step'], 'restore_view')
 
     def test_inbox_recovery_retains_page_parameters_and_writes_each_result_once(self):
         inbox = Inbox(count=11)
@@ -366,6 +503,7 @@ class RetryTests(unittest.TestCase):
         evidence = {'method': 'get', 'transport_cause': 'connection_reset'}
         validate_event('message_list', 'retry_succeeded', 'recovered', evidence)
         validate_event('announcement', 'retry_failed', 'stopped', evidence | {'step': 'read_announcement'})
+        validate_event('calendar_initial', 'retry_succeeded', 'recovered', evidence | {'step': 'read_calendar'})
 
         for operation, details in (
             ('message_list', evidence | {'transport_cause': PRIVATE}),
@@ -373,6 +511,9 @@ class RetryTests(unittest.TestCase):
             ('message_list', evidence | {'transport_cause': 'dns'}),
             ('calendar_scan', evidence | {'step': 'verify_learner', 'method': 'post'}),
             ('calendar_scan', evidence | {'step': 'read_calendar'}),
+            ('calendar_initial', evidence),
+            ('calendar_initial', evidence | {'step': 'restore_view'}),
+            ('calendar_restore', evidence | {'step': 'restore_view'}),
             ('announcement', evidence),
             ('announcement', evidence | {'step': 'read_calendar'}),
             ('message_body', evidence),

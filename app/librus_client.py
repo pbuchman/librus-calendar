@@ -229,7 +229,7 @@ class LibrusClient:
             raise classified(PocError('Refused an unexpected source route.'), 'unexpected_destination',
                              expected='trusted_endpoint', actual='unexpected_destination')
         url = urljoin(LOGIN_URL, path)
-        if path in RETRYABLE_SOURCE_PATHS:
+        if path == '/terminarz' or path in RETRYABLE_SOURCE_PATHS:
             from .source_collectors import _check_source_session
 
             return self.request('GET', url, check_response=partial(_check_source_session, path=path))

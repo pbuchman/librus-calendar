@@ -80,6 +80,7 @@ TRANSPORT_CAUSES = RETRYABLE_READ_CAUSES | {'connection_other', 'dns', 'tls', 'p
 _RETRY_STEPS = {'login_entry': None, 'message_list': None, 'learner_profile': 'read_profile',
                 'learner_recheck': 'verify_learner',
                 'announcement': 'read_announcement',
+                'calendar_initial': 'read_calendar',
                 'calendar_scan': 'verify_learner', 'calendar_restore': 'verify_learner'}
 _RETRY_DECISIONS = {'retry_succeeded': 'recovered', 'retry_failed': 'stopped'}
 

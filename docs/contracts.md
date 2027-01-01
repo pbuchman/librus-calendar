@@ -41,12 +41,16 @@ zapisem siedmiu kolumn nie może zapisywać do tak zaktualizowanej tabeli.
   wpisu do ucznia i treść dowodu są sprawdzane niezależnie od deklaracji modelu.
 - Po rozpoznanym przekroczeniu czasu, resecie połączenia lub przedwczesnym rozłączeniu
   klient ponawia raz po dwóch sekundach ten sam GET listy wiadomości, profilu ucznia
-  (`/informacja`) lub listy ogłoszeń (`/ogloszenia`). Nie ponawia żądania przy błędzie
+  (`/informacja`), listy ogłoszeń (`/ogloszenia`) lub pierwszej strony terminarza
+  (`GET /terminarz` w kroku `calendar_initial`). Nie ponawia żądania przy błędzie
   DNS, TLS, proxy, nierozpoznanym błędzie połączenia, odrzuconym statusie HTTP,
   nieprawidłowej sesji ani błędzie parsowania. Znane odrzucenie odpowiedzi ma
   pierwszeństwo nawet przy przerwanym pobieraniu jej treści. Po drugiej awarii
-  odczytu ogłoszeń pozostaje jedna blokująca luka listy. Kolektor nadal sprawdza
-  pozostałe źródła. [Diagnostyka ponowień](operations.md#diagnostyka-synchronizacji-i-sentrybox).
+  odczytu ogłoszeń pozostaje jedna blokująca luka listy. Po dwóch nieudanych
+  próbach otwarcia terminarza pozostają dwie blokujące luki list, po jednej dla
+  wydarzeń szkolnych i zastępstw. Kolektor nadal sprawdza pozostałe źródła.
+  Ponowienie pierwszego GET nie obejmuje szczegółów wpisów, zmiany miesiąca
+  ani przywracania widoku, nawet gdy używa ono tego samego adresu `/terminarz`. [Diagnostyka ponowień](operations.md#diagnostyka-synchronizacji-i-sentrybox).
 - Niekompletny odczyt zachowuje luki na poziomie listy, rekordu lub pola. Buforowany
   fakt może pomóc zrozumieć historię, a brak bieżącego potwierdzenia ogranicza prawo
   zapisu. Wyjątek dla nowego całodniowego terminu z częściowego wpisu terminarza

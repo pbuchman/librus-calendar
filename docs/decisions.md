@@ -62,6 +62,10 @@ Rodzic ma od razu zobaczyć, która możliwość wygaśnie najwcześniej. Agenda
 
 Wariant [„Mocny akcent”](material.md) obejmuje wszystkie widoki panelu i lokalną ewaluację. Cztery sekcje zastępują płaskie menu. Wiadomości są częścią Źródeł, a Aktywność, Podgląd, diagnostyka i dostępna ewaluacja DEV należą do Stanu. Interfejs dalej korzysta z FastAPI, Jinja i wspólnych zasobów. Oczekiwane zachowanie i sposób weryfikacji opisują [produkt](product.md#panel-na-telefonie-i-komputerze), [kontrakty](contracts.md#panel-podgląd-i-granice-danych) i [testy offline](testing.md).
 
+### Pierwsze otwarcie terminarza · 01.01.2027
+
+Przejściowy błąd otwarcia terminarza mógł opóźnić sprawdzenie wydarzeń i zastępstw o cały cykl synchronizacji. [Jedno ponowienie](contracts.md#źródła-i-checkpoint) zastępuje pojedynczą próbę tylko przy pierwszym odczycie, zanim kolektor zmieni miesiąc w sesji. Przywracanie widoku używa tego samego adresu w innym stanie sesji, dlatego o ponowieniu decyduje etap pobierania.
+
 ## Znane rozbieżności i granice dowodu
 
 - [Pomoc CLI](../app/cli.py) oznacza `reanalyze` i `source-activate` jako wycofane. [Ponowna analiza wybranych wiadomości](../app/sync.py) zwraca `agenda_whole_snapshot_required`, a [aktywacja starego silnika](../app/source_admin.py) odmawia działania. Do podglądu całej agendy służy `agenda-preview`. Korzysta z dostępnych w SQLite źródeł zweryfikowanego ucznia, również z danych zapisanych podczas częściowego pobrania. Blokujący brak może wyłączyć z planowania starszą treść, której pobranie nie potwierdziło. Na pustej bazie podgląd może zwrócić `agenda_learner_unverified`. Podgląd może odczytać Google Calendar i wywołać płatny model. [Warunki podglądu](operations.md#pierwsze-uruchomienie-i-zmiany-powiązania-oauth).
