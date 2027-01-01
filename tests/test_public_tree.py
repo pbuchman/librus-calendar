@@ -346,6 +346,57 @@ class PublicTreeTests(unittest.TestCase):
         self.assertIn('redacted-location:', output)
         self.assertNotIn(literal, output)
 
+    def test_project_address_is_allowed_in_direct_and_nested_tagger_email_fields(self):
+        self.init_git()
+        self.write('README.md', 'clean')
+        self.commit()
+        self.git('config', 'user.email', PROJECT_COMMIT_EMAIL)
+        self.git('tag', '-a', 'fixture-inner', '-m', 'Synthetic inner tag')
+        inner = self.git('rev-parse', 'fixture-inner')
+        self.git('tag', '-a', 'fixture-outer', 'fixture-inner', '-m', 'Synthetic outer tag')
+        outer = self.git('rev-parse', 'fixture-outer')
+        self.git('tag', '-d', 'fixture-inner')
+
+        code, output = self.run_scan('--all-history')
+        self.assertEqual(code, 0, output)
+        self.external.write_text(json.dumps({'patterns': [PROJECT_COMMIT_EMAIL]}))
+        code, output = self.run_scan('--all-history', '--denylist', str(self.external))
+        self.assertEqual(code, 1)
+        for oid in (inner, outer):
+            self.assertIn(f'tag:{oid[:12]}:4: private-literal', output)
+        self.assertNotIn('contact-address', output)
+        self.assertNotIn(PROJECT_COMMIT_EMAIL, output)
+
+    def test_project_address_in_tag_name_tagger_name_and_body_is_still_rejected(self):
+        self.init_git()
+        self.write('README.md', 'clean')
+        self.commit()
+        self.git('config', 'user.email', PROJECT_COMMIT_EMAIL)
+        self.git('config', 'user.name', PROJECT_COMMIT_EMAIL)
+        self.git('tag', '-a', PROJECT_COMMIT_EMAIL, '-m',
+                 f'tagger Synthetic Author <{PROJECT_COMMIT_EMAIL}> 1234567890 +0000')
+        oid = self.git('rev-parse', PROJECT_COMMIT_EMAIL)
+
+        code, output = self.run_scan('--all-history')
+        self.assertEqual(code, 1)
+        for line in (3, 4, 6):
+            self.assertIn(f'tag:{oid[:12]}:{line}: contact-address', output)
+        self.assertIn('redacted-location:', output)
+        self.assertNotIn(PROJECT_COMMIT_EMAIL, output)
+
+    def test_tagger_email_must_match_project_address_exactly(self):
+        self.init_git()
+        self.write('README.md', 'clean')
+        self.commit()
+        for name, address in (('case', PROJECT_COMMIT_EMAIL.upper()), ('other', 'fixture' + '@personal' + '.edu')):
+            self.git('-c', f'user.email={address}', 'tag', '-a', name, '-m', 'Synthetic tag')
+
+        code, output = self.run_scan('--all-history')
+        self.assertEqual(code, 1)
+        for name in ('case', 'other'):
+            oid = self.git('rev-parse', name)
+            self.assertIn(f'tag:{oid[:12]}:4: contact-address', output)
+
     def test_direct_blob_ref_is_checked(self):
         self.init_git()
         oid = self.git('hash-object', '-w', '--stdin', input=synthetic_token().encode())

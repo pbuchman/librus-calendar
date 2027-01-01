@@ -37,6 +37,7 @@ Do testów celowanych podaj wzorzec z tabeli jako argument `-p`. Cudzysłowy poz
 | Logowanie, ponowienie pierwszego GET i grupowanie błędów | `test_login_retry.py`, `test_source_incidents.py`, `test_sentry*.py` |
 | Stan aplikacji, historia prób i monitoring | `test_health_state.py`, `test_activity*.py`, `test_sync_incidents.py`, `test_monitoring.py` |
 | Izolacja i powtarzalność demo, widoki agendy, panel porównań | `test_demo.py`, `test_agenda_web.py`, `test_evaluation_panel.py` |
+| Kontrola historii Git, w tym adres projektu w polu e-mail autora tagu i wykrywanie adresów w treści adnotacji | `test_public_tree.py` |
 | Zabezpieczenia instalatorów i wdrożeń w sztucznym środowisku | `test_installers.py`, `test_deployment.py`, `test_release_dev.py` |
 
 Na fikcyjnym transporcie sprawdź, czy po timeoutcie pierwszego GET i poprawnej odpowiedzi klient wysyła dane logowania tylko raz. Przy dwóch awariach odróżnij przyczynę pierwszej próby od końcowego incydentu. Timeout przy wysyłaniu danych logowania ma zakończyć próbę bez ponowienia POST. W raportach SentryBox porównaj klucze grupowania dla różnych kroków logowania i dla obu faz timeoutu. Wartości poświadczeń, adresy żądań i tekst wyjątków muszą pozostać poza raportem.

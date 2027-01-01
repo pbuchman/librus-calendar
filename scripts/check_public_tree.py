@@ -41,6 +41,12 @@ EMAIL = re.compile(r'(?<![\w.+-])[\w.+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![\w.-])
 NOREPLY = re.compile(r'(?:\d+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com\Z', re.I)
 PROJECT_COMMIT_EMAIL = 'kontakt' '@buchman.com'
 COMMIT_IDENTITY = re.compile(r'^(author|committer) [^<>\r\n]* <(?P<email>[^<>\r\n]+)> -?\d+ [+-]\d{4}$', re.M)
+TAG_IDENTITY = re.compile(
+    r'object [0-9a-f]{40}(?:[0-9a-f]{24})?\n'
+    r'type (?:blob|tree|commit|tag)\n'
+    r'tag [^\s\x00]+\n'
+    r'tagger [^<>\x00\r\n]* <(?P<email>[^<>\x00\r\n]+)> -?[0-9]+ [+-][0-9]{4}'
+)
 # The repaired merge is the first commit subject to the identity policy. Its
 # parents pin the two lines of history that precede it.
 LEGACY_COMMIT_TIPS = (
@@ -184,6 +190,15 @@ class Scanner:
         ]:
             self.add(location, 'commit-identity')
 
+    def scan_tag(self, oid: str):
+        text = git(self.root, '--no-replace-objects', 'cat-file', 'tag', oid).decode('utf-8', errors='replace')
+        headers, separator, _ = text.partition('\n\n')
+        tagger = TAG_IDENTITY.fullmatch(headers) if separator else None
+        allowed_email_spans = frozenset()
+        if tagger and tagger['email'] == PROJECT_COMMIT_EMAIL:
+            allowed_email_spans = frozenset({tagger.span('email')})
+        self.scan_text('tag:' + oid[:12], text, allowed_email_spans)
+
     def scan_path(self, location: str, path: str):
         self.scan_text(location, path)
         parts = PurePosixPath(path).parts
@@ -313,7 +328,7 @@ class Scanner:
             self.refs += 1
             self.scan_text('ref:' + ref, ref)
             if kind == 'tag':
-                self.scan_text('tag:' + oid[:12], git(self.root, 'cat-file', 'tag', oid).decode('utf-8', errors='replace'))
+                self.scan_tag(oid)
         for raw_commit in git(self.root, 'rev-list', '--all').splitlines():
             commit = raw_commit.decode('ascii')
             self.commits += 1
@@ -336,7 +351,7 @@ class Scanner:
                 if kind == 'blob' and oid not in self._scanned_blobs:
                     self.scan_entry('history-object:' + oid[:12], '', '100644', oid)
                 elif kind == 'tag':
-                    self.scan_text('tag:' + oid[:12], git(self.root, 'cat-file', 'tag', oid).decode('utf-8', errors='replace'))
+                    self.scan_tag(oid)
 
 
 def main(argv=None):
